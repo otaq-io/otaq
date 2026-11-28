@@ -170,7 +170,9 @@ function Branch({ control }: { control: Of<"branch"> }) {
   const [items, setItems] = useState<readonly MenuItem[] | null>(null);
   const open = () => {
     if (project === null) return;
-    void request("settings.branches", { project }).then(
+    // A repo's page asks for that repo's branches (several repos).
+    const params = control.repo === undefined ? { project } : { project, repo: control.repo };
+    void request("settings.branches", params).then(
       (list) => {
         setItems(list as MenuItem[]);
       },

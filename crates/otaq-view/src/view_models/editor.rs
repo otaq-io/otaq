@@ -7,8 +7,9 @@
 
 use otaq_core::board::reports::ReportSource;
 use otaq_core::board::ticket_comments::FirstComment;
-use otaq_core::board::tickets::{NewTicketInput, Ticket, TicketUpdate};
+use otaq_core::board::tickets::{NewTicketInput, RepoBase, Ticket, TicketUpdate};
 use otaq_core::domain::{Priority, TicketKey};
+use otaq_core::repos::RepoInfo;
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -68,8 +69,11 @@ pub struct EditorModel {
     pub body: String,
     /// The ticket's own priority, picked or saved; `None` until picked (a new ticket is then Normal).
     pub priority: Option<Priority>,
-    /// "Start from and merge into".
+    /// "Start from and merge into" of a one-repo ticket; `None` with several repos, where [`Self::repo_bases`] holds
+    /// each repo's.
     pub base_branch: Option<String>,
+    /// With several repos, each repo's base (the project's order); empty for one repo.
+    pub repo_bases: Vec<RepoBaseField>,
     pub base_locked: bool,
     /// Create only: the files the form took, by their paths (a pasted screenshot is kept in the data folder first).
     pub attachments: Vec<String>,
@@ -82,6 +86,16 @@ pub struct EditorModel {
     pub saving: bool,
     pub error: Option<String>,
     original: Option<Ticket>,
+}
+
+/// One repo's base in the editor of a ticket with several repos: the repo's id and name, the branch picked and the one
+/// it had (the repo's base branch for a new ticket), so only a moved one is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoBaseField {
+    pub repo: String,
+    pub name: String,
+    pub base_branch: String,
+    pub was: String,
 }
 
 /// The title error, under the field.
@@ -98,6 +112,7 @@ impl EditorModel {
             body: String::new(),
             priority: None,
             base_branch: Some(base.to_owned()),
+            repo_bases: Vec::new(),
             base_locked: false,
             attachments: Vec::new(),
             dep_error: None,
@@ -109,7 +124,30 @@ impl EditorModel {
         }
     }
 
+    /// A new ticket in a project of `repos`: one repo is [`Self::create`] on its base; with several, each repo starts
+    /// on its own base branch and can be picked apart.
+    pub fn create_in(project: &str, title: &str, repos: &[RepoInfo]) -> Self {
+        match repos {
+            [] => Self::create(project, title, ""),
+            [only] => Self::create(project, title, &only.base_branch),
+            several => Self {
+                base_branch: None,
+                repo_bases: several
+                    .iter()
+                    .map(|r| RepoBaseField {
+                        repo: r.id.clone(),
+                        name: r.name.clone(),
+                        base_branch: r.base_branch.clone(),
+                        was: r.base_branch.clone(),
+                    })
+                    .collect(),
+                ..Self::create(project, title, "")
+            },
+        }
+    }
+
     pub fn edit(ticket: &Ticket) -> Self {
+        let several = ticket.repos.len() > 1;
         Self {
             mode: EditorMode::Edit {
                 key: ticket.key.clone(),
@@ -117,7 +155,21 @@ impl EditorModel {
             title: ticket.title.clone(),
             body: ticket.body.clone(),
             priority: Some(ticket.priority),
-            base_branch: Some(ticket.base().branch().to_owned()),
+            base_branch: (!several).then(|| ticket.base().branch().to_owned()),
+            repo_bases: if several {
+                ticket
+                    .repos
+                    .iter()
+                    .map(|r| RepoBaseField {
+                        repo: r.repo.clone(),
+                        name: r.name.clone(),
+                        base_branch: r.base.branch().to_owned(),
+                        was: r.base.branch().to_owned(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             base_locked: ticket.base_locked,
             attachments: Vec::new(),
             dep_error: None,
@@ -194,6 +246,16 @@ impl EditorModel {
         })
     }
 
+    /// A new ticket in several repos with a repo's base moved in the form: the `ticket.update` that saves those repos'
+    /// bases once it is created (each repo starts on its own base branch); `None` when none moved.
+    pub fn created_bases(&self) -> Option<TicketUpdate> {
+        let repo_bases = self.moved_bases();
+        (self.is_create() && !repo_bases.is_empty()).then(|| TicketUpdate {
+            repo_bases,
+            ..TicketUpdate::default()
+        })
+    }
+
     /// The `ticket.update` changes against the saved ticket, or `None` when nothing changed.
     pub fn update_input(&self) -> Option<TicketUpdate> {
         let original = self.original.as_ref()?;
@@ -212,7 +274,20 @@ impl EditorModel {
         {
             update.base_branch = Some(new.clone());
         }
+        update.repo_bases = self.moved_bases();
         (update != TicketUpdate::default()).then_some(update)
+    }
+
+    /// With several repos, the repos whose base the form moved, each alone: the others keep theirs.
+    fn moved_bases(&self) -> Vec<RepoBase> {
+        self.repo_bases
+            .iter()
+            .filter(|r| r.base_branch != r.was)
+            .map(|r| RepoBase {
+                repo: r.repo.clone(),
+                base_branch: r.base_branch.clone(),
+            })
+            .collect()
     }
 }
 
@@ -458,5 +533,53 @@ mod tests {
         let update = m.update_input().unwrap();
         assert_eq!(update.body.as_deref(), Some(m.body.as_str()));
         assert_eq!(update.base_branch, None);
+    }
+
+    /// Two repos on different bases: each repo's base is its own, and moving frontend's sends frontend alone, never
+    /// one base for every repo.
+    #[test]
+    fn with_two_repos_each_base_is_sent_alone() {
+        let t = crate::view_models::card_fixtures::in_two_repos(saved_ticket());
+        let mut m = EditorModel::edit(&t);
+        assert_eq!(m.base_branch, None);
+        let shown: Vec<(&str, &str)> = m
+            .repo_bases
+            .iter()
+            .map(|r| (r.name.as_str(), r.base_branch.as_str()))
+            .collect();
+        assert_eq!(shown, [("backend", "main"), ("frontend", "develop")]);
+        assert_eq!(m.update_input(), None, "nothing changed");
+        m.repo_bases[1].base_branch = "release/2.3".into();
+        let update = m.update_input().unwrap();
+        assert_eq!(update.base_branch, None);
+        assert_eq!(
+            update.repo_bases,
+            [RepoBase {
+                repo: "r2".into(),
+                base_branch: "release/2.3".into(),
+            }]
+        );
+    }
+
+    /// A new ticket in a two-repo project starts each repo on its own base and sends none until one is moved.
+    #[test]
+    fn a_new_ticket_in_two_repos_keeps_each_repos_base() {
+        let repos = crate::view_models::card_fixtures::two_repos();
+        let mut m = EditorModel::create_in("SHOP", "Profile page", &repos);
+        let input = m.create_input().unwrap();
+        assert_eq!(input.base_branch, None);
+        assert_eq!(m.created_bases(), None);
+        m.repo_bases[0].base_branch = "release/2.3".into();
+        assert_eq!(m.create_input().unwrap().base_branch, None);
+        assert_eq!(
+            m.created_bases().unwrap().repo_bases,
+            [RepoBase {
+                repo: "r1".into(),
+                base_branch: "release/2.3".into(),
+            }]
+        );
+        // One repo: today's model.
+        let one = EditorModel::create_in("SHOP", "", &repos[..1]);
+        assert_eq!(one, EditorModel::create("SHOP", "", "main"));
     }
 }

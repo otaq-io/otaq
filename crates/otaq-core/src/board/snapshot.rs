@@ -43,6 +43,29 @@ impl ProjectInfo {
             .first()
             .unwrap_or_else(|| NONE.get_or_init(crate::repos::RepoInfo::default))
     }
+
+    /// The project's own folder, where what opens "in the project" opens: a one-repo project's repo, as always; with
+    /// several, the home's checkout (121), else the folder its repos share, else its first repo.
+    pub fn folder(&self) -> String {
+        project_folder(self.repos.iter().map(|r| (r.path.as_str(), r.home))).unwrap_or_default()
+    }
+}
+
+/// [`ProjectInfo::folder`] of repos given as (checkout, is the home), in the project's order.
+pub fn project_folder<'a>(repos: impl IntoIterator<Item = (&'a str, bool)>) -> Option<String> {
+    let repos: Vec<(&str, bool)> = repos.into_iter().collect();
+    let (first, _) = repos.first()?;
+    if repos.len() == 1 {
+        return Some((*first).to_owned());
+    }
+    if let Some((home, _)) = repos.iter().find(|(_, home)| *home) {
+        return Some((*home).to_owned());
+    }
+    let paths: Vec<std::path::PathBuf> = repos.iter().map(|(p, _)| p.into()).collect();
+    Some(
+        crate::repos::home::shared_folder(&paths)
+            .map_or_else(|| (*first).to_owned(), |f| f.display().to_string()),
+    )
 }
 
 /// One group of cards, in board order (SDD §7.5): the statuses of one of [`StatusSet::BOARD`].

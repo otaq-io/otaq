@@ -3,4 +3,8 @@
 /**
  * What `editor.branches` takes.
  */
-export type EditorBranchesParams = { project: string, };
+export type EditorBranchesParams = { project: string, 
+/**
+ * With several repos, the repo whose branches the dropdown lists (`ProjectInfo.repos` id).
+ */
+repo?: string, };

@@ -434,6 +434,7 @@ async fn action_for(
         R::AgentsPause(_) | R::AgentsResume(_) => Action::UserOnly("pause or resume agents"),
         R::ProjectAdd(_)
         | R::ProjectUpdate(_)
+        | R::ProjectRepoBase(_)
         | R::ProjectRemove(_)
         | R::ProjectRepoAdd(_)
         | R::ProjectRepoRemove(_)

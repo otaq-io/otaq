@@ -8,7 +8,7 @@ use otaq_core::agent_tools::Tool;
 use otaq_core::agents::NoyanStartsOn;
 use otaq_core::board::settings::{GlobalSettings, ProjectSettings, SettingProblem};
 use otaq_core::board::snapshot::ProjectInfo;
-use otaq_core::protocol::{ModelsParams, ProjectParams, Reply, Request};
+use otaq_core::protocol::{BranchesParams, ModelsParams, ProjectParams, Reply, Request};
 use otaq_view::view_models::about;
 use otaq_view::view_models::git_settings;
 use otaq_view::view_models::editor_fields::branch_items;
@@ -126,6 +126,10 @@ pub struct SettingsEdit {
 #[derive(Debug, Clone, Deserialize, TS)]
 pub struct SettingsProject {
     pub project: String,
+    /// On a repo's page of a project with several repos: that repo (`ProjectInfo.repos` id).
+    #[serde(default)]
+    #[ts(optional)]
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -273,13 +277,23 @@ async fn edit(app: &App, edit: SettingsEdit) -> Result<Value, RequestError> {
 
 /// The base branch dropdown: local branches, then remote ones not checked out, the current one checked.
 async fn branches(app: &App, p: SettingsProject) -> Result<Value, RequestError> {
+    // A repo's page (several repos) asks for that repo's; a one-repo project's page for its one.
     let current = projects(app)
         .await?
         .into_iter()
         .find(|i| i.key == p.project)
-        .map(|i| i.one_repo().base_branch.clone())
+        .and_then(|i| {
+            let repo = match &p.repo {
+                Some(id) => i.repos.iter().find(|r| &r.id == id),
+                None => i.repos.first(),
+            };
+            repo.map(|r| r.base_branch.clone())
+        })
         .unwrap_or_default();
-    let request = Request::ProjectBranches(ProjectParams { project: p.project });
+    let request = Request::ProjectBranches(BranchesParams {
+        project: p.project,
+        repo: p.repo,
+    });
     let Reply::Branches(branches) = app.service.send(request).await? else {
         return Err(RequestError::plain("unexpected answer to project.branches"));
     };

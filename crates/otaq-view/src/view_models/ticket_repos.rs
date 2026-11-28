@@ -850,6 +850,221 @@ pub fn project_changes(mut per_repo: Vec<(String, ProjectChanges)>) -> Option<Pr
     })
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Where a ticket's work goes, and its branches, across repos whose bases or branch names may differ
+
+/// The repos a ticket delivers: those it changed, as the board read them from git; else those that landed (a merged
+/// ticket); else every repo (unread, or nothing changed yet).
+fn delivered(ticket: &Ticket) -> Vec<&TicketRepoInfo> {
+    let changed: Vec<&TicketRepoInfo> = ticket.repos.iter().filter(|r| r.changed).collect();
+    if !changed.is_empty() {
+        return changed;
+    }
+    let landed: Vec<&TicketRepoInfo> = ticket.repos.iter().filter(|r| r.landed).collect();
+    if !landed.is_empty() {
+        return landed;
+    }
+    ticket.repos.iter().collect()
+}
+
+/// Each base the repos merge into, once, in the repos' order, with the repos merging into it.
+fn by_base<'a>(
+    repos: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<(&'a str, Vec<&'a str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (name, base) in repos {
+        match out.iter_mut().find(|(b, _)| *b == base) {
+            Some((_, names)) => names.push(name),
+            None => out.push((base, vec![name])),
+        }
+    }
+    out
+}
+
+/// The branch the ticket's repos all merge into, when they share one (always for one repo).
+pub fn one_target(ticket: &Ticket) -> Option<&str> {
+    match by_base(
+        delivered(ticket)
+            .iter()
+            .map(|r| (r.name.as_str(), r.base.branch())),
+    )
+    .as_slice()
+    {
+        [] => Some(""),
+        [(base, _)] => Some(base),
+        _ => None,
+    }
+}
+
+/// The base every repo of the ticket shares, changed or not (always for one repo): what it starts from.
+pub fn one_target_of_all(ticket: &Ticket) -> Option<&str> {
+    match by_base(
+        ticket
+            .repos
+            .iter()
+            .map(|r| (r.name.as_str(), r.base.branch())),
+    )
+    .as_slice()
+    {
+        [] => Some(""),
+        [(base, _)] => Some(base),
+        _ => None,
+    }
+}
+
+/// Where the ticket's work goes, short, for a card or a queue line: the one base ("main"), else each base once ("main
+/// and develop").
+pub fn targets_short(ticket: &Ticket) -> String {
+    match one_target(ticket) {
+        Some(base) => base.to_owned(),
+        None => {
+            let bases = by_base(
+                delivered(ticket)
+                    .iter()
+                    .map(|r| (r.name.as_str(), r.base.branch())),
+            );
+            crate::view_models::agent_tools_page::and_list(
+                &bases.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
+            )
+        }
+    }
+}
+
+/// "into main", or with repos on different bases "into main and develop": [`targets_short`] after "into".
+pub fn into_short(ticket: &Ticket) -> String {
+    format!("into {}", targets_short(ticket))
+}
+
+/// Where the ticket's work goes, in full, for the sheet and dialogs: "into main" while every repo shares its base;
+/// else each repo by name, grouped by base: "backend into main, frontend into develop", "backend and api into main,
+/// frontend into develop".
+pub fn into_each(ticket: &Ticket) -> String {
+    if let Some(base) = one_target(ticket) {
+        return format!("into {base}");
+    }
+    repos_into(
+        delivered(ticket)
+            .iter()
+            .map(|r| (r.name.as_str(), r.base.branch())),
+    )
+}
+
+/// "backend and api into main, frontend into develop": repos by name, grouped by base.
+pub fn repos_into<'a>(repos: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    repos_by_base(repos, "into")
+}
+
+/// Repos by name, grouped by base, with `word` before each base: "backend and api on main, frontend on develop".
+pub fn repos_by_base<'a>(
+    repos: impl IntoIterator<Item = (&'a str, &'a str)>,
+    word: &str,
+) -> String {
+    by_base(repos)
+        .iter()
+        .map(|(base, names)| {
+            format!(
+                "{} {word} {base}",
+                crate::view_models::agent_tools_page::and_list(names)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Where a project's work goes: "into main" while its repos share a base, else each repo's, grouped ("backend into
+/// main, frontend into develop").
+pub fn project_into(repos: &[RepoInfo]) -> String {
+    match by_base(
+        repos
+            .iter()
+            .map(|r| (r.name.as_str(), r.base_branch.as_str())),
+    )
+    .as_slice()
+    {
+        [] => String::new(),
+        [(base, _)] => format!("into {base}"),
+        _ => repos_into(
+            repos
+                .iter()
+                .map(|r| (r.name.as_str(), r.base_branch.as_str())),
+        ),
+    }
+}
+
+/// A project's base branches, short, for a chip or a line: the one its repos share ("main"), else each once ("main and
+/// develop").
+pub fn project_bases_short(repos: &[RepoInfo]) -> String {
+    let bases = by_base(
+        repos
+            .iter()
+            .map(|r| (r.name.as_str(), r.base_branch.as_str())),
+    );
+    crate::view_models::agent_tools_page::and_list(
+        &bases.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
+    )
+}
+
+/// The base a project's repos share, if they do (always for one repo).
+pub fn project_one_base(repos: &[RepoInfo]) -> Option<&str> {
+    match by_base(
+        repos
+            .iter()
+            .map(|r| (r.name.as_str(), r.base_branch.as_str())),
+    )
+    .as_slice()
+    {
+        [(base, _)] => Some(base),
+        _ => None,
+    }
+}
+
+/// The ticket's branch: the one name every repo uses ("otaq/SHOP-18"), else each repo's own, grouped ("backend
+/// otaq/SHOP-18, frontend otaq/SHOP-18-2", when a repo already had that name). `None` before it has one.
+pub fn branches_line(ticket: &Ticket) -> Option<String> {
+    let named: Vec<(&str, &str)> = ticket
+        .repos
+        .iter()
+        .filter_map(|r| Some((r.name.as_str(), r.branch.as_deref()?)))
+        .collect();
+    match by_base(named.iter().copied()).as_slice() {
+        [] => None,
+        [(branch, _)] => Some((*branch).to_owned()),
+        several => Some(
+            several
+                .iter()
+                .map(|(branch, names)| {
+                    format!(
+                        "{} {branch}",
+                        crate::view_models::agent_tools_page::and_list(names)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+    }
+}
+
+/// The ticket's branch with where it goes, for a PR or a line under a heading: "otaq/SHOP-18 → main"; with repos
+/// apart, each repo's: "backend otaq/SHOP-18 → main, frontend otaq/SHOP-18-2 → develop".
+pub fn branch_arrows(ticket: &Ticket, branch: &str) -> String {
+    let same_branch = branches_line(ticket).is_none_or(|b| b == branch);
+    match one_target(ticket) {
+        Some(base) if same_branch => format!("{branch} \u{2192} {base}"),
+        _ => delivered(ticket)
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {} \u{2192} {}",
+                    r.name,
+                    r.branch.as_deref().unwrap_or(branch),
+                    r.base.branch()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use otaq_core::board::files::{FilesFrom, FilesSource};
@@ -1639,5 +1854,114 @@ mod tests {
         // The tab's source for the one changed repo: its branch, from its own base.
         let one = crate::view_models::files_tab::source_view(&changed.repos[0].changes.source);
         assert!(one.subtitle.ends_with("from develop"), "{}", one.subtitle);
+    }
+
+    /// One repo, or repos sharing a base: today's "into main". Bases apart: each base once on a card, each repo by
+    /// name in full, grouped by base; a changed repo alone names only its own.
+    #[test]
+    fn the_targets_name_each_base_only_when_they_differ() {
+        let one = ticket("SHOP-40", "Profile", Status::WaitingForYou);
+        assert_eq!(into_short(&one), "into main");
+        assert_eq!(into_each(&one), "into main");
+        let mut two = crate::view_models::card_fixtures::in_two_repos(one.clone());
+        assert_eq!(into_short(&two), "into main and develop");
+        assert_eq!(into_each(&two), "backend into main, frontend into develop");
+        assert_eq!(one_target(&two), None);
+        // A third repo on main is grouped with backend.
+        let mut api = two.repos[0].clone();
+        api.repo = "r3".into();
+        api.name = "api".into();
+        two.repos.push(api);
+        assert_eq!(
+            into_each(&two),
+            "backend and api into main, frontend into develop"
+        );
+        // Only frontend changed: it alone is delivered.
+        two.repos[1].changed = true;
+        assert_eq!(into_each(&two), "into develop");
+        // Every repo on main: today's text.
+        let mut same = crate::view_models::card_fixtures::in_two_repos(one);
+        same.repos[1].base = Base::Branch("main".into());
+        assert_eq!(into_short(&same), "into main");
+        assert_eq!(into_each(&same), "into main");
+    }
+
+    /// Two repos on different bases, one of them on `-2`: the sheet's header, Park, Start from scratch, the open PR's box,
+    /// the started callout and the fixing pill name each repo's branch and base where a one-repo ticket names its one.
+    #[test]
+    fn the_places_naming_a_branch_or_base_name_each_repos() {
+        let b = naming::branch("SHOP-40");
+        let mut t = ticket("SHOP-40", "Profile", Status::Working);
+        t.repos[0].branch = Some(b.clone());
+        t.repos[0].base_sha = Some("3b7d0e1aaaa".into());
+        let mut two = crate::view_models::card_fixtures::in_two_repos(t.clone());
+        two.repos[1].branch = Some(format!("{b}-2"));
+        for r in &mut two.repos {
+            r.base_sha = Some("3b7d0e1aaaa".into());
+        }
+        let both = format!("backend {b}, frontend {b}-2");
+        assert_eq!(
+            crate::view_models::sheet::branch_name(&two),
+            Some(both.clone())
+        );
+        assert_eq!(crate::view_models::sheet::branch_name(&t), Some(b.clone()));
+        let flow = otaq_core::flow::Flow::default();
+        assert!(
+            crate::view_models::close::park_text(&two, &flow)
+                .kept
+                .iter()
+                .any(|(_, k)| k == &both)
+        );
+        assert!(
+            crate::view_models::recovery::scratch_confirm(&two)
+                .kept
+                .contains(&format!("Branch {both} and its commits"))
+        );
+        // The started callout: each base once, no one repo's commit.
+        t.depends_on = vec!["SHOP-1".parse().unwrap()];
+        two.depends_on = t.depends_on.clone();
+        assert_eq!(
+            crate::view_models::queue::started_line(&t).as_deref(),
+            Some("from main @ 3b7d0e1 · all dependencies merged")
+        );
+        assert_eq!(
+            crate::view_models::queue::started_line(&two).as_deref(),
+            Some("from main and develop · all dependencies merged")
+        );
+        // Fixing a conflict, no conflict named: both bases.
+        two.status = Status::MergeConflictFixing;
+        assert_eq!(
+            crate::view_models::validation_texts::pill_label(&two, false).as_deref(),
+            Some("Conflicts with main and develop \u{b7} fixing")
+        );
+        // The open PR box.
+        two.status = Status::PrOpen;
+        two.flags.pr_number = Some(12);
+        let open = crate::view_models::pr_page::open_box(&two, 0).unwrap();
+        assert_eq!(
+            open.branch,
+            format!("backend {b} \u{2192} main, frontend {b}-2 \u{2192} develop")
+        );
+    }
+
+    /// The branch: one name when every repo has it, each repo's when one got `-2`.
+    #[test]
+    fn the_branch_line_names_each_repos_branch_only_when_they_differ() {
+        let mut t = ticket("SHOP-40", "Profile", Status::Working);
+        t.repos[0].branch = Some(naming::branch("SHOP-40"));
+        let mut two = crate::view_models::card_fixtures::in_two_repos(t.clone());
+        assert_eq!(branches_line(&t), Some(naming::branch("SHOP-40")));
+        assert_eq!(branches_line(&two), Some(naming::branch("SHOP-40")));
+        two.repos[1].branch = Some(format!("{}-2", naming::branch("SHOP-40")));
+        let b = naming::branch("SHOP-40");
+        assert_eq!(
+            branches_line(&two),
+            Some(format!("backend {b}, frontend {b}-2"))
+        );
+        assert_eq!(
+            branch_arrows(&two, &b),
+            format!("backend {b} \u{2192} main, frontend {b}-2 \u{2192} develop")
+        );
+        assert_eq!(branch_arrows(&t, &b), format!("{b} \u{2192} main"));
     }
 }

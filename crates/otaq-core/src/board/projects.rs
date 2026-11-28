@@ -65,6 +65,7 @@ pub struct Branches {
 pub struct ProjectUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A one-repo project's base branch; with several repos each repo's is `project.repo_base`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,11 +309,24 @@ impl Board {
         Ok(())
     }
 
-    /// The project repository's local and remote branches (read only).
+    /// A one-repo project's repository's local and remote branches (read only).
     pub async fn branches(&self, key: &str) -> Result<Branches, BoardError> {
+        self.branches_in(key, None).await
+    }
+
+    /// A repo's local and remote branches (read only): `repo`'s (an id of the project's repos), or without one the
+    /// first repo's, a one-repo project's only one.
+    pub async fn branches_in(&self, key: &str, repo: Option<&str>) -> Result<Branches, BoardError> {
         let project = self.project(key).await?;
-        self.repo_branches(Path::new(&project.one_repo().path))
-            .await
+        let path = match repo {
+            Some(id) => project
+                .repos
+                .iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| BoardError::NotFound(format!("{key} has no repo {id}")))?,
+            None => project.one_repo(),
+        };
+        self.repo_branches(Path::new(&path.path)).await
     }
 
     /// A repository's local and remote-tracking branches, as they are (nothing is fetched).
@@ -362,13 +376,33 @@ impl Board {
             Some(name) => name.trim().to_owned(),
             None => project.name.clone(),
         };
-        let base_branch = match &update.base_branch {
-            Some(b) => non_empty_branch(b)?,
-            None => project.one_repo().base_branch.clone(),
-        };
+        let base_branch = update
+            .base_branch
+            .as_deref()
+            .map(non_empty_branch)
+            .transpose()?;
+        // The base is a one-repo project's: the store leaves several repos' bases alone, each repo's is set on its own
+        // ([`Self::set_repo_base`]).
         self.store
-            .update_project(&project.id, &name, &base_branch)
+            .update_project(&project.id, &name, base_branch.as_deref())
             .await?;
+        self.project(key).await
+    }
+
+    /// One repo's base branch, on a project with several (Project settings → a repo's page → Base branch): that repo's
+    /// alone, the others' kept.
+    pub async fn set_repo_base(
+        &self,
+        key: &str,
+        repo_id: &str,
+        base_branch: &str,
+    ) -> Result<Project, BoardError> {
+        let project = self.project(key).await?;
+        let Some(repo) = project.repos.iter().find(|r| r.id == repo_id) else {
+            return Err(BoardError::NotFound(format!("{key} has no repo {repo_id}")));
+        };
+        let base = non_empty_branch(base_branch)?;
+        crate::repos::set_base_branch(self.store.pool(), &repo.id, &base).await?;
         self.project(key).await
     }
 

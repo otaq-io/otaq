@@ -124,7 +124,7 @@ pub fn readiness(ticket: &Ticket, tickets: &[Ticket]) -> ReadyState {
         return ReadyState::ParentClosed { parents: closed };
     }
     for parent in parents {
-        if parent.status == Status::Merged && parent.base() == ticket.base() {
+        if parent.status == Status::Merged && parent.same_bases(ticket) {
             continue;
         }
         waiting.push(WaitingParent {
@@ -178,7 +178,7 @@ pub fn project_readiness(tickets: &[Ticket]) -> Vec<Readiness> {
                 .depends_on
                 .iter()
                 .filter_map(|key| tickets.iter().find(|p| &p.key == key))
-                .filter(|p| p.status != Status::Merged || p.base() != t.base())
+                .filter(|p| p.status != Status::Merged || !p.same_bases(t))
                 .map(|p| WaitingParent {
                     key: p.key.clone(),
                     status: p.status,

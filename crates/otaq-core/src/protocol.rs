@@ -263,9 +263,14 @@ pub enum Request {
     /// Answered with [`Reply::Ok`].
     #[serde(rename = "project.remove")]
     ProjectRemove(KeyParams),
-    /// The repository's local and remote branches; answered with [`Reply::Branches`].
+    /// A repository's local and remote branches: `repo`'s, or without it a one-repo project's repo's; answered with
+    /// [`Reply::Branches`].
     #[serde(rename = "project.branches")]
-    ProjectBranches(ProjectParams),
+    ProjectBranches(BranchesParams),
+    /// One repo's base branch on a project with several repos (Project settings → a repo's page → Base branch); the other
+    /// repos keep theirs. Answered with [`Reply::Project`].
+    #[serde(rename = "project.repo_base")]
+    ProjectRepoBase(RepoBaseParams),
     /// The project's PR provider, detected from `origin`, and its CLI's login (REV-11); answered with
     /// [`Reply::PrProvider`]. Only reads.
     #[serde(rename = "project.pr_provider")]
@@ -2025,6 +2030,25 @@ pub struct ProjectParams {
     pub project: String,
 }
 
+/// `{"project": "SHOP"}`, or `{"project": "SHOP", "repo": "…"}` for one repo of a project with several
+/// (`ProjectInfo.repos` id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchesParams {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// `{"project": "SHOP", "repo": "…", "base_branch": "develop"}`: one repo's base branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBaseParams {
+    pub project: String,
+    pub repo: String,
+    /// Empty is refused (`no_base_branch`).
+    #[serde(default)]
+    pub base_branch: String,
+}
+
 /// `{"project": "SHOP", "repo": "…"}`: one repo of a project (`ProjectInfo.repos` id).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRepoParams {
@@ -2297,6 +2321,7 @@ impl Request {
             Self::ProjectUpdate(_) => "project.update",
             Self::ProjectRemove(_) => "project.remove",
             Self::ProjectBranches(_) => "project.branches",
+            Self::ProjectRepoBase(_) => "project.repo_base",
             Self::ProjectPrProvider(_) => "project.pr_provider",
             Self::ProjectRepoPrProvider(_) => "project.repo_pr_provider",
             Self::ProjectReposInside(_) => "project.repos_inside",

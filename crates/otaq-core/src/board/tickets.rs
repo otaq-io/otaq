@@ -305,6 +305,33 @@ impl Ticket {
             .map_or_else(|| Base::Branch(String::new()), |r| r.base.clone())
     }
 
+    /// Whether `other` starts from and merges into the same branches (d0051): a one-repo ticket's base, else the base
+    /// of every repo both tickets have (a ticket started before a repo was added has no row there).
+    pub fn same_bases(&self, other: &Self) -> bool {
+        self.base_apart(other).is_none()
+    }
+
+    /// The first repo where `other`'s base differs from this ticket's: that repo of this ticket (`None` between
+    /// one-repo tickets), this ticket's base there and `other`'s.
+    pub fn base_apart(&self, other: &Self) -> Option<(Option<&TicketRepoInfo>, Base, Base)> {
+        if self.repos.len() <= 1 && other.repos.len() <= 1 {
+            let (a, b) = (self.base(), other.base());
+            return (a != b).then_some((None, a, b));
+        }
+        self.repos.iter().find_map(|mine| {
+            let theirs = other.repos.iter().find(|r| r.repo == mine.repo)?;
+            (mine.base != theirs.base).then(|| (Some(mine), mine.base.clone(), theirs.base.clone()))
+        })
+    }
+
+    /// Each repo's base, by repo id, in the project's order.
+    pub fn bases(&self) -> Vec<(&str, &Base)> {
+        self.repos
+            .iter()
+            .map(|r| (r.repo.as_str(), &r.base))
+            .collect()
+    }
+
     /// The ticket's branch in its one repo ([`Self::one_repo`]).
     pub fn branch(&self) -> Option<&str> {
         self.one_repo().and_then(|r| r.branch.as_deref())
@@ -537,6 +564,14 @@ pub fn is_never_started(ticket: &Ticket) -> bool {
     (ticket.place.is_backlog() || ticket.place.is_waiting()) && !been_to_dev(ticket)
 }
 
+/// One repo's "Start from and merge into" (d0051) on a ticket of a project with several repos: the repo's id
+/// (`ProjectInfo.repos`) and its branch. The ticket's other repos keep theirs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBase {
+    pub repo: String,
+    pub base_branch: String,
+}
+
 /// Creates a ticket in Backlog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewTicketInput {
@@ -551,7 +586,8 @@ pub struct NewTicketInput {
     /// Default: Normal (d0065).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
-    /// Overrides the project's base branch.
+    /// Overrides the project's base branch, in every repo. Without it each repo starts on its own base branch; one
+    /// repo's own pick is a `ticket.update` with [`TicketUpdate::repo_bases`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
     /// The user's first comment, with the report the New ticket form took (RPT-03): posted with the ticket, as the
@@ -573,8 +609,12 @@ pub struct TicketUpdate {
     /// Sets the ticket's priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
+    /// The base branch of every repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
+    /// One repo's base branch each (several repos), the ticket's other repos left as they are; after `base_branch`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_bases: Vec<RepoBase>,
     /// Stage choices (`--stage Dev=Quick developer`, AGM-11), checked before any field changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<super::stage_choices::ChoicePick>,
@@ -1048,31 +1088,43 @@ impl Board {
             priority = new;
         }
 
-        let old_base = ticket.base();
-        let mut base_branch = Some(old_base.branch().to_owned());
+        // The ticket with its new bases: `base_branch` in every repo, then `repo_bases` one repo each.
+        let mut moved = ticket.clone();
         if let Some(new) = &update.base_branch {
-            let new = new.trim();
-            if new.is_empty() {
+            let new = non_empty_base(new)?;
+            for repo in &mut moved.repos {
+                repo.base = Base::Branch(new.to_owned());
+            }
+        }
+        for pick in &update.repo_bases {
+            let new = non_empty_base(&pick.base_branch)?;
+            let Some(repo) = moved.repos.iter_mut().find(|r| r.repo == pick.repo) else {
+                return Err(BoardError::NotFound(format!(
+                    "{} has no repo {}",
+                    ticket.key, pick.repo
+                )));
+            };
+            repo.base = Base::Branch(new.to_owned());
+        }
+        let moved_repos: Vec<(String, String)> = moved
+            .repos
+            .iter()
+            .zip(&ticket.repos)
+            .filter(|(new, old)| new.base != old.base)
+            .map(|(new, _)| (new.repo.clone(), new.base.branch().to_owned()))
+            .collect();
+        if !moved_repos.is_empty() {
+            if ticket.base_locked {
                 return Err(BoardError::refused(
-                    Refusal::NoBaseBranch,
-                    "The base branch can't be empty",
+                    Refusal::BaseLocked,
+                    format!(
+                        "{} has started; its base branch can't change any more",
+                        ticket.key
+                    ),
                 ));
             }
-            if base_branch.as_deref() != Some(new) {
-                if ticket.base_locked {
-                    return Err(BoardError::refused(
-                        Refusal::BaseLocked,
-                        format!(
-                            "{} has started; its base branch can't change any more",
-                            ticket.key
-                        ),
-                    ));
-                }
-                self.check_base_change(&ticket, &Base::Branch(new.to_owned()))
-                    .await?;
-                changes.push(change(Field::BaseBranch, base_branch.as_deref(), Some(new)));
-                base_branch = Some(new.to_owned());
-            }
+            self.check_bases_change(&ticket, &moved).await?;
+            changes.push(base_change(&ticket, &moved));
         }
 
         if changes.is_empty() {
@@ -1103,13 +1155,14 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
-        // The ticket's base is every repo's (a one-repo project's ticket has one).
-        if base_branch.as_deref() != Some(old_base.branch()) {
-            crate::repos::tickets::set_all(
+        // Each repo whose base moved (a one-repo project's ticket has one); the others keep theirs.
+        for (repo, base) in &moved_repos {
+            crate::repos::tickets::set(
                 &mut *tx,
                 &ticket.id,
+                repo,
                 crate::repos::tickets::Field::BaseBranch,
-                base_branch.as_deref(),
+                Some(base),
             )
             .await?;
         }
@@ -1963,6 +2016,43 @@ fn change(field: Field, before: Option<&str>, after: Option<&str>) -> FieldChang
         before: before.map(str::to_owned),
         after: after.map(str::to_owned),
     }
+}
+
+/// A base branch as the user typed it, trimmed; an empty one is refused.
+fn non_empty_base(base: &str) -> Result<&str, BoardError> {
+    let base = base.trim();
+    if base.is_empty() {
+        return Err(BoardError::refused(
+            Refusal::NoBaseBranch,
+            "The base branch can't be empty",
+        ));
+    }
+    Ok(base)
+}
+
+/// The recorded change of a ticket's base: the branch before and after for a one-repo ticket, as always; with several
+/// repos, each repo that moved by name ("frontend: develop" → "frontend: release/2.3").
+fn base_change(before: &Ticket, after: &Ticket) -> FieldChange {
+    if before.repos.len() <= 1 {
+        return change(
+            Field::BaseBranch,
+            Some(before.base().branch()),
+            Some(after.base().branch()),
+        );
+    }
+    let mut was = Vec::new();
+    let mut now = Vec::new();
+    for (old, new) in before.repos.iter().zip(&after.repos) {
+        if old.base != new.base {
+            was.push(format!("{}: {}", old.name, old.base.branch()));
+            now.push(format!("{}: {}", new.name, new.base.branch()));
+        }
+    }
+    change(
+        Field::BaseBranch,
+        Some(&was.join(", ")),
+        Some(&now.join(", ")),
+    )
 }
 
 fn required_title(title: &str) -> Result<String, BoardError> {

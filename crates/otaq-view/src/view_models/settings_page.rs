@@ -327,9 +327,13 @@ pub enum Control {
         /// What turning it off asks (*Warm build · turning off · confirm (0082)*).
         confirm: Option<WarmConfirmPage>,
     },
-    /// The base branch: a dropdown of the repository's branches (`settings.branches`).
+    /// The base branch: a dropdown of the repository's branches (`settings.branches`); on a repo's page (several
+    /// repos) that repo's, by its id.
     Branch {
         value: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        repo: Option<String>,
         /// The dropdown's search field.
         search: MenuSearch,
     },

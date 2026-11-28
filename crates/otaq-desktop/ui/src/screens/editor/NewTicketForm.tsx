@@ -417,7 +417,9 @@ export function NewTicketFields({
       )}
       <Fold
         heading={t.base}
-        aside={form.base_branch}
+        aside={
+          form.base_branch ?? (form.repo_bases ?? []).map((r) => `${r.name} ${r.base_branch}`).join(", ")
+        }
         mono
         open={baseOpen || baseRefused !== null}
         onToggle={() => {

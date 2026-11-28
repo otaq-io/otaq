@@ -1072,6 +1072,19 @@
         }
       }
     },
+    "BranchesParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        }
+      }
+    },
     "BuildState": {
       "kind": "strings",
       "values": [
@@ -8543,6 +8556,35 @@
         }
       }
     },
+    "RepoBase": {
+      "kind": "struct",
+      "fields": {
+        "base_branch": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoBaseParams": {
+      "kind": "struct",
+      "fields": {
+        "base_branch": {
+          "ty": "String"
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoBranch": {
       "kind": "struct",
       "fields": {
@@ -9197,7 +9239,7 @@
           "newtype": "AddProject"
         },
         "project.branches": {
-          "newtype": "ProjectParams"
+          "newtype": "BranchesParams"
         },
         "project.home_make": {
           "newtype": "ProjectParams"
@@ -9217,6 +9259,9 @@
         },
         "project.repo_add": {
           "newtype": "RepoAddParams"
+        },
+        "project.repo_base": {
+          "newtype": "RepoBaseParams"
         },
         "project.repo_home": {
           "newtype": "RepoHomeParams"
@@ -12194,6 +12239,10 @@
         },
         "priority": {
           "ty": "Option<Priority>",
+          "omittable": true
+        },
+        "repo_bases": {
+          "ty": "Vec<RepoBase>",
           "omittable": true
         },
         "title": {

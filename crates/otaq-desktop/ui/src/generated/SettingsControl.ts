@@ -52,7 +52,7 @@ clearing: string | null,
 /**
  * What turning it off asks (*Warm build · turning off · confirm (0082)*).
  */
-confirm: CleanupWarmConfirm | null, } | { "kind": "branch", value: string, 
+confirm: CleanupWarmConfirm | null, } | { "kind": "branch", value: string, repo?: string, 
 /**
  * The dropdown's search field.
  */

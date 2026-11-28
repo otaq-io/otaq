@@ -31,6 +31,14 @@ impl Project {
             .expect("a project has at least one repo (the store refuses one without)")
     }
 
+    /// The project's own folder ([`crate::board::snapshot::ProjectInfo::folder`]): its one repo; with several, the
+    /// home's checkout, else the folder its repos share, else its first repo.
+    pub fn folder(&self) -> std::path::PathBuf {
+        crate::board::snapshot::project_folder(self.repos.iter().map(|r| (r.path.as_str(), r.home)))
+            .unwrap_or_default()
+            .into()
+    }
+
     /// The project as seen from one of its repos: the same project with only that repo, so what works on a project's
     /// one repo (its warm build stock, a worktree's seeding) works on that repo. `None` for a repo it doesn't have.
     pub fn for_repo(&self, repo_id: &str) -> Option<Self> {
@@ -122,13 +130,13 @@ impl Store {
         Ok(Some(project))
     }
 
-    /// Changes the editable fields: the name, and the base branch of its repo while it has one (Project settings).
-    /// The key never changes (d0029).
+    /// Changes the editable fields: the name, and the base branch of its repo while it has one (Project settings;
+    /// `None` keeps it). The key never changes (d0029).
     pub async fn update_project(
         &self,
         id: &str,
         name: &str,
-        base_branch: &str,
+        base_branch: Option<&str>,
     ) -> Result<(), StoreError> {
         let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE projects SET name = ? WHERE id = ?")
@@ -136,7 +144,9 @@ impl Store {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        if let [only] = crate::repos::list(&mut *tx, id).await?.as_slice() {
+        if let Some(base_branch) = base_branch
+            && let [only] = crate::repos::list(&mut *tx, id).await?.as_slice()
+        {
             crate::repos::set_base_branch(&mut *tx, &only.id, base_branch).await?;
         }
         tx.commit().await?;

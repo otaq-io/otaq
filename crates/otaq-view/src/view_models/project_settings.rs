@@ -118,7 +118,7 @@ pub fn view_in_repos(input: &ProjectInputs, repos: &[RepoInputs]) -> View {
     View {
         key: input.info.key.clone(),
         name: input.info.name.clone(),
-        path: tilde(&input.info.one_repo().path),
+        path: tilde(&input.info.folder()),
         nav,
         app_settings: APP_SETTINGS_LINE.to_owned(),
         page,
@@ -153,33 +153,23 @@ pub fn page_in_repos(input: &ProjectInputs, repo_inputs: &[RepoInputs]) -> Page 
         "The stages every ticket goes through, and who works in each. Backlog and Done are fixed.",
         Vec::new(),
     );
-    let mut repository_rows = vec![
-        row(
-            "name",
-            "Name",
-            "",
-            text(&info.name, "Project name", false, None),
-        ),
-        row(
-            "base_branch",
-            "Base branch",
-            "Agents start here; work merges here.",
-            Control::Branch {
-                value: info.one_repo().base_branch.clone(),
-                search: crate::view_models::menu::MenuSearch::branches(),
-            },
-        ),
-        // With several repos each merges into its own base branch, and each repo's page says its own origin (137).
-        delivery_row(
-            input.delivery,
-            if several {
-                EACH_REPOS_BASE
-            } else {
-                &info.one_repo().base_branch
-            },
-        ),
-        provider_row(),
-    ];
+    let mut repository_rows = vec![row(
+        "name",
+        "Name",
+        "",
+        text(&info.name, "Project name", false, None),
+    )];
+    // With several repos each repo's base branch is on its page.
+    if let [only] = info.repos.as_slice() {
+        repository_rows.push(base_branch_row(only, None));
+    }
+    // With several repos each merges into its own base branch, named here ("Merge backend into main, frontend into
+    // develop"), and each repo's page says its own origin (137).
+    repository_rows.push(delivery_row_into(
+        input.delivery,
+        &crate::view_models::ticket_repos::project_into(&info.repos),
+    ));
+    repository_rows.push(provider_row());
     // With several repos the merge check is each repo's, on its page (137).
     if !several {
         repository_rows.push(merge_check_row(s, p));
@@ -356,6 +346,7 @@ fn repo_page(
                 boxed: false,
             },
         ),
+        base_branch_row(repo, Some(&repo.name)),
         row(
             "setup_command",
             "Setup command",
@@ -474,8 +465,23 @@ fn also_in_note(repo: &otaq_core::repos::RepoInfo) -> Option<String> {
     })
 }
 
-/// Delivery's local merge with several repos: "Merge into each repo's base branch".
-pub const EACH_REPOS_BASE: &str = "each repo\u{2019}s base branch";
+/// The Base branch row: a one-repo project's on its Repository card, as always; with several repos, each repo's on its
+/// page (`repo` set), saved for that repo alone.
+fn base_branch_row(repo: &otaq_core::repos::RepoInfo, on_page: Option<&str>) -> Row {
+    row(
+        "base_branch",
+        "Base branch",
+        match on_page {
+            Some(name) => format!("Agents start here in {name}; its work merges here."),
+            None => "Agents start here; work merges here.".to_owned(),
+        },
+        Control::Branch {
+            value: repo.base_branch.clone(),
+            repo: on_page.map(|_| repo.id.clone()),
+            search: crate::view_models::menu::MenuSearch::branches(),
+        },
+    )
+}
 
 /// The PR provider row: the repository's `origin`, and how its tool stands here; with several repos, each repo's
 /// ([`providers`]).
@@ -491,10 +497,9 @@ fn provider_row() -> Row {
 /// The one-repo Repository card's Folder row, only for a repo other projects have too (138; frame FE): its folder
 /// and [`also_in_note`]. A repo only this project has gets no row: today's card.
 fn shared_folder_row(info: &ProjectInfo) -> Option<Row> {
-    if info.repos.len() != 1 {
+    let [repo] = info.repos.as_slice() else {
         return None;
-    }
-    let repo = info.one_repo();
+    };
     let note = also_in_note(repo)?;
     Some(row(
         "",
@@ -713,6 +718,12 @@ pub const PROVIDER_LABEL: &str = "Pull requests through";
 /// and a line says why. A flow that doesn't read
 /// shows why instead.
 pub fn delivery_row(delivery: Option<&Delivery>, base: &str) -> Row {
+    delivery_row_into(delivery, &format!("into {base}"))
+}
+
+/// [`delivery_row`] with where a local merge goes as a phrase: "into main", or with several repos on different bases
+/// "backend into main, frontend into develop" (the choice reads "Merge backend into main, frontend into develop").
+pub fn delivery_row_into(delivery: Option<&Delivery>, into: &str) -> Row {
     let description = "How work leaves the flow.";
     let Some(d) = delivery else {
         return row(
@@ -735,7 +746,7 @@ pub fn delivery_row(delivery: Option<&Delivery>, base: &str) -> Row {
         description,
         Control::Delivery {
             delivers: vec![
-                choice("local", &format!("Merge into {base}")),
+                choice("local", &format!("Merge {into}")),
                 choice("pr", "Pull request"),
                 choice("either", "Either"),
             ],
@@ -1049,6 +1060,80 @@ mod tests {
         }
     }
 
+    /// Two repos on different bases: no project-wide Base branch; each repo's page has its own, which edits that repo;
+    /// Delivery names each repo's target; the header shows the home's folder, else the one the repos share.
+    #[test]
+    fn with_two_repos_each_repo_page_has_its_own_base_branch() {
+        let info = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop/backend", "main", false),
+                repo("r2", "/code/shop/frontend", "develop", false),
+            ],
+            ..info()
+        };
+        let settings = ProjectSettings::default();
+        let global = GlobalSettings::default();
+        let v = view(&ProjectInputs {
+            info: &info,
+            settings: &settings,
+            problems: &[],
+            global: &global,
+            warm: None,
+            project_agent: "Noyan",
+            tool_connected: true,
+            delivery: Some(&Delivery::default()),
+        });
+        let all = sections(&v);
+        let repository = all
+            .iter()
+            .find(|s| s.id == ProjectSection::Repository)
+            .unwrap();
+        assert!(repository.rows.iter().all(|r| r.field != "base_branch"));
+        let Some(Control::Delivery { delivers, .. }) = repository
+            .rows
+            .iter()
+            .find(|r| r.field == "delivery")
+            .map(|r| &r.control)
+        else {
+            panic!("a Delivery row")
+        };
+        assert_eq!(
+            delivers[0].label,
+            "Merge backend into main, frontend into develop"
+        );
+        for (id, base) in [("r1", "main"), ("r2", "develop")] {
+            let page = all
+                .iter()
+                .find(|s| s.id == ProjectSection::Repo(id.into()))
+                .unwrap();
+            let row = page.rows.iter().find(|r| r.field == "base_branch").unwrap();
+            assert!(
+                matches!(&row.control, Control::Branch { value, repo: Some(r), .. } if value == base && r == id),
+                "{:?}",
+                row.control
+            );
+        }
+        assert_eq!(v.path, "/code/shop");
+        let home = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop/backend", "main", false),
+                repo("r2", "/code/shop", "develop", true),
+            ],
+            ..info.clone()
+        };
+        assert_eq!(view_of(&home).path, "/code/shop");
+        // One repo: the Repository card's Base branch, for the project.
+        let one = view_of(&super::tests::info());
+        let repository = sections(&one)
+            .iter()
+            .find(|s| s.id == ProjectSection::Repository)
+            .unwrap();
+        assert!(repository.rows.iter().any(|r| matches!(
+            &r.control,
+            Control::Branch { value, repo: None, .. } if value == "main"
+        )));
+    }
+
     fn view_of(info: &ProjectInfo) -> View {
         let settings = ProjectSettings::default();
         let global = GlobalSettings::default();
@@ -1236,7 +1321,7 @@ mod tests {
             ]
         );
 
-        // backend's page: its folder, setup command, env files, its one app by name, merge check, warm builds.
+        // backend's page: its folder, base branch, setup command, env files, its one app by name, merge check, warm builds.
         let page = &sections(&v)[2];
         let rows: Vec<(&str, &str)> = page
             .rows
@@ -1247,6 +1332,7 @@ mod tests {
             rows,
             [
                 ("", "Folder"),
+                ("base_branch", "Base branch"),
                 ("setup_command", "Setup command"),
                 ("env_files", "Env files"),
                 ("apps.0.name", "App"),
@@ -1259,25 +1345,25 @@ mod tests {
             ]
         );
         assert_eq!(
-            page.rows[1].description,
+            page.rows[2].description,
             "Runs in backend\u{2019}s folder when a ticket starts."
         );
         assert!(matches!(
-            &page.rows[1].control,
+            &page.rows[2].control,
             Control::Text { value, .. } if value == "pnpm install"
         ));
         assert!(
-            page.rows[3]
+            page.rows[4]
                 .description
                 .ends_with(crate::view_models::settings_page::UNIQUE_APP_NAMES)
         );
         assert!(matches!(
-            &page.rows[3].control,
+            &page.rows[4].control,
             Control::Text { value, problem: Some(p), .. }
                 if value == "api" && p == "frontend already has an app called web"
         ));
         assert!(matches!(
-            &page.rows[8].control,
+            &page.rows[9].control,
             Control::Text { value, .. } if value == "pnpm test"
         ));
         // Ask the agent is the project's one run command's: not on a repo's page.
@@ -1293,6 +1379,7 @@ mod tests {
             empty,
             [
                 "",
+                "base_branch",
                 "setup_command",
                 "env_files",
                 "run_command",
@@ -1308,10 +1395,7 @@ mod tests {
             .iter()
             .map(|r| r.label.as_str())
             .collect();
-        assert_eq!(
-            repository,
-            ["Name", "Base branch", "Delivery", "Pull requests through"]
-        );
+        assert_eq!(repository, ["Name", "Delivery", "Pull requests through"]);
         let workspace = &sections(&v)[5];
         assert_eq!(workspace.intro.as_deref(), Some(SHARED_WORKSPACE_INTRO));
         let fields: Vec<&str> = workspace.rows.iter().map(|r| r.field.as_str()).collect();

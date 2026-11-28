@@ -20,7 +20,7 @@ use otaq_core::agents::facts::TicketAgents;
 use otaq_core::board::stage_choices::{ChoicePick, TicketChoices};
 use otaq_core::board::tickets::TicketUpdate;
 use otaq_core::protocol::{
-    KeyParams, ModelsParams, ProjectParams, Reply, Request, SessionListParams,
+    KeyParams, ModelsParams, Reply, Request, SessionListParams,
     TicketAgentsParams, TicketChoicesParams, TicketUpdateParams,
 };
 use otaq_core::session::{SessionInfo, SessionKind};
@@ -119,7 +119,12 @@ pub struct Form {
     pub body: String,
     /// 1–4 once picked; `null`: Normal for a new ticket.
     pub priority: Option<u8>,
+    /// A one-repo ticket's base; `null` with several repos, whose bases are `repo_bases`.
     pub base_branch: Option<String>,
+    /// With several repos, each repo's base, in the project's order: a moved one is saved for that repo alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<FormRepoBase>>", optional)]
+    pub repo_bases: Vec<FormRepoBase>,
     /// The stage choices picked in the form (AGM-09): sent with the new ticket, or with the save.
     #[serde(default)]
     pub choices: Vec<FormChoice>,
@@ -131,6 +136,15 @@ pub struct Form {
     /// Create only: the tickets the new one waits for ("SHOP-12"), linked once it is created.
     #[serde(default)]
     pub waits_for: Vec<String>,
+}
+
+/// One repo's base in the form of a ticket with several repos: the repo's id, its name and the branch picked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(rename = "EditorRepoBase")]
+pub struct FormRepoBase {
+    pub repo: String,
+    pub name: String,
+    pub base_branch: String,
 }
 
 /// One stage choice picked in the form: the stage's id and the word (`Quick developer`, `skip`, `required`).
@@ -375,15 +389,38 @@ fn form_of(model: &EditorModel) -> Form {
         body: model.body.clone(),
         priority: model.priority.map(Priority::number),
         base_branch: model.base_branch.clone(),
+        repo_bases: model
+            .repo_bases
+            .iter()
+            .map(|r| FormRepoBase {
+                repo: r.repo.clone(),
+                name: r.name.clone(),
+                base_branch: r.base_branch.clone(),
+            })
+            .collect(),
         choices: Vec::new(),
         attachments: Vec::new(),
         waits_for: Vec::new(),
     }
 }
 
+/// The read mode's base: a one-repo ticket's branch; with several repos each repo's, "backend: main, frontend:
+/// develop", or the one they share.
+fn read_base(ticket: &Ticket) -> String {
+    match otaq_view::view_models::ticket_repos::one_target_of_all(ticket) {
+        Some(base) => base.to_owned(),
+        None => ticket
+            .repos
+            .iter()
+            .map(|r| format!("{}: {}", r.name, r.base.branch()))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 /// The editor for a new ticket in `project`.
 pub fn create_view(project: &ProjectInfo) -> View {
-    let model = EditorModel::create(&project.key, "", &project.one_repo().base_branch);
+    let model = EditorModel::create_in(&project.key, "", &project.repos);
     let shown = model.shown_priority();
     let fields = visibility(false);
     View {
@@ -452,7 +489,7 @@ pub fn edit_view(
             body_empty: ticket.body.trim().is_empty(),
             priority: priority::view(shown),
             priority_menu: priority::menu_items(shown),
-            base: ticket.base().branch().to_owned(),
+            base: read_base(ticket),
             marked,
         }),
         source_mode: false,
@@ -693,8 +730,16 @@ pub fn model_of(base: EditorModel, form: &Form) -> EditorModel {
     if model.is_create() {
         model.attachments = form.attachments.clone();
     }
-    if !model.base_locked {
+    if !model.base_locked && model.repo_bases.is_empty() {
         model.base_branch = form.base_branch.clone().or(model.base_branch);
+    }
+    // Several repos: each repo's pick, by its id; a repo the form doesn't name keeps its base.
+    if !model.base_locked {
+        for repo in &mut model.repo_bases {
+            if let Some(picked) = form.repo_bases.iter().find(|f| f.repo == repo.repo) {
+                repo.base_branch = picked.base_branch.clone();
+            }
+        }
     }
     model.tried = true;
     model
@@ -706,9 +751,9 @@ pub async fn save(app: &App, params: SaveParams) -> Result<SaveOutcome, RequestE
             let Some(project) = project else {
                 return Err(RequestError::plain("Pick a project first."));
             };
-            let info = project_base(app, &project).await?;
+            let info = self::project(app, &project).await?;
             let form = params.form;
-            let model = model_of(EditorModel::create(&project, "", &info), &form);
+            let model = model_of(EditorModel::create_in(&project, "", &info.repos), &form);
             if model.title_error().is_some() {
                 return Ok(SaveOutcome::TitleMissing);
             }
@@ -726,6 +771,21 @@ pub async fn save(app: &App, params: SaveParams) -> Result<SaveOutcome, RequestE
                 }
             };
             let key = created.key.to_string();
+            // Several repos: a repo whose base the form moved, saved for that repo alone (the others keep theirs).
+            if let Some(update) = model.created_bases()
+                && let Err(e) = app
+                    .service
+                    .send(Request::TicketUpdate(TicketUpdateParams {
+                        key: key.clone(),
+                        update,
+                    }))
+                    .await
+            {
+                return Ok(SaveOutcome::Refused {
+                    refusal: Refusal::of(&e, RefusalField::Base),
+                    created: Some(key),
+                });
+            }
             // What it waits for, each link checked by the service (bases, who may). A refusal is told once the
             // stage choices are written too, and keeps the editor open on the created ticket.
             let link_refused = link_waits_for(app, &key, &form.waits_for).await;
@@ -1035,8 +1095,14 @@ async fn set_choices(
         .map(|_| ())
 }
 
-async fn project_base(app: &App, project: &str) -> Result<String, RequestError> {
-    Ok(self::project(app, project).await?.one_repo().base_branch.clone())
+/// The base branch a repo's tickets start from by default: `repo`'s (several repos), else a one-repo project's.
+async fn project_base(app: &App, project: &str, repo: Option<&str>) -> Result<String, RequestError> {
+    let info = self::project(app, project).await?;
+    let found = match repo {
+        Some(id) => info.repos.iter().find(|r| r.id == id),
+        None => info.repos.first(),
+    };
+    Ok(found.map(|r| r.base_branch.clone()).unwrap_or_default())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1071,14 +1137,19 @@ pub fn branches_of(local: &[String], remote: &[String], default: &str) -> Vec<Me
 #[ts(rename = "EditorBranchesParams")]
 pub struct BranchesParams {
     pub project: String,
+    /// With several repos, the repo whose branches the dropdown lists (`ProjectInfo.repos` id).
+    #[serde(default)]
+    #[ts(optional)]
+    pub repo: Option<String>,
 }
 
 pub async fn branches(app: &App, params: BranchesParams) -> Result<Vec<MenuItem>, RequestError> {
-    let default = project_base(app, &params.project).await?;
+    let default = project_base(app, &params.project, params.repo.as_deref()).await?;
     match app
         .service
-        .send(Request::ProjectBranches(ProjectParams {
+        .send(Request::ProjectBranches(otaq_core::protocol::BranchesParams {
             project: params.project,
+            repo: params.repo,
         }))
         .await?
     {
@@ -1163,10 +1234,54 @@ mod tests {
             body: String::new(),
             priority: None,
             base_branch: None,
+            repo_bases: Vec::new(),
             choices: Vec::new(),
             attachments: Vec::new(),
             waits_for: Vec::new(),
         }
+    }
+
+    /// Two repos on different bases: the form holds each repo's base, the read mode names both, and the save sends
+    /// only the repo the form moved.
+    #[test]
+    fn with_two_repos_the_form_holds_each_repos_base() {
+        let mut two = info();
+        two.repos = otaq_view::view_models::card_fixtures::two_repos();
+        let view = create_view(&two);
+        assert_eq!(view.form.base_branch, None);
+        let bases: Vec<(&str, &str)> = view
+            .form
+            .repo_bases
+            .iter()
+            .map(|r| (r.name.as_str(), r.base_branch.as_str()))
+            .collect();
+        assert_eq!(bases, [("backend", "main"), ("frontend", "develop")]);
+
+        let t = otaq_view::view_models::card_fixtures::in_two_repos(
+            otaq_view::view_models::card_fixtures::ticket(
+                "SHOP-12",
+                "Profile",
+                otaq_core::domain::Status::Backlog,
+            ),
+        );
+        let edit = edit_view(&t, "shop-web", &AgentEdits::default(), false, 0);
+        assert_eq!(
+            edit.read.as_ref().map(|r| r.base.as_str()),
+            Some("backend: main, frontend: develop")
+        );
+        let mut f = edit.form.clone();
+        f.repo_bases[1].base_branch = "release/2.3".into();
+        // A stale one-repo base in the form moves nothing.
+        f.base_branch = Some("main".into());
+        let update = model_of(EditorModel::edit(&t), &f).update_input().unwrap();
+        assert_eq!(update.base_branch, None);
+        assert_eq!(
+            update.repo_bases,
+            [otaq_core::board::tickets::RepoBase {
+                repo: "r2".into(),
+                base_branch: "release/2.3".into(),
+            }]
+        );
     }
 
     #[test]

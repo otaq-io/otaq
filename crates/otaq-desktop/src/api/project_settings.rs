@@ -440,7 +440,18 @@ async fn edit_in_repo(
             .map_err(RequestError::plain)?
         {
             ProjectChange::Settings => {}
-            // Name and base branch are the project's rows, not a repo's.
+            // The repo's Base branch row: that repo's base alone (`repos::set_base_branch`), the others' kept.
+            ProjectChange::Project(update) if update.base_branch.is_some() => {
+                app.service
+                    .send(Request::ProjectRepoBase(otaq_core::protocol::RepoBaseParams {
+                        project: key.to_owned(),
+                        repo: repo.to_owned(),
+                        base_branch: update.base_branch.unwrap_or_default(),
+                    }))
+                    .await?;
+                return Ok(());
+            }
+            // The name is the project's row, not a repo's.
             ProjectChange::Project(_) | ProjectChange::Nothing => return Ok(()),
         }
     }

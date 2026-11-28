@@ -80,6 +80,16 @@ pub(super) async fn handle(
                 Err(e) => Err(e),
             }
         }),
+        Request::ProjectRepoBase(p) => boxed(move || async move {
+            let project = board
+                .set_repo_base(&p.project, &p.repo, &p.base_branch)
+                .await?;
+            shared.events.publish(Event::ProjectsChanged);
+            board
+                .project_info_of(&project.key)
+                .await
+                .map(Reply::Project)
+        }),
         Request::ProjectRemove(p) => boxed(move || async move {
             let before = board.tickets(&p.key).await.unwrap_or_default();
             let result = board.remove_project(&p.key).await;
@@ -128,9 +138,12 @@ pub(super) async fn handle(
             shared.events.publish(Event::ProjectsChanged);
             Ok(Reply::Ok)
         }),
-        Request::ProjectBranches(p) => {
-            boxed(move || async move { board.branches(&p.project).await.map(Reply::Branches) })
-        }
+        Request::ProjectBranches(p) => boxed(move || async move {
+            board
+                .branches_in(&p.project, p.repo.as_deref())
+                .await
+                .map(Reply::Branches)
+        }),
         Request::SkillsList(p) => {
             boxed(move || async move { board.found_skills(&p.project).await.map(Reply::Skills) })
         }
