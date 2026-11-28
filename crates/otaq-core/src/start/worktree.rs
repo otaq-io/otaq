@@ -89,9 +89,9 @@ pub async fn prepare_worktree(
 
 /// Makes the ticket's room ([`crate::repos::room`]): for every repo, the home's first, resolves its base, creates the
 /// ticket's branch and its worktree (or reuses them), and stores `branch_name`, `base_sha` and `worktree_path` on the
-/// ticket's row in that repo, locking its base (d0051). A ticket that hasn't started takes in the repos its project
-/// gained since it was made (133). A new ticket's start that fails in one repo removes what it made in every repo
-/// (tuq 035).
+/// ticket's row in that repo, locking its base (d0051). The repos are the ticket's rows (a repo added before it
+/// started has one, [`crate::repos::add`]). A new ticket's start that fails in one repo removes what it made in every
+/// repo (tuq 035).
 pub async fn prepare_room(
     board: &Board,
     data: &DataDir,
@@ -99,7 +99,6 @@ pub async fn prepare_room(
 ) -> Result<Prepared, StartError> {
     let ticket = board.ticket(key).await?;
     let project = board.project(ticket.key.project.as_str()).await?;
-    crate::repos::tickets::join_new_repos(board.store().pool(), &ticket.id, &project.id).await?;
     // With the project's variables: `worktree add` runs the user's hooks (ENV-02). A start's card follows its steps.
     let git = &board.ticket_git(&project.key, &ticket.id).await?;
     let room = start_room(board, data, &project, &ticket.id, &ticket.key.to_string()).await?;

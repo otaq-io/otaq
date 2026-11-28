@@ -680,11 +680,8 @@ impl Starter {
             .project(ticket.key.project.as_str())
             .await
             .map_err(|e| (StartStep::Base, e.into()))?;
-        // The ticket's repos: every repo of its project, the ones it gained since it was made too while it hasn't
-        // started (133). Each is checked out in the ticket's room (130).
-        crate::repos::tickets::join_new_repos(board.store().pool(), &ticket.id, &project.id)
-            .await
-            .map_err(|e| (StartStep::Base, BoardError::from(e).into()))?;
+        // The ticket's repos (its rows: a repo added since it was made has one while it hasn't started, 133), each
+        // checked out in its room (130).
         let rows = crate::repos::tickets::of_ticket(board.store().pool(), &ticket.id)
             .await
             .map_err(|e| (StartStep::Base, BoardError::from(e).into()))?;

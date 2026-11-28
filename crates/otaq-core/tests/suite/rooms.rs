@@ -424,3 +424,40 @@ async fn a_failed_setup_in_one_repo_leaves_nothing_in_any() {
             .all(|r| r.worktree.is_none() && r.branch.is_none())
     );
 }
+
+/// A repo removed from the project while a ticket works keeps its row for that ticket (133): the room keeps its
+/// worktree, and closing the ticket removes it with the rest.
+#[tokio::test]
+async fn closing_removes_the_worktree_of_a_repo_removed_meanwhile() {
+    let world = world().await;
+    let w = &world.w;
+    let shop = w.repos.repo("shop-web", 1);
+    let backend = w.repos.repo("backend", 1);
+    let project = world.project(&shop, &[&backend]).await;
+    let t = w.create("SHOP", "Coupons").await;
+    world.start(&t).await;
+    let root = canonical(&w.data.root().join("rooms/SHOP/SHOP-1"));
+    assert!(root.join("backend").is_dir());
+
+    let repos = otaq_core::repos::list(w.board.store().pool(), &project)
+        .await
+        .unwrap();
+    let removed = otaq_core::repos::remove(
+        w.board.store(),
+        &otaq_core::git::Git::find().unwrap(),
+        &repos[1].id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed, otaq_core::repos::RemoveRepo::Removed);
+    let t = w.board.ticket("SHOP-1").await.unwrap();
+    assert_eq!(t.room_root().map(|r| canonical(&r)), Some(root.clone()));
+
+    w.review.close("SHOP-1", true, &me()).await.unwrap();
+    assert!(
+        !root.exists(),
+        "the whole room is gone, the removed repo's worktree too"
+    );
+    assert_eq!(git(&backend, &["worktree", "list"]).lines().count(), 1);
+    assert!(!has_branch(&backend, "otaq/SHOP-1"));
+}

@@ -195,9 +195,18 @@ pub async fn ticket_room(
     key: &str,
 ) -> Result<Room, StoreError> {
     let rows = tickets::of_ticket(e, ticket_id).await?;
+    // The ticket's rows decide: a repo removed from the project since the ticket started keeps its row, and its
+    // worktree is still the room's (133).
     let repos: Vec<Repo> = rows
         .iter()
-        .filter_map(|row| project.repos.iter().find(|r| r.id == row.repo_id).cloned())
+        .map(|row| {
+            project
+                .repos
+                .iter()
+                .find(|r| r.id == row.repo_id)
+                .cloned()
+                .unwrap_or_else(|| removed_repo(project, row))
+        })
         .collect();
     let (root, placed) = layout(data, project, &repos, key)
         .map_err(|err| StoreError::Database(sqlx::Error::Protocol(err.to_string())))?;
@@ -227,6 +236,20 @@ pub async fn ticket_room(
         false => root,
     };
     Ok(Room { root, repos })
+}
+
+/// A repo the project no longer lists, as the ticket's row in it knows it: its name, checkout and base.
+fn removed_repo(project: &Project, row: &TicketRepo) -> Repo {
+    let mut repo = Repo::unsaved(
+        &project.id,
+        row.path.clone(),
+        row.base_branch.clone().unwrap_or_default(),
+    );
+    repo.id = row.repo_id.clone();
+    repo.name = row.name.clone();
+    repo.removed_at = row.repo_removed_at.or(Some(0));
+    repo.position = i64::MAX;
+    repo
 }
 
 /// The root of a room from its worktrees: the one worktree; the one holding all the others (a home's); else the

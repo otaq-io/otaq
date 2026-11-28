@@ -153,31 +153,6 @@ pub async fn insert_for_ticket_in(
     Ok(())
 }
 
-/// Gives a ticket that hasn't started a row in each repo its project gained since it was made, at that repo's base
-/// branch (133: a repo added later is in the view of tickets started after it). A ticket that started keeps the repos
-/// it started with: nothing changes for it.
-pub async fn join_new_repos(
-    e: impl SqliteExecutor<'_>,
-    ticket_id: &str,
-    project_id: &str,
-) -> Result<(), StoreError> {
-    sqlx::query(
-        "INSERT INTO ticket_repos (ticket_id, repo_id, base_branch)
-         SELECT ?, r.id, r.base_branch FROM project_repos r
-         WHERE r.project_id = ?
-           AND NOT EXISTS (SELECT 1 FROM ticket_repos tr WHERE tr.ticket_id = ? AND tr.repo_id = r.id)
-           AND NOT EXISTS (SELECT 1 FROM ticket_repos tr WHERE tr.ticket_id = ?
-                           AND (tr.branch_name IS NOT NULL OR tr.worktree_path IS NOT NULL))",
-    )
-    .bind(ticket_id)
-    .bind(project_id)
-    .bind(ticket_id)
-    .bind(ticket_id)
-    .execute(e)
-    .await?;
-    Ok(())
-}
-
 /// Sets one value of a ticket's row in one repo (`None` clears it).
 pub async fn set(
     e: impl SqliteExecutor<'_>,
