@@ -91,20 +91,6 @@ impl Store {
         self.with_repos(row).await
     }
 
-    /// The first project (oldest) that has the repo at `repo_path`.
-    pub async fn project_by_repo_path(
-        &self,
-        repo_path: &str,
-    ) -> Result<Option<Project>, StoreError> {
-        match crate::repos::projects_with_path(self.pool(), repo_path)
-            .await?
-            .first()
-        {
-            Some(id) => self.project(id).await,
-            None => Ok(None),
-        }
-    }
-
     /// Every project, oldest first.
     pub async fn projects(&self) -> Result<Vec<Project>, StoreError> {
         let mut projects: Vec<Project> =

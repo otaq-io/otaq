@@ -379,6 +379,8 @@ pub struct RepoRow {
     pub remove: String,
     /// The Remove button's name: "Remove backend".
     pub remove_label: String,
+    /// "also in FE" on a repo other projects have too (138); `None` otherwise.
+    pub also_in: Option<String>,
 }
 
 /// Add repo: a folder picker for any git repo on the machine (133; another project having it is fine, 138).

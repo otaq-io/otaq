@@ -73,16 +73,11 @@ pub struct ProjectUpdate {
 
 impl Board {
     /// Reads a folder for the add-project form: its repository, suggested key and base branch. Refuses a folder
-    /// that isn't a git repository or is already a project.
+    /// that isn't a git repository; one another project has is fine (138).
     pub async fn probe_folder(&self, path: &str) -> Result<FolderProbe, BoardError> {
         let root = self.repo_root(Path::new(path)).await?;
+        // Another project having this repo is fine (138): each keeps its own settings, tickets and warm builds.
         let repo_path = root.display().to_string();
-        if let Some(existing) = self.store.project_by_repo_path(&repo_path).await? {
-            return Err(BoardError::refused(
-                Refusal::AlreadyAdded,
-                format!("{} is already added as {}", existing.name, existing.key),
-            ));
-        }
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -103,8 +98,8 @@ impl Board {
         })
     }
 
-    /// Adds a repository as a project (PRJ-01). Validates: a git repository, not already added, and a key in the
-    /// right format that no other project uses. Records the agent tools' trust for it ([`Self::add_project_trusted`]).
+    /// Adds a repository as a project (PRJ-01). Validates: a git repository (another project may have it, 138)
+    /// and a key in the right format that no other project uses. Records the agent tools' trust for it ([`Self::add_project_trusted`]).
     pub async fn add_project(&self, add: &AddProject) -> Result<Project, BoardError> {
         Ok(self.add_project_trusted(add).await?.0)
     }

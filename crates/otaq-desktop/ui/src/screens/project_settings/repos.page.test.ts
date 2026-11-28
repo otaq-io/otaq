@@ -51,6 +51,7 @@ const repoRow = (id: string, name: string, folder: string, home: boolean): Setti
   home_action: home ? "Not the home" : "Mark as home",
   remove: "Remove…",
   remove_label: `Remove ${name}`,
+  also_in: null,
 });
 
 const repository: SettingsSection<string> = {
@@ -220,6 +221,14 @@ describe("Project settings → Repos", () => {
     expect(button("Add repo…")).not.toBeNull();
     // Several repos: no quiet line in the Repository card.
     expect(host.textContent).not.toContain("Add a repo…");
+  });
+
+  it("notes a repo another project has too (138), and nothing on one only this project has", async () => {
+    const shared = [TWO[0] as SettingsRepoRow, { ...(TWO[1] as SettingsRepoRow), also_in: "also in FE" }];
+    ask.mockImplementation(() => Promise.resolve(view(shared)));
+    await draw();
+    expect(rowOf("r2")?.querySelector(".project-settings-repo-also-in")?.textContent).toBe("also in FE");
+    expect(rowOf("r1")?.querySelector(".project-settings-repo-also-in")).toBeNull();
   });
 
   it("refuses removing a repo an open ticket changed, naming the ticket under its row", async () => {

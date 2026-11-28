@@ -26,6 +26,7 @@ use ts_rs::TS;
 
 use crate::icons::IconName;
 use crate::shell::tilde;
+use crate::view_models::agents::and_list;
 use crate::view_models::settings::problem_for;
 use crate::view_models::settings_page::{
     AddRepoButton, ButtonAction, Choice, Control, Page, ProjectInputs, ProjectSection, RepoRow,
@@ -124,7 +125,7 @@ pub fn page(input: &ProjectInputs) -> Page {
         "The stages every ticket goes through, and who works in each. Backlog and Done are fixed.",
         Vec::new(),
     );
-    let repository = card(
+    let mut repository = card(
         ProjectSection::Repository,
         "Where agents start, how work leaves, and what runs before a merge.",
         vec![
@@ -153,6 +154,10 @@ pub fn page(input: &ProjectInputs) -> Page {
             merge_check_row(s, p),
         ],
     );
+    // A one-repo project whose repo another project has too says so under its name (138).
+    if let Some(folder) = shared_folder_row(info) {
+        repository.rows.insert(1, folder);
+    }
     let run = card(
         ProjectSection::Run,
         "How a ticket\u{2019}s copy of your app starts, for you and for the checkers.",
@@ -246,6 +251,7 @@ fn repos_card(info: &ProjectInfo) -> Section<ProjectSection> {
             home_action: if r.home { UNMARK_HOME } else { MARK_HOME }.to_owned(),
             remove: "Remove\u{2026}".to_owned(),
             remove_label: format!("Remove {}", r.name),
+            also_in: (!r.also_in.is_empty()).then(|| format!("also in {}", and_list(&r.also_in))),
         })
         .collect();
     card(
@@ -267,14 +273,17 @@ fn repos_card(info: &ProjectInfo) -> Section<ProjectSection> {
 /// A repo's own page (frame E2-A1), listed under Repos: its name and folder. Its settings (setup command, env files,
 /// apps, merge check, warm builds) move here in piece 4.
 fn repo_page(repo: &otaq_core::repos::RepoInfo) -> Section<ProjectSection> {
-    let description = if repo.home {
+    let home = repo.home.then(|| {
         format!(
             "{} is the project\u{2019}s home: its own files are the shared ones.",
             repo.name
         )
-    } else {
-        String::new()
-    };
+    });
+    let description = [home, also_in_note(repo)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
     Section {
         id: ProjectSection::Repo(repo.id.clone()),
         title: Some(repo.name.clone()),
@@ -296,6 +305,38 @@ fn repo_page(repo: &otaq_core::repos::RepoInfo) -> Section<ProjectSection> {
     }
 }
 
+/// Where else a repo is (138): "frontend is also in SHOP. Each project keeps its own settings and tickets." `None` for a
+/// repo only this project has. A note: nothing is linked or shared between the projects.
+fn also_in_note(repo: &otaq_core::repos::RepoInfo) -> Option<String> {
+    (!repo.also_in.is_empty()).then(|| {
+        format!(
+            "{} is also in {}. Each project keeps its own settings and tickets.",
+            repo.name,
+            and_list(&repo.also_in)
+        )
+    })
+}
+
+/// The one-repo Repository card's Folder row, only for a repo other projects have too (138; frame FE): its folder
+/// and [`also_in_note`]. A repo only this project has gets no row: today's card.
+fn shared_folder_row(info: &ProjectInfo) -> Option<Row> {
+    if info.repos.len() != 1 {
+        return None;
+    }
+    let repo = info.one_repo();
+    let note = also_in_note(repo)?;
+    Some(row(
+        "",
+        "Folder",
+        note,
+        Control::Value {
+            text: tilde(&repo.path),
+            mono: true,
+            boxed: false,
+        },
+    ))
+}
+
 /// Remove repo's question (133; frame E2-A S-3), asked once the service says no open ticket changed the repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(rename = "RemoveRepoDialog")]
@@ -315,10 +356,24 @@ pub fn remove_repo_dialog(project: &str, repo: &otaq_core::repos::RepoInfo) -> R
     RemoveRepoDialog {
         repo: repo.id.clone(),
         title: format!("Remove {} from {project}?", repo.name),
-        text: format!(
-            "No open ticket in {project} changed it. Tickets that start from now on won\u{2019}t see it. Its folder and \
-             branches aren\u{2019}t touched."
-        ),
+        text: if repo.also_in.is_empty() {
+            format!(
+                "No open ticket in {project} changed it. Tickets that start from now on won\u{2019}t see it. Its folder \
+                 and branches aren\u{2019}t touched."
+            )
+        } else {
+            // A repo other projects have too (138; frame E2-A S-3): their use of it stays as it is.
+            let others = repo
+                .also_in
+                .iter()
+                .map(|key| format!("{key}\u{2019}s"))
+                .collect::<Vec<_>>();
+            format!(
+                "No open ticket in {project} changed it. Tickets that start from now on won\u{2019}t see it. Its folder, \
+                 branches, and {} use of it aren\u{2019}t touched.",
+                and_list(&others)
+            )
+        },
         note: "Tickets already running keep the repos they started with.".to_owned(),
         cancel: "Cancel".to_owned(),
         confirm: format!("Remove {}", repo.name),
@@ -850,6 +905,71 @@ mod tests {
         }
         assert_eq!(ProjectSection::Repo("abc".into()).id(), "repo:abc");
         assert_eq!(ProjectSection::from_id("nope"), None);
+    }
+
+    /// 138: a repo another project has says so: "also in FE" in the Repos list, a note on its page and in a one-repo
+    /// project's Repository card, and the remove question leaves FE's use of it alone. A repo only here: no note.
+    #[test]
+    fn a_repo_in_another_project_says_where_else_it_is() {
+        let frontend = otaq_core::repos::RepoInfo {
+            also_in: vec!["FE".into()],
+            ..repo("r3", "/code/shop/frontend", "develop", false)
+        };
+        let shop = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop/backend", "main", false),
+                frontend.clone(),
+            ],
+            ..info()
+        };
+        let v = view_of(&shop);
+        let Control::Repos { repos, .. } = &sections(&v)[1].rows[0].control else {
+            panic!("the Repos list");
+        };
+        assert_eq!(repos[0].also_in, None);
+        assert_eq!(repos[1].also_in.as_deref(), Some("also in FE"));
+        let page = sections(&v)
+            .iter()
+            .find(|s| s.id == ProjectSection::Repo("r3".into()))
+            .unwrap();
+        assert_eq!(
+            page.rows[0].description,
+            "frontend is also in FE. Each project keeps its own settings and tickets."
+        );
+        let d = remove_repo_dialog("shop", &frontend);
+        assert_eq!(
+            d.text,
+            "No open ticket in shop changed it. Tickets that start from now on won\u{2019}t see it. Its folder, \
+             branches, and FE\u{2019}s use of it aren\u{2019}t touched."
+        );
+
+        // FE, whose only repo is in SHOP too: its Repository card says so under the name (frame FE).
+        let fe = ProjectInfo {
+            key: "FE".into(),
+            name: "FE".into(),
+            repos: vec![otaq_core::repos::RepoInfo {
+                also_in: vec!["SHOP".into()],
+                ..repo("f1", "/code/shop/frontend", "develop", false)
+            }],
+            ..info()
+        };
+        let v = view_of(&fe);
+        let repository = sections(&v)
+            .iter()
+            .find(|s| s.id == ProjectSection::Repository)
+            .unwrap();
+        assert_eq!(repository.rows[1].label, "Folder");
+        assert_eq!(
+            repository.rows[1].description,
+            "frontend is also in SHOP. Each project keeps its own settings and tickets."
+        );
+        // A repo only this project has: today's card, no Folder row.
+        let v = page_of(None);
+        let repository = sections(&v)
+            .iter()
+            .find(|s| s.id == ProjectSection::Repository)
+            .unwrap();
+        assert!(repository.rows.iter().all(|r| r.label != "Folder"));
     }
 
     #[test]

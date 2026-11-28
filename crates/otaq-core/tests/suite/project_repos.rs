@@ -199,6 +199,41 @@ async fn a_repo_another_project_has_can_be_added_too() {
     s.stop().await;
 }
 
+/// One repo in two projects (138): each project's info names the other, a repo in only one project names none, and
+/// removing it from SHOP checks only SHOP's open tickets (BILL's changed ticket doesn't hold it) and leaves BILL with it.
+#[tokio::test]
+async fn a_repo_in_two_projects_names_the_other_and_is_removed_from_one() {
+    let s = TestService::start().await;
+    s.add_project("shop-web").await;
+    let billing = s.add_project("billing-api").await;
+    let c = client(&s).await;
+    let shop = project(
+        c.request(add(std::path::Path::new(&billing.one_repo().path)))
+            .await,
+    );
+    let also = |p: &otaq_core::board::snapshot::ProjectInfo| -> Vec<Vec<String>> {
+        p.repos.iter().map(|r| r.also_in.clone()).collect()
+    };
+    assert_eq!(also(&shop), [vec![], vec!["BILL".to_owned()]]);
+    let bill = s.board.project_info_of("BILL").await.unwrap();
+    assert_eq!(also(&bill), [vec!["SHOP".to_owned()]]);
+
+    // BILL's ticket changed billing-api; SHOP's has none, so SHOP may remove it.
+    let busy = s.create("BILL", "Invoices").await;
+    change(&s, &busy, &bill.repos[0]).await;
+    assert!(matches!(
+        c.request(remove(&shop.repos[1], false)).await,
+        Ok(Reply::Ok)
+    ));
+    let shop = s.board.project_info_of("SHOP").await.unwrap();
+    assert_eq!(shop.repos.len(), 1);
+    assert_eq!(also(&shop), [Vec::<String>::new()]);
+    let bill = s.board.project_info_of("BILL").await.unwrap();
+    assert_eq!(bill.repos.len(), 1);
+    assert_eq!(also(&bill), [Vec::<String>::new()]);
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn a_repo_added_later_is_in_the_tickets_that_start_after_it() {
     let s = TestService::start().await;

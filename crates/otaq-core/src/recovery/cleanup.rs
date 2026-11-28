@@ -11,7 +11,8 @@
 //!   finished ticket's with uncommitted files) is listed under its ticket. Deleting one a finished ticket still
 //!   records as its worktree clears that record too (NEW-d5).
 //! - **Branches**: `otaq/*` branches in each of a project's repositories that no ticket names there (an unfinished ticket's helpers'
-//!   branches count as named). The user's own branches are never candidates.
+//!   branches count as named). A repo in several projects (tuq 138) counts the tickets of every project that has it,
+//!   so another project's live branches are never offered. The user's own branches are never candidates.
 //! - **Ports**: ports still held by tickets that are Done or in Backlog.
 //! - **Kept worktrees**: Done / Closed tickets whose worktree was kept because of uncommitted changes (REC-05).
 //!   Deleting one discards those changes, so it is deleted only when listed explicitly.
@@ -314,30 +315,39 @@ impl Cleanup {
             });
         }
 
-        // Branches named by Otaq that no ticket names.
+        // Branches named by Otaq that no ticket names. A repo in several projects (138) is read once, and a branch
+        // there counts as named when a ticket of any project that has the repo names it.
         let helpers = self.helper_rows(&tickets).await?;
         let git = self.board.git()?;
         let prefix = naming::branch_prefix();
         let mut every_repo = Vec::new();
         for project in &projects {
             for repo in &project.repos {
-                every_repo.push((project, repo));
+                every_repo.push((project, repo, normalized(&repo.path)));
             }
         }
-        for (project, repo) in every_repo {
-            let several = project.repos.len() > 1;
+        let mut read = HashSet::new();
+        for (_, repo, folder) in &every_repo {
+            if !read.insert(folder.clone()) {
+                continue;
+            }
+            // Every project that has this repo, with its row for it: one pair unless the repo is in several projects.
+            let sharing: Vec<_> = every_repo
+                .iter()
+                .filter(|(.., other)| other == folder)
+                .map(|(project, repo, _)| (*project, *repo))
+                .collect();
+            let shares = |key: &str| sharing.iter().any(|(p, _)| p.key == key);
             let named: HashSet<&str> = tickets
                 .iter()
-                .filter(|t| t.key.project.as_str() == project.key)
+                .filter(|t| shares(t.key.project.as_str()))
                 .flat_map(|t| t.repos.iter())
-                .filter(|r| r.repo == repo.id)
+                .filter(|r| sharing.iter().any(|(_, repo)| r.repo == repo.id))
                 .filter_map(|r| r.branch.as_deref())
                 .chain(
                     helpers
                         .iter()
-                        .filter(|(_, t)| {
-                            t.key.project.as_str() == project.key && !t.place.is_done()
-                        })
+                        .filter(|(_, t)| shares(t.key.project.as_str()) && !t.place.is_done())
                         .map(|(h, _)| h.branch.as_str()),
                 )
                 .collect();
@@ -361,6 +371,13 @@ impl Cleanup {
                     continue;
                 }
                 let at = at.and_then(|s| s.parse::<i64>().ok());
+                // Listed under the project its name carries (`otaq/FE-3` is FE's) when that one has the repo, else
+                // under the oldest that has it.
+                let (project, repo) = sharing
+                    .iter()
+                    .find(|(p, _)| branch[prefix.len()..].starts_with(&format!("{}-", p.key)))
+                    .unwrap_or(&sharing[0]);
+                let several = project.repos.len() > 1;
                 // A several-repo project's branch names its repo: `SHOP/<repo id>:otaq/SHOP-9`.
                 let (id, label) = match several {
                     false => (
