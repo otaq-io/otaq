@@ -1004,6 +1004,14 @@ pub trait AgentTool: Send + Sync {
     ) {
     }
 
+    /// Lets a several-repo room's session write the git folders its repos' worktrees commit through
+    /// ([`crate::repos::room::git_write_folders`]: each worktree's own git folder and its checkout's objects, refs and
+    /// logs, all outside the room). Codex's sandbox writes only inside the folder the session starts in, so a `git -C
+    /// backend commit` there failed on `index.lock` and asked for approval at every git write. Called only with
+    /// folders; a one-repo launch never comes here. The default adds nothing: the other tools' sandboxes don't stop
+    /// git there.
+    fn add_repo_git_folders(&self, _plan: &mut LaunchPlan, _folders: &[PathBuf]) {}
+
     /// The tool-wide setup when the tool is connected: Codex records hook trust before the first launch (the
     /// hash from its app-server's `hooks/list`), writes `rules/otaq.rules` and installs Otaq's local plugin.
     /// Claude Code, Copilot and OpenCode need nothing (an empty report): their hooks, pre-approval and skills
@@ -1326,6 +1334,15 @@ impl Adapters {
         if !servers.is_empty() {
             self.get(launched.tool)
                 .add_repo_servers(&mut launched.plan, servers);
+        }
+    }
+
+    /// Lets a several-repo room's session write its repos' git folders on its own tool
+    /// ([`AgentTool::add_repo_git_folders`]); no folders leave it as it was.
+    pub fn add_repo_git_folders(&self, launched: &mut Launched, folders: &[PathBuf]) {
+        if !folders.is_empty() {
+            self.get(launched.tool)
+                .add_repo_git_folders(&mut launched.plan, folders);
         }
     }
 }

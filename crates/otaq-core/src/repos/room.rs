@@ -337,6 +337,61 @@ pub fn root_of(worktrees: &[&Path]) -> Option<PathBuf> {
     }
 }
 
+/// The folders git writes outside a linked worktree when it commits there, as its `.git` file and the git folder's
+/// `commondir` name them: the worktree's own git folder (`<checkout>/.git/worktrees/<name>`: its index, HEAD, logs) and
+/// the shared `objects`, `refs` and `logs` of the user's checkout (the new objects, the branch and its log). Nothing
+/// else of the checkout's `.git` (its config, its hooks). Only folders that exist and sit outside `worktree`; none for
+/// a folder whose `.git` is a folder (a repo of its own) or missing. Read from the files alone, without running git.
+pub fn git_write_folders(worktree: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(worktree.join(".git")) else {
+        return Vec::new();
+    };
+    let Some(gitdir) = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+    else {
+        return Vec::new();
+    };
+    let gitdir = lexical(&worktree.join(gitdir));
+    let common = std::fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .map(|dir| lexical(&gitdir.join(dir.trim())))
+        .unwrap_or_else(|| gitdir.clone());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for folder in [
+        gitdir,
+        common.join("objects"),
+        common.join("refs"),
+        common.join("logs"),
+    ] {
+        if folder.is_dir() && !folder.starts_with(worktree) && !out.contains(&folder) {
+            out.push(folder);
+        }
+    }
+    out
+}
+
+/// `path` with its `.` and `..` parts worked out by name (git's `commondir` is `../..`), without following links.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(part);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Makes the home's git ignore the other repos' worktrees inside its own (`/backend/` in its `info/exclude`, which
 /// git keeps beside its refs and shares with the user's checkout of the home), unless it ignores them already: an
 /// agent's `git add -A` in the home then never takes another repo in, and the home's status shows only its own
@@ -738,5 +793,70 @@ mod tests {
         );
         assert_eq!(root_of(&[b, f]), Some(PathBuf::from("/d/rooms/S/S-2")));
         assert_eq!(root_of(&[]), None);
+    }
+
+    /// A linked worktree in a room: git commits there through its own git folder in the user's checkout and that
+    /// checkout's `objects`, `refs` and `logs`, which are the folders named; the checkout's config and hooks aren't. A
+    /// checkout of its own (`.git` a folder) and a plain folder name none.
+    #[test]
+    fn a_worktrees_git_folders_are_in_the_users_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("code/backend");
+        let worktree = dir.path().join("rooms/SHOP/SHOP-1/backend");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        git(&checkout, &["init", "-q", "-b", "main"]);
+        git(&checkout, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let wt = worktree.display().to_string();
+        git(
+            &checkout,
+            &["worktree", "add", "-q", "-b", "ticket/SHOP-1", &wt],
+        );
+        let checkout = std::fs::canonicalize(&checkout).unwrap();
+        let common = checkout.join(".git");
+        let folders = git_write_folders(&worktree);
+        let canonical: Vec<PathBuf> = folders
+            .iter()
+            .map(|f| std::fs::canonicalize(f).unwrap())
+            .collect();
+        assert_eq!(
+            canonical,
+            [
+                common.join("worktrees").join("backend"),
+                common.join("objects"),
+                common.join("refs"),
+                common.join("logs"),
+            ]
+        );
+        assert!(
+            git_write_folders(&checkout).is_empty(),
+            "a checkout of its own"
+        );
+        assert!(git_write_folders(dir.path()).is_empty(), "no git at all");
+
+        // The `.git` file's own text, relative paths and all, without running git.
+        let plain = dir.path().join("plain");
+        let gitdir = dir.path().join("main/.git/worktrees/plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        for sub in ["objects", "refs"] {
+            std::fs::create_dir_all(dir.path().join("main/.git").join(sub)).unwrap();
+        }
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(plain.join(".git"), "gitdir: ../main/.git/worktrees/plain\n").unwrap();
+        let main = dir.path().join("main/.git");
+        assert_eq!(
+            git_write_folders(&plain),
+            [gitdir, main.join("objects"), main.join("refs")],
+            "only the folders that exist"
+        );
     }
 }

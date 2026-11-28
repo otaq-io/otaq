@@ -1492,7 +1492,7 @@ impl Validation {
         )?;
         let project = board.project(ticket.key.project.as_str()).await?;
         let root = launched.plan.cwd.clone();
-        // Above several repos, each repo's MCP servers, started in its folder (tuq 140); one repo: nothing.
+        // Above several repos, each repo's MCP servers, started in its folder (tuq 140), and its git folders; one repo: nothing.
         crate::repos::config::add_to_launch(
             board,
             &inner.adapters,

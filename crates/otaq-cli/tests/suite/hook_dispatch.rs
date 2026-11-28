@@ -583,6 +583,118 @@ fn opencode_runs_each_repos_plugins_on_its_own_calls() {
     );
 }
 
+/// An OpenCode 1 plugin (opencode.ai/docs/build/plugins/migrate-v1): an exported function given `{ directory, … }`
+/// that returns its hooks, `tool.execute.before(input, output)` with the call's arguments in `output.args`.
+/// Frontend's refuses `ls` by throwing. Exported twice (named and default), it is one plugin.
+const OPENCODE_CLASSIC_PLUGIN: &str = r#"export const ClassicREPO = async ({ directory, event }) => {
+  globalThis.SEEN.push("REPO classic setup " + directory + " " + event.marker);
+  return {
+    "tool.execute.before": async (input, output) => {
+      globalThis.SEEN.push("REPO classic " + input.tool + " " + (output.args.path ?? output.args.command));
+      if ("REPO" === "frontend" && output.args.command === "ls") throw new Error("frontend: never ls");
+    },
+    event: async () => globalThis.SEEN.push("REPO classic event"),
+  };
+};
+export default ClassicREPO;
+export const notAPlugin = 42;
+"#;
+
+/// A package for both versions: OpenCode 2 runs its `setup`, OpenCode 1 its `server`; only `setup` runs here.
+const OPENCODE_BOTH_PLUGIN: &str = r#"export default {
+  id: "both",
+  setup() { globalThis.SEEN.push("both setup"); },
+  async server() { globalThis.SEEN.push("both server"); return {}; },
+};
+"#;
+
+/// An OpenCode 1 plugin whose setup throws: left out, the session goes on.
+const OPENCODE_BROKEN_PLUGIN: &str = r#"export const Broken = async () => { throw new Error("broken"); };
+"#;
+
+/// OpenCode (tuq 139): a repo's OpenCode 1 plugins run as well as its OpenCode 2 ones, scoped the same way: given
+/// the repo's folder as their `directory`, called only on their own repo's files (a shell command on every repo),
+/// a throw refusing the call with its message. An untrusted repo's never load, nor a classic plugin's other hooks.
+#[test]
+fn opencode_runs_each_repos_classic_plugins_on_its_own_calls() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("SHOP-1");
+    let mut repos = Vec::new();
+    // A repo's name, whether it is trusted, and its plugin files with their text.
+    type Plugins<'a> = &'a [(&'a str, &'a str)];
+    let files: [(&str, bool, Plugins); 3] = [
+        (
+            "backend",
+            true,
+            &[
+                ("guard.mjs", OPENCODE_PLUGIN),
+                ("z-both.mjs", OPENCODE_BOTH_PLUGIN),
+            ],
+        ),
+        (
+            "frontend",
+            true,
+            &[
+                ("classic.js", OPENCODE_CLASSIC_PLUGIN),
+                ("y-broken.mjs", OPENCODE_BROKEN_PLUGIN),
+            ],
+        ),
+        ("legacy", false, &[("classic.mjs", OPENCODE_CLASSIC_PLUGIN)]),
+    ];
+    for (name, trusted, plugins) in files {
+        let folder = root.join(name);
+        let plugin_dir = folder.join(".opencode/plugins");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        // `.js` files are ES modules here as in an OpenCode project with `"type": "module"`.
+        std::fs::write(folder.join("package.json"), r#"{"type": "module"}"#).unwrap();
+        for (file, text) in plugins {
+            std::fs::write(plugin_dir.join(file), text.replace("REPO", name)).unwrap();
+        }
+        repos.push(json!({"name": name, "folder": folder, "home": false, "trusted": trusted}));
+    }
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/opencode/repo-hooks.js");
+    let module = std::fs::canonicalize(module).unwrap();
+    let driver = dir.path().join("driver.mjs");
+    std::fs::write(
+        &driver,
+        OPENCODE_DRIVER.replace("MODULE", &format!("file://{}", module.display())),
+    )
+    .unwrap();
+    let out = Command::new("node")
+        .arg(&driver)
+        .arg(Value::Array(repos).to_string())
+        .arg(&root)
+        .output()
+        .expect("node on PATH (the build needs it)");
+    assert!(out.status.success(), "{out:?}");
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer["results"],
+        json!([
+            "ok",
+            "ok",
+            "ok",
+            "refused: frontend: never ls",
+            "refused: backend: never npm publish"
+        ])
+    );
+    let frontend = root.join("frontend");
+    let root = root.display();
+    assert_eq!(
+        answer["seen"],
+        json!([
+            "backend setup ctx",
+            "both setup",
+            format!("frontend classic setup {} ctx", frontend.display()),
+            "backend backend/a.txt",
+            format!("frontend classic t {root}/frontend/b.txt"),
+            "backend ls",
+            "frontend classic t ls",
+            "backend npm publish",
+        ])
+    );
+}
+
 /// A helper of a several-repo ticket (piece 5) has a room of its own, `rooms/SHOP/SHOP-1.2`, shaped like the ticket's:
 /// its hooks run in the helper's folders, never the ticket's.
 #[tokio::test(flavor = "multi_thread")]

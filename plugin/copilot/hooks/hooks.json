@@ -1,5 +1,5 @@
 {
-  "description": "Otaq agent signals from GitHub Copilot: each hook passes its JSON to `otaq hook --tool copilot <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed). Copilot maps the Claude event names; errorOccurred is its own. preToolUse and postToolUse run `otaq hook-dispatch --tool copilot <event>`, which runs each repo's own hooks in a session started above several repos and does nothing anywhere else.",
+  "description": "Otaq agent signals from GitHub Copilot: each hook passes its JSON to `otaq hook --tool copilot <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed). Copilot maps the Claude event names; errorOccurred is its own. preToolUse and postToolUse run `otaq hook-dispatch --tool copilot <event>`, which runs each repo's own hooks in a session started above several repos and does nothing anywhere else. On Windows Copilot runs each hook's `powershell` line in pwsh, which can't run the sh guard: it looks for otaq with Get-Command and exits with otaq's own code, which pwsh would otherwise turn into 1.",
   "hooks": {
     "Notification": [
       {
@@ -7,6 +7,7 @@
           {
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool copilot Notification",
+            "powershell": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook --tool copilot Notification; exit $LASTEXITCODE }",
             "timeout": 10
           }
         ]
@@ -18,6 +19,7 @@
           {
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool copilot SessionStart",
+            "powershell": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook --tool copilot SessionStart; exit $LASTEXITCODE }",
             "timeout": 10
           }
         ]
@@ -29,6 +31,7 @@
           {
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool copilot Stop",
+            "powershell": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook --tool copilot Stop; exit $LASTEXITCODE }",
             "timeout": 10
           }
         ]
@@ -40,6 +43,7 @@
           {
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool copilot UserPromptSubmit",
+            "powershell": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook --tool copilot UserPromptSubmit; exit $LASTEXITCODE }",
             "timeout": 10
           }
         ]
@@ -51,6 +55,7 @@
           {
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool copilot errorOccurred",
+            "powershell": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook --tool copilot errorOccurred; exit $LASTEXITCODE }",
             "timeout": 10
           }
         ]
@@ -62,6 +67,7 @@
           {
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook-dispatch --tool copilot preToolUse",
+            "powershell": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook-dispatch --tool copilot preToolUse; exit $LASTEXITCODE }",
             "timeout": 600
           }
         ]
@@ -73,6 +79,7 @@
           {
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook-dispatch --tool copilot postToolUse",
+            "powershell": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook-dispatch --tool copilot postToolUse; exit $LASTEXITCODE }",
             "timeout": 600
           }
         ]

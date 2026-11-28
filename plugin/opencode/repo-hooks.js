@@ -6,6 +6,13 @@
 // plugin that throws in `execute.before` refuses the call, with its message, as it would started in its repo. They run
 // inside OpenCode's process, so their `process.cwd()` stays the room's root (the probe's finding).
 //
+// Both plugin shapes run: OpenCode 2's (`export default { id, setup(ctx) }`, with `ctx.tool.hook`) and OpenCode 1's,
+// which many repos still have (`export const X = async ({ directory, client, $ }) => ({ "tool.execute.before":
+// async (input, output) => { … } })`, the arguments in `output.args`; opencode.ai/docs/build/plugins/migrate-v1).
+// OpenCode 2 itself runs no OpenCode 1 plugin ("V1 plugin implementations do not run in V2"), and started at the
+// room's root it loads no repo's `.opencode/plugins/` (above), so none of these runs twice. A file exporting one
+// function under two names runs it once.
+//
 // The repos come from `otaq hook-dispatch --tool opencode --repos` once per session (the service's answer; nothing
 // when the service isn't running, and none for a one-repo room). Only repos OpenCode may run (it keeps no folder
 // trust) and never the home, whose plugins OpenCode loads itself because the session starts there.
@@ -21,6 +28,8 @@ const LOAD_WAIT_MS = 10000;
 // A repo's plugin folders, as OpenCode reads them in a project.
 const PLUGIN_FOLDERS = [join(".opencode", "plugins"), join(".opencode", "plugin")];
 const PLUGIN_FILE = /\.(m?js|ts)$/;
+// The start of an OpenCode 1 plugin's tool hooks' names (`tool.execute.before`).
+const CLASSIC_PREFIX = "tool.";
 
 /** The session's repos, from Otaq's service; `[]` without one, or when anything goes wrong. */
 export function askRepos() {
@@ -100,6 +109,59 @@ async function pluginFiles(folder) {
   return found;
 }
 
+/**
+ * The plugins a repo's plugin file holds, each once: `{ setup }` for OpenCode 2's shape (a default export, or the
+ * module itself, with `setup(ctx)`), `{ classic }` for OpenCode 1's (every exported function, default or named, that
+ * takes the context and returns its hooks; a default export's `server`). A default export with both `setup` and
+ * `server` (a package for both versions) is OpenCode 2's: only `setup` runs.
+ */
+export function pluginsOf(mod) {
+  if (!mod || (typeof mod !== "object" && typeof mod !== "function")) return [];
+  if (typeof mod.default?.setup !== "function" && typeof mod.setup === "function") {
+    return [{ setup: (ctx) => mod.setup(ctx) }];
+  }
+  const out = [];
+  const seen = new Set();
+  const add = (value) => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    if (typeof value.setup === "function") out.push({ setup: (ctx) => value.setup(ctx) });
+    else if (typeof value === "function") out.push({ classic: value });
+    else if (typeof value.server === "function") out.push({ classic: (ctx) => value.server(ctx) });
+  };
+  add(mod.default);
+  for (const [name, value] of Object.entries(mod)) if (name !== "default") add(value);
+  return out;
+}
+
+/**
+ * An OpenCode 1 plugin's context (`{ project, client, $, directory, worktree, … }`) from the repo's scoped one: its
+ * `directory` and `worktree` are the repo's folder, as if OpenCode had started there; the rest is OpenCode's own.
+ */
+function classicContext(ctx, repo) {
+  return new Proxy(ctx, {
+    get: (target, prop) => (prop === "directory" || prop === "worktree" ? repo.folder : Reflect.get(target, prop)),
+  });
+}
+
+/**
+ * An OpenCode 1 `tool.execute.before` / `tool.execute.after` hook, `(input, output)`, called from OpenCode 2's one
+ * event: `input` is `{ tool, sessionID, callID }` and `output.args` the call's arguments (the event's own `input`,
+ * so a hook that changes them changes the call), with the result's `title`, `output` and `metadata` after it.
+ */
+export function classicHook(name, fn) {
+  return (event = {}) => {
+    const input = { tool: event.tool, sessionID: event.sessionID, callID: event.callID };
+    const output = { args: event.input ?? event.args ?? {} };
+    if (name === "execute.after") {
+      output.title = event.title;
+      output.output = event.output ?? event.result;
+      output.metadata = event.metadata;
+    }
+    return fn(input, output);
+  };
+}
+
 const wait = (promise, ms) => Promise.race([promise, new Promise((r) => setTimeout(r, ms).unref?.())]);
 
 /**
@@ -139,18 +201,37 @@ export function repoHooks(ctx, options = {}) {
       get: (target, prop) => (prop === "tool" ? tool : bound(target, Reflect.get(target, prop))),
     });
   };
+  // An OpenCode 1 plugin's returned hooks: its `tool.*` ones (`tool.execute.before` is `execute.before`), scoped to
+  // its repo like an OpenCode 2 plugin's. Its other hooks have no tool call to scope by and are left out.
+  const addClassic = (repo, hooks) => {
+    if (!hooks || typeof hooks !== "object") return;
+    for (const [key, fn] of Object.entries(hooks)) {
+      if (!key.startsWith(CLASSIC_PREFIX) || typeof fn !== "function") continue;
+      const name = key.slice(CLASSIC_PREFIX.length);
+      register(name);
+      table.get(name).push({ repo, fn: classicHook(name, fn) });
+    }
+  };
   for (const name of TOOL_HOOKS) register(name);
   const ready = (async () => {
     const repos = (await ask()).filter((r) => r && r.folder);
     all = repos;
     for (const repo of repos.filter((r) => !r.home && r.trusted)) {
       for (const file of await pluginFiles(repo.folder)) {
+        let mod;
         try {
-          const mod = await load(file);
-          const plugin = mod?.default ?? mod;
-          if (typeof plugin?.setup === "function") await plugin.setup(scoped(repo));
+          mod = await load(file);
         } catch {
           // A repo plugin that doesn't load is left out; the session goes on.
+          continue;
+        }
+        for (const plugin of pluginsOf(mod)) {
+          try {
+            if (plugin.setup) await plugin.setup(scoped(repo));
+            else addClassic(repo, await plugin.classic(classicContext(scoped(repo), repo)));
+          } catch {
+            // A repo plugin whose setup throws is left out; the session goes on.
+          }
         }
       }
     }
