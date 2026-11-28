@@ -26,21 +26,25 @@ use crate::board::Board;
 use crate::caller::Caller;
 use crate::protocol::{HookRepo, HookRepoMap};
 
-/// The session's repos for `hook.repos`: a several-repo ticket room's repos, each with its folder, whether it is the
-/// home and whether `tool` trusts its checkout. Empty for a one-repo room, a helper's or Project agent's session, the
-/// user, and anything that can't be read: the dispatcher then does nothing.
+/// The session's repos for `hook.repos`: a several-repo room's repos (the ticket's for its agent and checker, the
+/// helper's own room for a helper), each with its folder there, whether it is the home and whether `tool` trusts its
+/// checkout. Empty for a one-repo room, a Project agent's session, the user, and anything that can't be read: the
+/// dispatcher then does nothing.
 pub async fn session_map(board: &Board, who: &Caller, tool: Tool) -> HookRepoMap {
-    let (ticket, ticket_id) = match who {
+    let (ticket, ticket_id, helper_session) = match who {
         Caller::Agent {
             ticket, ticket_id, ..
         }
         | Caller::Validator {
             ticket, ticket_id, ..
-        } => (ticket, ticket_id),
-        // A helper works in one worktree of its own; a Project agent and the user are in no room.
-        Caller::Helper { .. } | Caller::ProjectAgent { .. } | Caller::User => {
-            return HookRepoMap::default();
-        }
+        } => (ticket, ticket_id, None),
+        Caller::Helper {
+            ticket,
+            ticket_id,
+            session,
+        } => (ticket, ticket_id, Some(session)),
+        // A Project agent and the user are in no room.
+        Caller::ProjectAgent { .. } | Caller::User => return HookRepoMap::default(),
     };
     let Ok(project) = board.project(ticket.project.as_str()).await else {
         return HookRepoMap::default();
@@ -63,6 +67,13 @@ pub async fn session_map(board: &Board, who: &Caller, tool: Tool) -> HookRepoMap
     if room.repos.len() < 2 {
         return HookRepoMap::default();
     }
+    let room = match helper_session {
+        None => room,
+        Some(session) => match helper_room(board, &project, &room, session).await {
+            Some(room) => room,
+            None => return HookRepoMap::default(),
+        },
+    };
     let mut repos = Vec::with_capacity(room.repos.len());
     for repo in &room.repos {
         let trusted =
@@ -75,6 +86,34 @@ pub async fn session_map(board: &Board, who: &Caller, tool: Tool) -> HookRepoMap
         });
     }
     HookRepoMap { repos }
+}
+
+/// A helper's own room (piece 5, [`super::room::helper_room`]) from its session: shaped like its ticket's, at the root
+/// its row recorded (`rooms/<PROJECT>/<KEY>.<n>`), each repo at the same folder inside it as in the ticket's.
+async fn helper_room(
+    board: &Board,
+    project: &crate::store::projects::Project,
+    ticket_room: &super::room::Room,
+    session: &str,
+) -> Option<super::room::Room> {
+    let helper = crate::helpers::store::of_session(board.store().pool(), session)
+        .await
+        .ok()??;
+    let name = crate::helpers::folder_name(&helper.ticket, helper.piece);
+    let mut room = super::room::helper_room(board.data(), project, ticket_room, &name).ok()?;
+    let recorded = PathBuf::from(&helper.worktree);
+    if !helper.worktree.is_empty() && recorded != room.root {
+        for repo in &mut room.repos {
+            let rel = repo.worktree.strip_prefix(&room.root).ok()?.to_path_buf();
+            repo.worktree = if rel.as_os_str().is_empty() {
+                recorded.clone()
+            } else {
+                recorded.join(rel)
+            };
+        }
+        room.root = recorded;
+    }
+    Some(room)
 }
 
 /// How a repo hook's command line runs.

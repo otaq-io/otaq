@@ -114,16 +114,35 @@ impl Trust {
         project_key: &str,
         repo_path: &str,
     ) -> Option<SetupOutcome> {
-        let name = adapters.get(tool).display_name();
-        let (adapters, repo) = (adapters.clone(), PathBuf::from(repo_path));
-        let outcome = tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&repo))
+        self.record_repos(adapters, tool, project_key, &[repo_path.to_owned()])
             .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(project = project_key, error = %e, "recording {name}'s trust stopped");
-                Some(SetupOutcome::Failed {
-                    reason: format!("{name}'s config file couldn't be written"),
-                })
-            })?;
+    }
+
+    /// Records `tool`'s trust for each of a project's repos (tuq 139: a repo's hooks run only in a trusted repo), and
+    /// keeps one outcome for the project ([`SetupOutcome::combined`]): a failure in any repo lists the project.
+    async fn record_repos(
+        &self,
+        adapters: &Adapters,
+        tool: Tool,
+        project_key: &str,
+        repo_paths: &[String],
+    ) -> Option<SetupOutcome> {
+        let name = adapters.get(tool).display_name();
+        let mut outcomes = Vec::new();
+        for repo_path in repo_paths {
+            let (adapters, repo) = (adapters.clone(), PathBuf::from(repo_path));
+            let outcome =
+                tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&repo))
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(project = project_key, error = %e, "recording {name}'s trust stopped");
+                        Some(SetupOutcome::Failed {
+                            reason: format!("{name}'s config file couldn't be written"),
+                        })
+                    });
+            outcomes.extend(outcome);
+        }
+        let outcome = SetupOutcome::combined(outcomes)?;
         let mut failed = self.inner.failed.lock().unwrap_or_else(|e| e.into_inner());
         let mut trusted = self.inner.trusted.lock().unwrap_or_else(|e| e.into_inner());
         let key = (project_key.to_owned(), tool);
@@ -230,11 +249,9 @@ impl Trust {
             return false;
         };
         let mut recorded = Vec::new();
-        for project in &projects {
+        for (project, repos) in &projects {
             for &tool in Tool::ALL {
-                let outcome = self
-                    .record_one(adapters, tool, &project.key, &project.one_repo().path)
-                    .await;
+                let outcome = self.record_repos(adapters, tool, &project.key, repos).await;
                 if outcome == Some(SetupOutcome::Recorded) && !recorded.contains(&tool) {
                     recorded.push(tool);
                 }
@@ -256,10 +273,8 @@ impl Trust {
         };
         let failed_before = self.failed();
         let mut recorded = false;
-        for project in &projects {
-            let outcome = self
-                .record_one(adapters, tool, &project.key, &project.one_repo().path)
-                .await;
+        for (project, repos) in &projects {
+            let outcome = self.record_repos(adapters, tool, &project.key, repos).await;
             recorded |= outcome == Some(SetupOutcome::Recorded);
         }
         let note = recorded && raise_note(store, tool).await;
@@ -267,8 +282,12 @@ impl Trust {
     }
 }
 
-/// The stored projects whose repo folder is still there, oldest first; `None` when they can't be listed.
-async fn existing_projects(store: &Store) -> Option<Vec<crate::store::projects::Project>> {
+/// The stored projects with the folders of their repos that are still there, every repo not removed (tuq 139: each
+/// repo's hooks need its trust), oldest first; a project none of whose folders is there is left out. `None` when they
+/// can't be listed.
+async fn existing_projects(
+    store: &Store,
+) -> Option<Vec<(crate::store::projects::Project, Vec<String>)>> {
     let projects = match store.projects().await {
         Ok(projects) => projects,
         Err(e) => {
@@ -278,17 +297,23 @@ async fn existing_projects(store: &Store) -> Option<Vec<crate::store::projects::
     };
     let mut existing = Vec::new();
     for project in projects {
-        let is_dir = tokio::fs::metadata(&project.one_repo().path)
-            .await
-            .is_ok_and(|m| m.is_dir());
-        if is_dir {
-            existing.push(project);
-        } else {
-            tracing::info!(
-                project = %project.key,
-                repo = %project.one_repo().path,
-                "the project's folder is gone: its folder trust not recorded"
-            );
+        let mut folders = Vec::new();
+        for repo in project.repos.iter().filter(|r| r.removed_at.is_none()) {
+            let is_dir = tokio::fs::metadata(&repo.path)
+                .await
+                .is_ok_and(|m| m.is_dir());
+            if is_dir {
+                folders.push(repo.path.clone());
+            } else {
+                tracing::info!(
+                    project = %project.key,
+                    repo = %repo.path,
+                    "the repo's folder is gone: its folder trust not recorded"
+                );
+            }
+        }
+        if !folders.is_empty() {
+            existing.push((project, folders));
         }
     }
     Some(existing)

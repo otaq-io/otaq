@@ -50,14 +50,20 @@ struct World {
 impl World {
     /// The repo's folder in SHOP-1's room (a room without a home: `rooms/SHOP/SHOP-1/<name>`).
     fn folder(&self, name: &str) -> PathBuf {
-        self.w
-            .data
-            .room_path("SHOP", &self.ticket.key.to_string())
-            .unwrap()
-            .join(name)
+        self.folder_in(&self.ticket.key.to_string(), name)
+    }
+
+    /// The repo's folder in the room `room` (`SHOP-1`, a helper's `SHOP-1.2`).
+    fn folder_in(&self, room: &str, name: &str) -> PathBuf {
+        self.w.data.room_path("SHOP", room).unwrap().join(name)
     }
 
     fn log(&self) -> Vec<String> {
+        self.log_in(&self.ticket.key.to_string())
+    }
+
+    /// What the hooks logged, each line saying whether it ran in its repo's folder of the room `room`.
+    fn log_in(&self, room: &str) -> Vec<String> {
         let canonical = |p: &str| {
             std::fs::canonicalize(p)
                 .map(|p| p.display().to_string())
@@ -70,7 +76,7 @@ impl World {
                 let parts: Vec<&str> = line.split(' ').collect();
                 // `<repo> <what>`, then whether it ran in its own folder with `CLAUDE_PROJECT_DIR` set to it.
                 let own = canonical(parts[2])
-                    == canonical(&self.folder(parts[0]).display().to_string())
+                    == canonical(&self.folder_in(room, parts[0]).display().to_string())
                     && canonical(parts[3]) == canonical(parts[2]);
                 format!(
                     "{} {}{}",
@@ -174,20 +180,29 @@ async fn world() -> Option<World> {
         ticket,
         repos,
     };
-    for name in ["backend", "frontend", "legacy"] {
-        let folder = world.folder(name);
-        let log = world.log.display();
-        let file = |rel: &str, text: &str| {
-            let path = folder.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        };
-        file(".hooks/log.sh", LOG_SH);
-        file(".hooks/guard.sh", GUARD_SH);
-        let edit = format!("sh .hooks/log.sh {name} edit '{log}'");
-        let guard = format!("sh .hooks/guard.sh {name} '{log}'");
-        let after = format!("sh .hooks/log.sh {name} after '{log}'");
-        file(
+    world.write_hooks(&world.ticket.key.to_string());
+    world.trust(&["backend", "frontend"]);
+    Some(world)
+}
+
+impl World {
+    /// Each repo's stand-in hooks, in its folder of the room `room`.
+    fn write_hooks(&self, room: &str) {
+        let world = self;
+        for name in ["backend", "frontend", "legacy"] {
+            let folder = world.folder_in(room, name);
+            let log = world.log.display();
+            let file = |rel: &str, text: &str| {
+                let path = folder.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            file(".hooks/log.sh", LOG_SH);
+            file(".hooks/guard.sh", GUARD_SH);
+            let edit = format!("sh .hooks/log.sh {name} edit '{log}'");
+            let guard = format!("sh .hooks/guard.sh {name} '{log}'");
+            let after = format!("sh .hooks/log.sh {name} after '{log}'");
+            file(
             ".claude/settings.json",
             &json!({"hooks": {
                 "PreToolUse": [
@@ -198,19 +213,18 @@ async fn world() -> Option<World> {
             }})
             .to_string(),
         );
-        file(
+            file(
             ".codex/hooks.json",
             &json!({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": guard}]}]}})
                 .to_string(),
         );
-        file(
+            file(
             ".github/hooks/guard.json",
             &json!({"version": 1, "hooks": {"preToolUse": [{"type": "command", "bash": guard, "timeoutSec": 20}]}})
                 .to_string(),
         );
+        }
     }
-    world.trust(&["backend", "frontend"]);
-    Some(world)
 }
 
 /// Runs the dispatcher in `agent`'s session with `payload` on stdin.
@@ -567,4 +581,48 @@ fn opencode_runs_each_repos_plugins_on_its_own_calls() {
             "backend npm publish",
         ])
     );
+}
+
+/// A helper of a several-repo ticket (piece 5) has a room of its own, `rooms/SHOP/SHOP-1.2`, shaped like the ticket's:
+/// its hooks run in the helper's folders, never the ticket's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helpers_hooks_run_in_its_own_room() {
+    let Some(world) = world().await else { return };
+    let pool = world.w.board.store().pool();
+    let root = world.w.data.room_path("SHOP", "SHOP-1.2").unwrap();
+    let id = otaq_core::helpers::store::upsert(
+        pool,
+        &otaq_core::helpers::store::NewHelper {
+            ticket_id: &world.ticket.id,
+            piece: 2,
+            title: "Backend part",
+            branch: "otaq/SHOP-1.2",
+            worktree: &root.display().to_string(),
+            port: None,
+        },
+    )
+    .await
+    .unwrap();
+    world.write_hooks("SHOP-1.2");
+    let helper = world.w.shell(&world.ticket, SessionKind::Helper).await;
+    otaq_core::helpers::store::set_session(pool, &id, Some(&helper.session))
+        .await
+        .unwrap();
+
+    let edit = write_of(&world.folder_in("SHOP-1.2", "backend").join("a.rs"));
+    let answer = dispatch(&helper, "claude", "PreToolUse", &edit).await;
+    assert_eq!(answer, (0, String::new(), String::new()));
+    assert_eq!(world.log_in("SHOP-1.2"), ["backend edit"]);
+    world.clear_log();
+    let (code, _, err) = dispatch(&helper, "claude", "PreToolUse", &bash("npm publish")).await;
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        world.log_in("SHOP-1.2"),
+        ["backend guard", "frontend guard"]
+    );
+    world.clear_log();
+    // A file in the ticket's own room is no repo of the helper's.
+    let theirs = write_of(&world.folder("backend").join("a.rs"));
+    dispatch(&helper, "claude", "PreToolUse", &theirs).await;
+    assert_eq!(world.log(), Vec::<String>::new());
 }
