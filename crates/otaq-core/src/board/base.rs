@@ -15,6 +15,7 @@ use std::path::Path;
 use super::tickets::Ticket;
 use super::{Board, BoardError};
 use crate::git::Git;
+use crate::repos::{Heads, RepoHead};
 
 impl Board {
     /// The ticket's base now (see the module), recorded when it moved; `None` without a `base_sha`.
@@ -112,19 +113,32 @@ impl Board {
         )
     }
 
-    /// The commit the ticket's work stands at now ([`Self::head_ref`]), committed files only: uncommitted ones never
-    /// refuse it. `None` without a worktree or branch, or when git can't say.
-    pub(crate) async fn ticket_head(&self, ticket: &Ticket) -> Result<Option<String>, BoardError> {
-        let Some((cwd, head)) = self.head_ref(ticket).await? else {
-            return Ok(None);
-        };
-        match self.git()?.resolve(Path::new(&cwd), &head).await {
-            Ok(sha) => Ok(sha),
-            Err(e) => {
-                tracing::warn!(key = %ticket.key, error = %e, "can't read the ticket's head");
-                Ok(None)
+    /// The commit the ticket's work stands at now in each of its repos (tuq 122): its worktree's `HEAD` there, else
+    /// its branch in the repo's checkout; committed files only, uncommitted ones never refuse it. A repo with neither,
+    /// or where git can't say, has none.
+    pub(crate) async fn ticket_heads(&self, ticket: &Ticket) -> Result<Heads, BoardError> {
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let git = self.git()?;
+        let mut heads = Vec::new();
+        for row in &rows {
+            let Some(repo) = ticket.repos.iter().find(|r| r.repo == row.repo_id) else {
+                continue;
+            };
+            let Some((cwd, head)) = head_ref_in(repo, &row.path) else {
+                continue;
+            };
+            match git.resolve(Path::new(&cwd), &head).await {
+                Ok(Some(sha)) => heads.push(RepoHead {
+                    repo: row.repo_id.clone(),
+                    sha,
+                }),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(key = %ticket.key, repo = row.name, error = %e, "can't read the ticket's head");
+                }
             }
         }
+        Ok(Heads::new(heads))
     }
 }
 

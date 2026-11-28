@@ -6,6 +6,7 @@
 //! or uncommitted files).
 
 pub mod config;
+pub mod heads;
 pub mod home;
 pub mod hooks;
 pub mod inside;
@@ -22,6 +23,7 @@ use sqlx::{FromRow, Sqlite, SqliteExecutor, Transaction};
 use crate::git::Git;
 use crate::store::{Store, StoreError, new_id, now_ms};
 
+pub use heads::{Heads, RepoHead};
 pub use settings::RepoSettings;
 pub use tickets::{TicketRepo, changed};
 

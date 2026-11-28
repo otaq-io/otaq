@@ -4066,3 +4066,62 @@ async fn migration_0131_keeps_every_repo_its_projects() {
     assert_eq!(listed.len(), 2);
     store.close().await;
 }
+
+/// Migration 0134 (several-repos; tuq 122, 129): every round's head, all of tickets with one repo row, becomes that
+/// repo's entry in `heads_json`; `head_sha` stays. A round with no head keeps none.
+#[tokio::test]
+async fn migration_0134_records_each_rounds_head_in_its_one_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 133).await;
+    exec(
+        &pool,
+        "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO project_repos (id, project_id, name, path, base_branch, position, created_at)
+         VALUES ('r1', 'p', 'shop-web', '/code/shop-web', 'main', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO tickets (id, project_id, number, title, state, created_by, created_at, updated_at)
+         VALUES ('t1', 'p', 1, 'Checkout', 'ready_for_review', 'me', 0, 0),
+                ('t2', 'p', 2, 'Coupons', 'merged_into', 'me', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO ticket_repos (ticket_id, repo_id, branch_name) VALUES ('t1', 'r1', 'otaq/SHOP-1'),
+                                                                        ('t2', 'r1', 'otaq/SHOP-2')",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO validations (id, ticket_id, round, trigger, started_at, head_sha)
+         VALUES ('v1', 't1', 1, 'agent', 0, 'abc'), ('v2', 't1', 2, 'agent', 1, NULL)",
+    )
+    .await;
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let rounds: Vec<(String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT id, head_sha, heads_json FROM validations ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        rounds,
+        [
+            (
+                "v1".to_owned(),
+                Some("abc".to_owned()),
+                Some(r#"{"r1":"abc"}"#.to_owned())
+            ),
+            ("v2".to_owned(), None, None),
+        ]
+    );
+    store.close().await;
+}

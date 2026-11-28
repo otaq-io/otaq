@@ -351,7 +351,7 @@ impl Review {
         }
         if moved.start_check {
             // As a submit into an agent check: the round opens on the reviewed head, then its checker starts.
-            let head = board.submit_head(&ticket).await?;
+            let head = board.submit_heads(&ticket).await?;
             board.record_pass_runs(&ticket, &moved).await?;
             let into = Transition {
                 to: moved.status,

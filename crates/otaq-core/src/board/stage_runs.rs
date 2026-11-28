@@ -118,11 +118,12 @@ pub(crate) struct Moved {
     pub approved: Option<Approval>,
 }
 
-/// The user approved the ticket's work at `sha` in the human check `stage_id` (tuq decision 116).
+/// The user approved the ticket's work at `heads`, its commit in each repo, in the human check `stage_id` (tuq
+/// decisions 116, 129).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Approval {
     pub stage_id: String,
-    pub sha: String,
+    pub heads: crate::repos::Heads,
 }
 
 /// The human check whose run a move ends `Passed`: the user's approval of the ticket's work (tuq decision 116), at a
@@ -182,11 +183,19 @@ impl Moved {
                 .bind(ticket_id)
                 .execute(&mut **tx)
                 .await?;
-            crate::repos::tickets::set_one(
+            // Every repo's approval is this one: a repo with no commit to approve keeps none from before.
+            crate::repos::tickets::set_all(
                 &mut **tx,
                 ticket_id,
                 crate::repos::tickets::Field::Approved,
-                Some(&approval.sha),
+                None,
+            )
+            .await?;
+            crate::repos::tickets::set_heads(
+                tx,
+                ticket_id,
+                crate::repos::tickets::Field::Approved,
+                &approval.heads,
             )
             .await?;
         }
@@ -239,13 +248,14 @@ impl Board {
         let mut moved = engine::step(at, mv)
             .map(|step| Moved::of(&step))
             .map_err(|e| BoardError::refused(Refusal::MoveRefused, e.0))?;
-        if let Some(stage) = approves(&flow, &ticket.place, moved.ended)
-            && let Some(sha) = self.ticket_head(ticket).await?
-        {
-            moved.approved = Some(Approval {
-                stage_id: stage.id.clone(),
-                sha,
-            });
+        if let Some(stage) = approves(&flow, &ticket.place, moved.ended) {
+            let heads = self.ticket_heads(ticket).await?;
+            if !heads.is_empty() {
+                moved.approved = Some(Approval {
+                    stage_id: stage.id.clone(),
+                    heads,
+                });
+            }
         }
         Ok(moved)
     }

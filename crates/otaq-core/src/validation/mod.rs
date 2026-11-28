@@ -262,7 +262,7 @@ impl Validation {
             return Err(not_running());
         };
         // The worktree must still be what was submitted (VAL-02, VAL-08).
-        if let Some(head) = &round.head
+        if let Some(head) = &round.heads
             && board.worktree_changed(&ticket, head).await?
         {
             return Err(self.changed_under_validation(&ticket).await?);
@@ -592,7 +592,7 @@ impl Validation {
         if !validating(ticket.status) || !self.agent_took_a_turn(ticket_id) {
             return Ok(());
         }
-        let Some(head) = board.open_round(ticket_id).await?.and_then(|r| r.head) else {
+        let Some(head) = board.open_round(ticket_id).await?.and_then(|r| r.heads) else {
             return Ok(());
         };
         if board.worktree_changed(&ticket, &head).await? {
@@ -691,7 +691,7 @@ impl Validation {
             }
             ValidationAction::Retry => {
                 self.step(&ticket, ValidationEvent::RetryValidation).await?;
-                let head = board.submit_head(&ticket).await?;
+                let head = board.submit_heads(&ticket).await?;
                 self.let_go_held(&ticket).await?;
                 board.reopen_round(&ticket, &head, actor).await?;
                 self.forget_turns(&ticket.id);
@@ -746,7 +746,7 @@ impl Validation {
     ) -> Result<(), BoardError> {
         let board = &self.inner.board;
         let ticket = board.ticket_by_id(ticket_id).await?;
-        let head = board.submit_head(&ticket).await?;
+        let head = board.submit_heads(&ticket).await?;
         // Every check agent starts fresh: no verdict of the interrupted round is kept (0063, d0130 row 17).
         self.let_go_held(&ticket).await?;
         board
@@ -855,7 +855,7 @@ impl Validation {
         }) else {
             return Ok(());
         };
-        let head = round.head.clone();
+        let head = round.heads.clone();
         let ticket = board.ticket_by_id(ticket_id).await?;
         match signal {
             Signal::NeedsYou { prompt } => {
@@ -1144,7 +1144,7 @@ impl Validation {
         let facts = self.check_facts(&ticket).await?;
         let step = transition(facts.state(&ticket), event)
             .map_err(|e| BoardError::refused(Refusal::MoveRefused, e.0))?;
-        let head = board.submit_head(&ticket).await?;
+        let head = board.submit_heads(&ticket).await?;
         board
             .enter_validation(
                 &ticket, &step, &head, summary, hand_over, trigger, false, actor,

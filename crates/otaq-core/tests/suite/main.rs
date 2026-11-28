@@ -157,6 +157,7 @@ mod send_back_questions;
 mod service;
 mod sessions;
 mod settings;
+mod several_repo_checks;
 mod several_repo_merge;
 mod several_repo_prs;
 mod shell;

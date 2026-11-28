@@ -229,6 +229,19 @@ pub async fn set_if(
     Ok(done.rows_affected() > 0)
 }
 
+/// Sets a ticket's review or approved head (or any commit field) in each repo `heads` names, to its commit there.
+pub async fn set_heads(
+    conn: &mut sqlx::SqliteConnection,
+    ticket_id: &str,
+    field: Field,
+    heads: &super::Heads,
+) -> Result<(), StoreError> {
+    for head in heads.iter() {
+        set(&mut *conn, ticket_id, &head.repo, field, Some(&head.sha)).await?;
+    }
+    Ok(())
+}
+
 /// Sets one value of a ticket's row while its project has one repo ([`one_of_ticket`]): what callers that work on
 /// one repo write.
 pub async fn set_one(

@@ -725,11 +725,17 @@ pub struct ValidatePrime {
     pub manual_checks: Vec<ManualCheck>,
     /// The committed change the check judges, in the worktree: `git diff <base_sha> HEAD`, or, after the user
     /// approved the ticket's work at a human check, only what changed since (tuq decision 116, [`ApprovedEarlier`]).
+    /// With several repos (tuq 129), every changed repo's, each from its own approval or base, its paths from the
+    /// room's root (`backend/api.rs`); a repo the ticket hasn't changed isn't in it (130).
     pub diff: String,
     /// What the user approved earlier, context and not in scope (tuq decision 116); `None` with no approval to
-    /// narrow the check, when [`Self::diff`] is the whole branch.
+    /// narrow the check, when [`Self::diff`] is the whole branch, and with several repos ([`Self::approved_in`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<ApprovedEarlier>,
+    /// With several repos: what the user approved earlier in each changed repo where an approval holds, in the
+    /// ticket's repo order (tuq 129, 116).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_in: Vec<ApprovedEarlier>,
     /// After a Send back: the user's line comments, each to check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<LineReview>,
@@ -761,9 +767,16 @@ pub struct ApprovedEarlier {
     pub base: String,
     /// When the user approved it (ms).
     pub at: i64,
-    /// The files the approved changes touched, as `git diff --name-status` prints them ("M\tREADME.md").
+    /// The files the approved changes touched, as `git diff --name-status` prints them ("M\tREADME.md"); with several
+    /// repos, from the room's root ("M\tbackend/README.md").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// With several repos: the repo it was approved in (`backend`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// With several repos: that repo's folder in the room (`backend`; empty for the home, the room's root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// The user's line comments of the latest Send back (`prime --validate`'s "The user's review").
@@ -835,7 +848,7 @@ impl Board {
                     + 1
             }
         };
-        let (diff, approved) = self.check_scope(&ticket).await?;
+        let (diff, approved, approved_in) = self.check_scope(&ticket).await?;
         Ok(ValidatePrime {
             round,
             rounds,
@@ -847,6 +860,7 @@ impl Board {
             manual_checks: base.manual_checks,
             diff,
             approved,
+            approved_in,
             review,
             instructions: base.instructions,
             repos: base.repos,
@@ -882,37 +896,134 @@ impl Board {
     async fn check_scope(
         &self,
         ticket: &Ticket,
-    ) -> Result<(String, Option<ApprovedEarlier>), BoardError> {
+    ) -> Result<(String, Option<ApprovedEarlier>, Vec<ApprovedEarlier>), BoardError> {
+        if ticket.repos.len() > 1 {
+            let (diff, approved) = self.check_scope_in_repos(ticket).await?;
+            return Ok((diff, None, approved));
+        }
         let Some(work) = ticket.one_repo() else {
-            return Ok((String::new(), None));
+            return Ok((String::new(), None, Vec::new()));
         };
         let base = self.current_base_sha(ticket).await?;
         let (Some(worktree), Some(base)) = (&work.worktree, &base) else {
-            return Ok((String::new(), None));
+            return Ok((String::new(), None, Vec::new()));
         };
         let worktree = std::path::Path::new(worktree);
         let git = self.git()?;
-        let Some((from, approved)) = self.approval(ticket, worktree, base).await? else {
-            return Ok((git.run(worktree, &["diff", base, "HEAD"]).await?, None));
+        let approved_sha = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
+            .await?
+            .and_then(|r| r.approved_sha);
+        let Some((from, approved)) = self
+            .approval(ticket, worktree, base, approved_sha, ticket.base().branch())
+            .await?
+        else {
+            return Ok((
+                git.run(worktree, &["diff", base, "HEAD"]).await?,
+                None,
+                Vec::new(),
+            ));
         };
         // An approval right before the check (Review → a check, a Pass into an agent check) leaves this diff empty:
         // decision 116 as written, the check has nothing new to judge and prime says so ([`render_approved_earlier`]).
         // The one place to change if such a check should read the whole branch instead: return the whole-branch
         // diff with no approval here when this one is empty.
         let diff = git.run(worktree, &["diff", &from, "HEAD"]).await?;
-        Ok((diff, Some(approved)))
+        Ok((diff, Some(approved), Vec::new()))
     }
 
-    /// The ticket's latest approval (tuq decision 116) and what the check's diff starts from: the approved commit,
-    /// or, when the base was merged into the branch after it, the approved commit's tree with those base commits
-    /// merged in ([`Board::reviewed_with_target`]). `None`, so the whole branch is judged as with no approval, when
-    /// there's none, its commit is no longer on the branch (reset or rebased by hand) or already on the base (it
-    /// approved nothing of the ticket's own).
+    /// [`Self::check_scope`] of a ticket with several repos (tuq 129, 130, 116): one diff over every repo the ticket
+    /// changed, its paths from the room's root (`backend/api.rs`), each repo from its own approval (the commit the user
+    /// last approved there, as with one repo) or, with none that holds, from its base. A repo the ticket hasn't changed
+    /// is read at its base and isn't in the diff; one with nothing new since its approval adds nothing to it. Each
+    /// repo's approval that holds is context.
+    async fn check_scope_in_repos(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<(String, Vec<ApprovedEarlier>), BoardError> {
+        let git = self.git()?;
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let root = ticket.room_root();
+        let mut diff = String::new();
+        let mut approvals = Vec::new();
+        for repo in &ticket.repos {
+            let (Some(worktree), Some(row)) = (
+                repo.worktree.as_deref(),
+                rows.iter().find(|r| r.repo_id == repo.repo),
+            ) else {
+                continue;
+            };
+            let Some(base) = self.current_base_sha_in(ticket, repo, &row.path).await? else {
+                continue;
+            };
+            let worktree = std::path::Path::new(worktree);
+            // Unchanged (130): no commit of the ticket's own beyond its base.
+            let ahead = git
+                .run(worktree, &["rev-list", "--count", &format!("{base}..HEAD")])
+                .await
+                .is_ok_and(|n| n.trim() != "0");
+            if !ahead {
+                continue;
+            }
+            let folder = root
+                .as_deref()
+                .and_then(|root| worktree.strip_prefix(root).ok())
+                .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| repo.name.clone());
+            let from = match self
+                .approval(
+                    ticket,
+                    worktree,
+                    &base,
+                    row.approved_sha.clone(),
+                    repo.base.branch(),
+                )
+                .await?
+            {
+                Some((from, mut approved)) => {
+                    approved.repo = Some(repo.name.clone());
+                    approved.files = approved
+                        .files
+                        .iter()
+                        .map(|line| in_folder(&folder, line))
+                        .collect();
+                    approved.folder = Some(folder.clone());
+                    approvals.push(approved);
+                    from
+                }
+                None => base,
+            };
+            let (src, dst) = match folder.as_str() {
+                "" => ("a/".to_owned(), "b/".to_owned()),
+                f => (format!("a/{f}/"), format!("b/{f}/")),
+            };
+            let src = format!("--src-prefix={src}");
+            let dst = format!("--dst-prefix={dst}");
+            let part = git
+                .run(worktree, &["diff", &src, &dst, &from, "HEAD"])
+                .await?;
+            if part.trim().is_empty() {
+                continue;
+            }
+            if !diff.is_empty() && !diff.ends_with('\n') {
+                diff.push('\n');
+            }
+            diff.push_str(&part);
+        }
+        Ok((diff, approvals))
+    }
+
+    /// The ticket's latest approval (tuq decision 116) in one repo, where the user approved `approved_sha`, and what
+    /// the check's diff starts from there: the approved commit, or, when the base (`base_branch`) was merged into the
+    /// branch after it, the approved commit's tree with those base commits merged in ([`Board::reviewed_with_target`]).
+    /// `None`, so the whole branch is judged as with no approval, when there's none, its commit is no longer on the
+    /// branch (reset or rebased by hand) or already on the base (it approved nothing of the ticket's own).
     async fn approval(
         &self,
         ticket: &Ticket,
         worktree: &std::path::Path,
         base: &str,
+        approved_sha: Option<String>,
+        base_branch: &str,
     ) -> Result<Option<(String, ApprovedEarlier)>, BoardError> {
         let row: Option<(Option<String>, Option<i64>)> =
             sqlx::query_as("SELECT approved_stage_id, approved_at FROM tickets WHERE id = ?")
@@ -920,10 +1031,7 @@ impl Board {
                 .fetch_optional(self.store().pool())
                 .await
                 .map_err(crate::store::StoreError::from)?;
-        let approved = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
-            .await?
-            .and_then(|r| r.approved_sha);
-        let row = row.map(|(stage_id, at)| (approved, stage_id, at));
+        let row = row.map(|(stage_id, at)| (approved_sha, stage_id, at));
         let Some((Some(sha), stage_id, at)) = row else {
             return Ok(None);
         };
@@ -955,7 +1063,7 @@ impl Board {
             return Ok(None);
         }
         let (from, _) = self
-            .reviewed_with_target(worktree, &sha, &head, ticket.base().branch())
+            .reviewed_with_target(worktree, &sha, &head, base_branch)
             .await?;
         let flow = self.effective_flow(ticket.key.project.as_str()).await?;
         let stage = stage_id
@@ -970,9 +1078,83 @@ impl Board {
                 base: own_base,
                 at: at.unwrap_or_default(),
                 files,
+                repo: None,
+                folder: None,
             },
         )))
     }
+}
+
+/// A `git diff --name-status` line ("M\tREADME.md", "R100\told\tnew") with its paths from the room's root, inside
+/// `folder` (the home's own, `""`, stay as they are).
+fn in_folder(folder: &str, line: &str) -> String {
+    if folder.is_empty() {
+        return line.to_owned();
+    }
+    let mut parts = line.split('\t');
+    let status = parts.next().unwrap_or_default();
+    let paths: Vec<String> = parts.map(|p| format!("{folder}/{p}")).collect();
+    std::iter::once(status.to_owned())
+        .chain(paths)
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+/// "## Approved earlier" for a ticket with several repos (tuq 129, 116): the user's approval in each repo it holds in
+/// is context, not in scope, and the diff below is what changed since in every repo; with nothing changed since in
+/// any, the check has nothing new to judge.
+fn render_approved_earlier_in(approved: &[ApprovedEarlier], diff: &str) -> String {
+    let Some(first) = approved.first() else {
+        return String::new();
+    };
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    let at = crate::board::ticket_comments::clock(first.at)
+        .map(|t| format!(" ({t})"))
+        .unwrap_or_default();
+    let stage = if first.stage.is_empty() {
+        "a review step".to_owned()
+    } else {
+        first.stage.clone()
+    };
+    let name = |a: &ApprovedEarlier| a.repo.clone().unwrap_or_default();
+    let upto = approved
+        .iter()
+        .map(|a| format!("in {} up to `{}`", name(a), short(&a.sha)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let read = approved
+        .iter()
+        .map(|a| {
+            let git = match a.folder.as_deref() {
+                None | Some("") => "git".to_owned(),
+                Some(folder) => format!("git -C {folder}"),
+            };
+            format!("`{git} diff {} {}`", short(&a.base), short(&a.sha))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut out = format!(
+        "\n## Approved earlier\n\nThe user approved this ticket's work at {stage}{at}: {upto}. Those changes are \
+         context, not in scope: read them when you need them ({read}, files below), and never fail the ticket for \
+         them or note them as out of scope. "
+    );
+    if diff.trim().is_empty() {
+        out.push_str(&format!(
+            "Nothing changed since the user approved it at {stage}: there is nothing new to judge, so pass with a \
+             short note saying so.\n"
+        ));
+    } else {
+        out.push_str("Judge only the diff below, the changes made since in every repo.\n");
+    }
+    let files: Vec<&String> = approved.iter().flat_map(|a| &a.files).collect();
+    if !files.is_empty() {
+        out.push('\n');
+        for file in files {
+            let (status, path) = file.split_once('\t').unwrap_or(("", file));
+            out.push_str(&format!("- {status} {}\n", path.replace('\t', " → ")));
+        }
+    }
+    out
 }
 
 /// "## Approved earlier" (tuq decision 116): what the user approved is context, not in scope, and the diff below is
@@ -1105,6 +1287,7 @@ pub fn render_validate(ctx: &ValidatePrime) -> String {
     if let Some(approved) = &ctx.approved {
         out.push_str(&render_approved_earlier(approved, &ctx.diff));
     }
+    out.push_str(&render_approved_earlier_in(&ctx.approved_in, &ctx.diff));
     out.push_str(&format!(
         "\n## The diff\n\n```diff\n{}\n```\n\n## Your verdict\n\nKeep it short: one or two lines, one line per \
          finding with its file and line; notes start with \"Note:\". When the diff touches something shared, add a \
