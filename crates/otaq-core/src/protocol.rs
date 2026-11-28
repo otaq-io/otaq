@@ -815,6 +815,10 @@ pub enum Request {
     ProjectSettingsGet(ProjectParams),
     #[serde(rename = "project_settings.set")]
     ProjectSettingsSet(ProjectSettingsParams),
+    /// Saves one repo's page of a project with several repos (137): its setup command, env files, apps, merge check and
+    /// warm builds; an app name another repo has is refused. Answered with [`Reply::ProjectSettings`].
+    #[serde(rename = "project_settings.set_in_repo")]
+    ProjectRepoSettingsSet(RepoSettingsParams),
     /// `{"project": "SHOP", "view": {...}}`: stores the project's view preferences (SHB-05), the rest of its
     /// settings unchanged. Answered with [`Reply::Ok`].
     #[serde(rename = "project_view.set")]
@@ -1889,6 +1893,9 @@ pub struct RunSetParams {
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_url: Option<String>,
+    /// The folder `otaq run set` ran in: with several repos, the repo the app is set on (137). `None`: the project's repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// `{"key": "SHOP-27", "tail": 40}`: `otaq run log` (agents run the app); no `tail` prints the last 200 lines.
@@ -2000,6 +2007,14 @@ pub struct DepParams {
 pub struct ProjectSettingsParams {
     pub project: String,
     /// Boxed: the settings are the largest request by far (clippy `large_enum_variant`); the JSON is the same.
+    pub settings: Box<ProjectSettings>,
+}
+
+/// One repo's settings page (`project_settings.set_in_repo`, 137): the project's settings as they apply in that repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSettingsParams {
+    pub project: String,
+    pub repo: String,
     pub settings: Box<ProjectSettings>,
 }
 
@@ -2331,6 +2346,7 @@ impl Request {
             Self::SettingsOsDark(_) => "settings.os_dark",
             Self::ProjectSettingsGet(_) => "project_settings.get",
             Self::ProjectSettingsSet(_) => "project_settings.set",
+            Self::ProjectRepoSettingsSet(_) => "project_settings.set_in_repo",
             Self::ProjectViewSet(_) => "project_view.set",
             Self::FlowCurrent(_) => "flow.current",
             Self::FlowVersions(_) => "flow.versions",
@@ -2595,6 +2611,19 @@ pub struct ProjectSettingsReply {
     /// What the project uses after falling back to the global settings, e.g. that Auto-merge does nothing
     /// while validation is off (d0064).
     pub effective: EffectiveSettings,
+    /// With several repos, each repo's page (137): the settings as they apply in it, and their problems. Empty for a
+    /// one-repo project, whose settings are `settings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoSettingsReply>,
+}
+
+/// One repo's settings (137) in [`ProjectSettingsReply::repos`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSettingsReply {
+    pub repo: crate::repos::RepoInfo,
+    /// The project's settings with this repo's setup command, env files, apps, merge check and warm builds.
+    pub settings: ProjectSettings,
+    pub problems: Vec<SettingProblem>,
 }
 
 /// The answer to `onboarding.state`: the first run, and the banners kept by the service. A change to the folder

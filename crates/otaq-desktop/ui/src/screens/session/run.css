@@ -31,6 +31,41 @@
   border-top: none;
 }
 
+/* With several repos (137): each repo's apps under its name. */
+.run-repo {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.run-repo > .run-tab {
+  flex: 1;
+  height: auto;
+}
+
+.run-repo-name {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 0;
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.run-repo-home {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.run-repo-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .run-app-name {
   color: var(--text-primary);
   font-weight: 600;

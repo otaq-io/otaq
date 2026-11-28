@@ -291,7 +291,7 @@ impl Shells {
         let project = self.board.project(ticket.key.project.as_str()).await?;
         // `$PORT` is the app's port while the project has one app (or none yet); with several the Shell gets only
         // `OTAQ_PORT_<NAME>`, so a script never reaches the wrong app (agents run the app).
-        let settings = self.board.project_settings(&project.key).await?;
+        let settings = self.board.run_settings(&project.key).await?;
         let apps = match self
             .ports
             .app_ports(&ticket.id, &settings.port_apps())

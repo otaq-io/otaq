@@ -225,13 +225,81 @@ pub fn tab_view(run: &RunInfo, several: bool, hhmm: impl Fn(i64) -> String) -> T
 pub struct TabsView {
     pub key: String,
     pub tabs: Vec<TabView>,
+    /// With several repos (137; frame RUN), the apps grouped by repo in the project's order: each group names its
+    /// repo and its apps (`tabs` by app), or says it has none. Empty for a one-repo project, whose tabs read as today.
+    pub groups: Vec<GroupView>,
 }
+
+/// One repo's apps in the Run tab (137).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "RunGroupView")]
+pub struct GroupView {
+    /// The repo's name: "backend".
+    pub repo: String,
+    /// "home" for the project's home.
+    pub home: Option<String>,
+    /// Its apps, in its order: the `app` of their tabs.
+    pub apps: Vec<String>,
+    /// "No apps" when it has none.
+    pub empty: Option<String>,
+}
+
+/// A repo of a project with several, as the Run tab groups by it: its name, whether it is the home, its apps' names.
+pub struct RepoApps<'a> {
+    pub name: &'a str,
+    pub home: bool,
+    pub apps: Vec<&'a str>,
+}
+
+/// "No apps": a repo's group without any.
+pub const NO_APPS: &str = "No apps";
 
 pub fn tabs_view(runs: &[RunInfo], key: &str, hhmm: impl Fn(i64) -> String) -> TabsView {
     let several = runs.len() > 1;
     TabsView {
         key: key.to_owned(),
         tabs: runs.iter().map(|r| tab_view(r, several, &hhmm)).collect(),
+        groups: Vec::new(),
+    }
+}
+
+/// [`tabs_view`] for a project with several repos (137): every app named, grouped by its repo, in the project's order.
+/// An app still running that no repo lists any more has a tab but no group.
+pub fn grouped_tabs_view(
+    runs: &[RunInfo],
+    key: &str,
+    repos: &[RepoApps],
+    hhmm: impl Fn(i64) -> String,
+) -> TabsView {
+    if repos.len() < 2 {
+        return tabs_view(runs, key, hhmm);
+    }
+    let groups = repos
+        .iter()
+        .map(|r| {
+            let apps: Vec<String> = r
+                .apps
+                .iter()
+                .filter(|a| runs.iter().any(|run| run.app == **a))
+                .map(|a| (*a).to_owned())
+                .collect();
+            GroupView {
+                repo: r.name.to_owned(),
+                home: r.home.then(|| "home".to_owned()),
+                empty: apps.is_empty().then(|| NO_APPS.to_owned()),
+                apps,
+            }
+        })
+        .collect();
+    // A project with no app yet lists one, `app`, not started: it belongs to no repo, so the tab stays as today's.
+    let none_yet = repos.iter().all(|r| r.apps.is_empty());
+    TabsView {
+        key: key.to_owned(),
+        tabs: runs
+            .iter()
+            .map(|r| tab_view(r, !none_yet || runs.len() > 1, &hhmm))
+            .collect(),
+        groups: if none_yet { Vec::new() } else { groups },
     }
 }
 
@@ -525,6 +593,64 @@ mod tests {
         let line = tab_view(&r, false, |_| "11:48".into()).set_by.unwrap();
         assert_eq!(line.text, "Set by Dev on SHOP-27");
         assert_eq!(line.undo, "Undo");
+    }
+
+    /// With several repos the Run tab lists each repo's apps under its name, in the project's order; a repo without
+    /// any says so (137; frame RUN). One repo reads as today, with no groups.
+    #[test]
+    fn the_apps_are_grouped_by_repo() {
+        let app = |name: &str| RunInfo {
+            app: name.into(),
+            ..run(RunState::NotStarted)
+        };
+        let runs = [app("api"), app("web"), app("storybook")];
+        let repos = [
+            RepoApps {
+                name: "shop",
+                home: true,
+                apps: Vec::new(),
+            },
+            RepoApps {
+                name: "backend",
+                home: false,
+                apps: vec!["api"],
+            },
+            RepoApps {
+                name: "frontend",
+                home: false,
+                apps: vec!["web", "storybook"],
+            },
+        ];
+        let v = grouped_tabs_view(&runs, "SHOP-19", &repos, HHMM);
+        type Group<'a> = (&'a str, Option<&'a str>, Vec<&'a str>, Option<&'a str>);
+        let groups: Vec<Group> = v
+            .groups
+            .iter()
+            .map(|g| {
+                (
+                    g.repo.as_str(),
+                    g.home.as_deref(),
+                    g.apps.iter().map(String::as_str).collect(),
+                    g.empty.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("shop", Some("home"), vec![], Some(NO_APPS)),
+                ("backend", None, vec!["api"], None),
+                ("frontend", None, vec!["web", "storybook"], None),
+            ]
+        );
+        // Every app is named, even a repo's only one.
+        assert!(v.tabs.iter().all(|t| t.app.is_some()));
+
+        // One repo: today's tabs, no groups.
+        let one = grouped_tabs_view(&runs[..1], "SHOP-19", &repos[1..2], HHMM);
+        assert!(one.groups.is_empty());
+        assert_eq!(one.tabs[0].app, None);
+        assert_eq!(one, tabs_view(&runs[..1], "SHOP-19", HHMM));
     }
 
     #[test]

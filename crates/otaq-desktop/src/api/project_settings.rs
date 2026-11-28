@@ -18,7 +18,7 @@ use otaq_core::flow::model::Delivery;
 use otaq_core::flow::yaml;
 use otaq_core::protocol::{
     KeyParams, ProjectParams, ProjectSettingsParams, ProjectUpdateParams, Reply, RepoAddParams,
-    RepoHomeParams, RepoRemoveParams, Request,
+    RepoHomeParams, RepoRemoveParams, RepoSettingsParams, Request,
 };
 use otaq_view::view_models::project_settings::{self as vm, deliver_as, is_delivery_field};
 use otaq_view::view_models::settings_page::{self as page, ProjectChange, ProjectInputs, WarmInputs};
@@ -39,8 +39,20 @@ pub async fn request(app: &App, method: &str, params: Value) -> Result<Value, Re
         }
         "project_settings.edit" => {
             let p: ProjectSettingsEdit = parse(params)?;
-            edit(app, &p).await?;
-            reply(&view(app, &p.project).await?)
+            // A repo's app name another repo has is refused (137): the page shows why under the row it typed in.
+            let refused = match edit(app, &p).await {
+                Ok(()) => None,
+                Err(e) if p.repo.is_some() && is_app_field(&p.field) && e.refusal.is_some() => {
+                    Some(e.message)
+                }
+                Err(e) => return Err(e),
+            };
+            let problem = refused.map(|message| RefusedEdit {
+                repo: p.repo.clone().unwrap_or_default(),
+                field: p.field.clone(),
+                message,
+            });
+            reply(&view_with(app, &p.project, problem.as_ref()).await?)
         }
         "project_settings.provider" => {
             let p: ProjectSettingsOpen = parse(params)?;
@@ -113,6 +125,36 @@ pub struct ProjectSettingsEdit {
     pub project: String,
     pub field: String,
     pub value: page::Value,
+    /// The repo whose page it is on, with several repos (137): the edit is that repo's setting. Absent: the project's.
+    #[serde(default)]
+    #[ts(optional)]
+    pub repo: Option<String>,
+}
+
+/// A repo page's edit the service refused, shown under its row.
+struct RefusedEdit {
+    repo: String,
+    field: String,
+    message: String,
+}
+
+/// Whether an edit is of an app's name or command (the fields a taken app name is refused on).
+fn is_app_field(field: &str) -> bool {
+    field.starts_with("apps.") || field == "run_command" || field == "open_url"
+}
+
+/// The project's settings as the service answers them, each repo's too with several repos.
+async fn settings_reply(
+    app: &App,
+    key: &str,
+) -> Result<otaq_core::protocol::ProjectSettingsReply, RequestError> {
+    let request = Request::ProjectSettingsGet(ProjectParams {
+        project: key.to_owned(),
+    });
+    match app.service.send(request).await? {
+        Reply::ProjectSettings(r) => Ok(*r),
+        other => Err(unexpected("project_settings.get", &other)),
+    }
 }
 
 /// `{"project": "SHOP", "path": "/Users/me/code/backend"}`: the folder Add repo picked.
@@ -188,13 +230,36 @@ async fn current_delivery(app: &App, project: &str) -> Option<Delivery> {
 
 /// The page from the project, its settings and its flow's delivery.
 async fn view(app: &App, key: &str) -> Result<vm::View, RequestError> {
+    view_with(app, key, None).await
+}
+
+/// [`view`], with a repo page's refused edit shown under its row.
+async fn view_with(
+    app: &App,
+    key: &str,
+    refused: Option<&RefusedEdit>,
+) -> Result<vm::View, RequestError> {
     let info = projects(app)
         .await?
         .into_iter()
         .find(|p| p.key == key)
         .ok_or_else(|| RequestError::plain(format!("no project {key}")))?;
     let (global, _) = global(app).await?;
-    let (settings, problems) = project_settings(app, key).await?;
+    let mut reply = settings_reply(app, key).await?;
+    if let Some(refused) = refused
+        && let Some(repo) = reply.repos.iter_mut().find(|r| r.repo.id == refused.repo)
+    {
+        let field = match refused.field.as_str() {
+            "run_command" => otaq_core::board::settings::app_field(0, "command"),
+            "open_url" => otaq_core::board::settings::app_field(0, "open_url"),
+            other => other.to_owned(),
+        };
+        repo.problems.push(otaq_core::board::settings::SettingProblem {
+            field,
+            message: refused.message.clone(),
+        });
+    }
+    let (settings, problems) = (&reply.settings, &reply.problems);
     // The warm build switch (T-0301): whether the disk can clone, and the project's warm build.
     let warm = super::recovery::warm_list(app).await.ok();
     // Run command's Ask the agent names Noyan's agent (T-0342).
@@ -215,10 +280,19 @@ async fn view(app: &App, key: &str) -> Result<vm::View, RequestError> {
     } else {
         None
     };
-    let mut view = vm::view(&ProjectInputs {
+    let repos: Vec<vm::RepoInputs> = reply
+        .repos
+        .iter()
+        .map(|r| vm::RepoInputs {
+            repo: &r.repo.id,
+            settings: &r.settings,
+            problems: &r.problems,
+        })
+        .collect();
+    let input = ProjectInputs {
         info: &info,
-        settings: &settings,
-        problems: &problems,
+        settings,
+        problems,
         global: &global,
         warm: warm.as_ref().map(|list| WarmInputs {
             list,
@@ -227,7 +301,8 @@ async fn view(app: &App, key: &str) -> Result<vm::View, RequestError> {
         project_agent: &project_agent,
         tool_connected,
         delivery: delivery.as_ref(),
-    });
+    };
+    let mut view = vm::view_in_repos(&input, &repos);
     view.shared_docs = shared_docs;
     Ok(view)
 }
@@ -241,6 +316,9 @@ async fn edit(app: &App, edit: &ProjectSettingsEdit) -> Result<(), RequestError>
             _ => return Err(RequestError::plain("Deliver as takes a word")),
         };
         return deliver(app, key, &edit.field, value).await;
+    }
+    if let Some(repo) = &edit.repo {
+        return edit_in_repo(app, key, repo, edit).await;
     }
     let (mut settings, _) = project_settings(app, key).await?;
     // Turning the warm build switch off clears the project's warm build after saving (the service does it; the page
@@ -270,6 +348,66 @@ async fn edit(app: &App, edit: &ProjectSettingsEdit) -> Result<(), RequestError>
             app.service.send(request).await?;
         }
         ProjectChange::Nothing => {}
+    }
+    Ok(())
+}
+
+/// One edit on a repo's page (137): the repo's own settings, saved with `project_settings.set_in_repo`. Add app names
+/// the new app so no repo of the project has it yet (`app2`, `app3`…). Turning its warm build off clears that repo's warm
+/// build (the service), with the toast once it is gone.
+async fn edit_in_repo(
+    app: &App,
+    key: &str,
+    repo: &str,
+    edit: &ProjectSettingsEdit,
+) -> Result<(), RequestError> {
+    let reply = settings_reply(app, key).await?;
+    let Some(own) = reply.repos.iter().find(|r| r.repo.id == repo) else {
+        return Err(RequestError::plain(format!("{key} has no such repo")));
+    };
+    let mut settings = own.settings.clone();
+    if edit.field == "apps.add" {
+        let taken = |name: &str| {
+            reply
+                .repos
+                .iter()
+                .any(|r| r.settings.app(name).is_some())
+        };
+        let name = (2..)
+            .map(|n| format!("{}{n}", otaq_core::board::settings::DEFAULT_APP))
+            .find(|n| !taken(n))
+            .expect("a free name");
+        settings.apps.push(otaq_core::board::settings::RunApp {
+            name,
+            command: String::new(),
+            open_url: String::new(),
+            set_by: None,
+        });
+    } else {
+        match page::edit_project(&mut settings, &edit.field, &edit.value)
+            .map_err(RequestError::plain)?
+        {
+            ProjectChange::Settings => {}
+            // Name and base branch are the project's rows, not a repo's.
+            ProjectChange::Project(_) | ProjectChange::Nothing => return Ok(()),
+        }
+    }
+    let stock = format!("{key}/{}", own.repo.name);
+    let clears = edit.field == "warm_builds"
+        && edit.value == page::Value::Flag(false)
+        && super::recovery::warm_list(app)
+            .await
+            .is_ok_and(|list| list.builds.iter().any(|b| b.repo == stock));
+    app.service
+        .send(Request::ProjectRepoSettingsSet(RepoSettingsParams {
+            project: key.to_owned(),
+            repo: repo.to_owned(),
+            settings: Box::new(settings),
+        }))
+        .await?;
+    if clears {
+        let toast = warm_build::switched_off_toast(&own.repo.name);
+        super::recovery::follow_clear(app, &stock, &own.repo.name, toast);
     }
     Ok(())
 }
@@ -645,6 +783,157 @@ mod tests {
         .unwrap();
         assert_eq!(back["add_repo"]["label"], "Add a repo\u{2026}");
         assert!(backend.join(".git").is_dir());
+        h.service.stop_all().await;
+    }
+
+    /// Each repo's page saves its own settings (137; several-repos piece 4): an edit carrying the repo is that repo's
+    /// (its setup command, its apps), the other repo's stay; an app name the other repo has is refused, shown under
+    /// the row it was typed in; the Run tab's apps are grouped by repo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_repo_page_saves_its_own_settings() {
+        let h = Harness::new(None);
+        h.wait_for("connected", connected).await;
+        let repos = TempRepos::new();
+        let path = repos.repo("shop-web", 1);
+        let project = match h
+            .app
+            .service
+            .send(Request::ProjectAdd(AddProject {
+                path: path.display().to_string(),
+                key: None,
+                base_branch: None,
+            }))
+            .await
+            .unwrap()
+        {
+            Reply::ProjectAdded { project: p, .. } => p.key,
+            other => panic!("{other:?}"),
+        };
+        let edit = |field: &str, value: Value, repo: Option<&str>| {
+            let mut params = json!({ "project": project, "field": field, "value": value });
+            if let Some(repo) = repo {
+                params["repo"] = json!(repo);
+            }
+            request(&h.app, "project_settings.edit", params)
+        };
+        // One repo: today's page; its apps `app` and `web`.
+        edit("run_command", json!("npm start"), None).await.unwrap();
+        edit("apps.add", json!(""), None).await.unwrap();
+        edit("apps.1.name", json!("web"), None).await.unwrap();
+        edit("apps.1.command", json!("npm run docs"), None)
+            .await
+            .unwrap();
+        let backend = repos.repo("backend", 1);
+        let two = request(
+            &h.app,
+            "project_settings.add_repo",
+            json!({ "project": project, "path": backend.display().to_string() }),
+        )
+        .await
+        .unwrap();
+        let ids: Vec<String> = two["nav"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str()?.strip_prefix("repo:").map(str::to_owned))
+            .collect();
+        let (shop_id, backend_id) = (ids[0].clone(), ids[1].clone());
+        let page_of = |view: &Value, id: &str| -> Value {
+            view["page"]["sections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == format!("repo:{id}"))
+                .cloned()
+                .unwrap()
+        };
+        let row = |page: &Value, field: &str| -> Value {
+            page["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["field"] == field)
+                .cloned()
+                .unwrap_or_else(|| panic!("no {field} in {page}"))
+        };
+        // A second repo rewrites nothing: shop-web keeps its app, backend starts empty.
+        assert_eq!(
+            row(&page_of(&two, &shop_id), "apps.0.command")["control"]["value"],
+            "npm start"
+        );
+        assert_eq!(
+            row(&page_of(&two, &backend_id), "setup_command")["control"]["value"],
+            ""
+        );
+
+        // backend's page saves backend's setup command and app.
+        edit("setup_command", json!("make deps"), Some(&backend_id))
+            .await
+            .unwrap();
+        edit("apps.add", json!(""), Some(&backend_id)).await.unwrap();
+        let view = edit("apps.0.name", json!("api"), Some(&backend_id))
+            .await
+            .unwrap();
+        let mine = page_of(&view, &backend_id);
+        assert_eq!(row(&mine, "setup_command")["control"]["value"], "make deps");
+        assert_eq!(row(&mine, "apps.0.name")["control"]["value"], "api");
+        assert_eq!(
+            row(&page_of(&view, &shop_id), "setup_command")["control"]["value"],
+            ""
+        );
+
+        // shop-web has an app called web: backend can't have one by that name.
+        let view = edit("apps.0.name", json!("web"), Some(&backend_id))
+            .await
+            .unwrap();
+        let name = row(&page_of(&view, &backend_id), "apps.0.name");
+        assert_eq!(name["control"]["value"], "api");
+        assert_eq!(
+            name["control"]["problem"],
+            "shop-web already has an app called web"
+        );
+
+        // The Run tab of a ticket groups the apps by repo.
+        let ticket = match h
+            .app
+            .service
+            .send(Request::TicketCreate(otaq_core::board::tickets::NewTicketInput {
+                project: project.clone(),
+                title: "Coupons".into(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+        {
+            Reply::Ticket(t) => t.key.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let tab = request(&h.app, "run.tab", json!({ "key": ticket }))
+            .await
+            .unwrap();
+        let groups: Vec<(String, Vec<String>)> = tab["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                (
+                    g["repo"].as_str().unwrap().to_owned(),
+                    g["apps"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|a| a.as_str().unwrap().to_owned())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("shop-web".to_owned(), vec!["app".to_owned(), "web".to_owned()]),
+                ("backend".to_owned(), vec!["api".to_owned()])
+            ]
+        );
         h.service.stop_all().await;
     }
 

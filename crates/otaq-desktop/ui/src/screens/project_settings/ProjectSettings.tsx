@@ -25,7 +25,7 @@ import { request } from "../../tauri";
 import { SettingsContext, type SettingsContextValue, sectionOf } from "../settings/context";
 import { RemoveDialog } from "../settings/Dialogs";
 import { Section } from "../settings/Rows";
-import { activeCard, ownSection } from "./logic";
+import { activeCard, ownSection, repoId } from "./logic";
 import { AddRepo, ReposCard } from "./Repos";
 
 /** The service events after which the page is fetched again: a setting, the project, its warm build, its flow. */
@@ -71,17 +71,25 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
   const failed = useCallback((e: unknown) => {
     setError(asRequestError(e));
   }, []);
-  const edit = useCallback(
-    (field: string, value: SettingsValue) => {
-      request("project_settings.edit", { project, field, value }).then((fresh) => {
+  // An edit on a repo's page (137) is that repo's setting: it carries the repo's id.
+  const editIn = useCallback(
+    (repo: string | null, field: string, value: SettingsValue) => {
+      const params = repo === null ? { project, field, value } : { project, field, value, repo };
+      request("project_settings.edit", params).then((fresh) => {
         setView(fresh as ProjectSettingsView);
         setError(null);
       }, failed);
     },
     [project, failed],
   );
-  const act = useCallback(
-    (action: SettingsButtonAction, target?: string | null) => {
+  const edit = useCallback(
+    (field: string, value: SettingsValue) => {
+      editIn(null, field, value);
+    },
+    [editIn],
+  );
+  const actIn = useCallback(
+    (repo: string | null, action: SettingsButtonAction, target?: string | null) => {
       switch (action) {
         // "Set by Dev on SHOP-27 · Undo" (agents run the app): the page refetches on the `projects_changed` it sends.
         case "undo_run_command":
@@ -89,7 +97,7 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
           return;
         // Add app and Remove app (agents run the app): the row's own field, sent as an edit.
         case "edit_field":
-          if (target) edit(target, "");
+          if (target) editIn(repo, target, "");
           return;
         case "remove_project":
           request("project_settings.remove_preview", { project }).then((d) => {
@@ -104,13 +112,36 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
           return;
       }
     },
-    [project, edit, failed],
+    [project, editIn, failed],
+  );
+  const act = useCallback(
+    (action: SettingsButtonAction, target?: string | null) => {
+      actIn(null, action, target);
+    },
+    [actIn],
   );
 
   const page = shown?.page;
   const context = useMemo<SettingsContextValue | null>(
     () => (page ? { page, project, edit, act } : null),
     [page, project, edit, act],
+  );
+  // Each repo's page edits that repo (137).
+  const repoContext = useCallback(
+    (id: ProjectSectionId): SettingsContextValue | null => {
+      const repo = repoId(id);
+      if (!context || repo === null) return context;
+      return {
+        ...context,
+        edit: (field, value) => {
+          editIn(repo, field, value);
+        },
+        act: (action, target) => {
+          actIn(repo, action, target);
+        },
+      };
+    },
+    [context, editIn, actIn],
   );
   // The page's own cards: Repos and a page per repo (frame E2-A); the rest are the registered sections.
   const cards = useMemo(
@@ -214,7 +245,11 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
                     sharedDocs={shown.shared_docs}
                   />
                 )}
-                {section === "repo" && own && <Section section={own} />}
+                {section === "repo" && own && (
+                  <SettingsContext value={repoContext(id)}>
+                    <Section section={own} />
+                  </SettingsContext>
+                )}
                 {id === "repository" && shown.add_repo !== undefined && (
                   <AddRepo project={project} add={shown.add_repo} onView={setView} guideAfter />
                 )}

@@ -476,9 +476,10 @@ async fn action_for(
         R::ProjectAgentUndone(_) => Action::UserOnly("undo Noyan's changes"),
         R::ProjectTerminalDismiss(_) => Action::UserOnly("dismiss the Project terminal's summary"),
         R::TicketSubmitByUser(_) => Action::UserOnly("submit for review in the user's name"),
-        R::SettingsSet(_) | R::SettingsOsDark(_) | R::ProjectSettingsSet(_) => {
-            Action::UserOnly("change settings")
-        }
+        R::SettingsSet(_)
+        | R::SettingsOsDark(_)
+        | R::ProjectSettingsSet(_)
+        | R::ProjectRepoSettingsSet(_) => Action::UserOnly("change settings"),
         R::ProjectViewSet(_) => Action::UserOnly("change the board's view"),
         // Noyan's model is the user's (UX-70).
         R::NoyanStartsOn => Action::Read,

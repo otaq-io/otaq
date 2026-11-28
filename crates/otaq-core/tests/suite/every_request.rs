@@ -340,6 +340,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::SettingsOsDark(_)
         | Request::ProjectSettingsGet(_)
         | Request::ProjectSettingsSet(_)
+        | Request::ProjectRepoSettingsSet(_)
         | Request::ProjectViewSet(_)
         | Request::FlowCurrent(_)
         | Request::FlowVersions(_)

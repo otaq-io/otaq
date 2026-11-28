@@ -56,12 +56,13 @@ pub(super) async fn handle(
             .map_err(|e| error_body(&e)),
         Request::RunSet(p) => match run_agent(caller, shared).await {
             Some(agent) => run(runs
-                .set_command(
+                .set_command_in(
                     &p.key,
                     agent,
                     p.app.as_deref(),
                     &p.command,
                     p.open_url.as_deref(),
+                    p.cwd.as_deref().map(std::path::Path::new),
                 )
                 .await),
             None => Err(ErrorBody::new(
