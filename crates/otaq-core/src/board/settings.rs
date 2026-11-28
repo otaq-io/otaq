@@ -1051,46 +1051,9 @@ impl Board {
         settings: &ProjectSettings,
     ) -> Result<(), BoardError> {
         let stored = self.project_settings(project).await?;
-        // "Set by Dev on SHOP-27" stays while the app's command does; a hand edit of it drops the line (agents run the app). The
-        // page never sends it: Otaq's stored one is kept.
-        // A row left wholly empty is no app (one just added has a name); the one app of a project may stay unnamed
-        // (it is DEFAULT_APP).
-        let rows: Vec<&RunApp> = settings
-            .apps
-            .iter()
-            .filter(|a| {
-                !(a.name.trim().is_empty()
-                    && a.command.trim().is_empty()
-                    && a.open_url.trim().is_empty())
-            })
-            .collect();
-        let only = rows.len() == 1;
-        let apps = rows
-            .into_iter()
-            .map(|app| {
-                let name = match app.name.trim() {
-                    "" if only => DEFAULT_APP,
-                    name => name,
-                };
-                let before = stored.app(name);
-                let set_by = before
-                    .filter(|b| b.command.trim() == app.command.trim())
-                    .and_then(|b| {
-                        b.set_by.clone().map(|by| RunCommandSetBy {
-                            open_url: by.open_url && b.open_url.trim() == app.open_url.trim(),
-                            ..by
-                        })
-                    });
-                RunApp {
-                    name: name.to_owned(),
-                    command: app.command.trim().to_owned(),
-                    open_url: app.open_url.trim().to_owned(),
-                    set_by,
-                }
-            })
-            .collect();
+        let apps = saved_apps(&settings.apps, &stored);
         let settings = ProjectSettings {
-            // The page doesn't show where ticket resources run yet: the stored repo stays.
+            // Ticket resources' "Runs in" (137): a page that doesn't send one keeps the stored repo.
             resources_run_in: settings
                 .resources_run_in
                 .clone()
@@ -1099,7 +1062,171 @@ impl Board {
             apps,
             ..settings.clone()
         };
-        self.set_project_settings(project, &settings).await
+        if self.project(project).await?.repos.len() > 1 {
+            // With several repos the project's pages hold only the project's own settings (137): a repo's, saved on
+            // its own page meanwhile, stay.
+            self.set_project_own(project, &settings).await
+        } else {
+            self.set_project_settings(project, &settings).await
+        }
+    }
+
+    /// Saves one repo's page (137; frame E2-A): its setup command, env files, apps, merge check and warm builds, from
+    /// `settings` (the project's settings as they apply in that repo, [`Self::settings_in_repo`]). Only the repo's part
+    /// is written. An app name another repo of the project has is refused ("frontend already has an app called web"),
+    /// and two default apps are named after their repos ([`name_default_apps`]). A one-repo project's repo saves as
+    /// [`Self::save_project_settings`].
+    pub async fn save_settings_in_repo(
+        &self,
+        project: &str,
+        repo_id: &str,
+        settings: &ProjectSettings,
+    ) -> Result<(), BoardError> {
+        let p = self.project(project).await?;
+        if p.repos.len() < 2 {
+            return self.save_project_settings(project, settings).await;
+        }
+        let stored = settings_with_repo(&p, repo_id);
+        let settings = ProjectSettings {
+            apps: saved_apps(&settings.apps, &stored),
+            ..settings.clone()
+        };
+        self.write_repo_part(&p, repo_id, &settings).await
+    }
+
+    /// The project's own settings, its repos' left as they are.
+    async fn set_project_own(
+        &self,
+        project: &str,
+        settings: &ProjectSettings,
+    ) -> Result<(), BoardError> {
+        let project = self.project(project).await?;
+        let (own, _) = crate::repos::settings::split(
+            serde_json::to_value(settings).expect("settings serialize"),
+        );
+        sqlx::query("UPDATE projects SET settings_json = ? WHERE id = ?")
+            .bind(own.to_string())
+            .bind(&project.id)
+            .execute(self.store.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Writes one repo's part of `settings` in a project with several repos, the project's own left as it is: refused
+    /// for an app name another repo has, and two default apps are named after their repos (137).
+    async fn write_repo_part(
+        &self,
+        project: &crate::store::projects::Project,
+        repo_id: &str,
+        settings: &ProjectSettings,
+    ) -> Result<(), BoardError> {
+        let Some(at) = project.repos.iter().position(|r| r.id == repo_id) else {
+            return Err(BoardError::refused(
+                Refusal::NotAllowed,
+                format!("{} has no such repo", project.name),
+            ));
+        };
+        let mut all: Vec<(String, Vec<RunApp>)> = project
+            .repos
+            .iter()
+            .map(|r| (r.name.clone(), settings_with_repo(project, &r.id).apps))
+            .collect();
+        all[at].1 = settings.apps.clone();
+        let renamed = name_default_apps(&mut all);
+        if let Some(message) = taken_app_name(&all, at) {
+            return Err(BoardError::refused(Refusal::NotAllowed, message));
+        }
+        let mut tx = self.store.begin_write().await?;
+        for (i, repo) in project.repos.iter().enumerate() {
+            let base = if i == at {
+                settings.clone()
+            } else if renamed.contains(&i) {
+                settings_with_repo(project, &repo.id)
+            } else {
+                continue;
+            };
+            let in_repo = ProjectSettings {
+                apps: all[i].1.clone(),
+                ..base
+            };
+            let (_, part) = crate::repos::settings::split(
+                serde_json::to_value(&in_repo).expect("settings serialize"),
+            );
+            crate::repos::settings::write_json(&mut *tx, &repo.id, &part).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The settings a ticket's Run reads (137): the project's, with every repo's apps in the project's order (names
+    /// are unique across the project, so `OTAQ_PORT_<NAME>` reaches another repo's app). For a one-repo project it is
+    /// [`Self::project_settings`].
+    pub async fn run_settings(&self, project: &str) -> Result<ProjectSettings, BoardError> {
+        let project = self.project(project).await?;
+        let mut settings = settings_with_repo(&project, &project.one_repo().id);
+        if project.repos.len() > 1 {
+            settings.apps = project
+                .repos
+                .iter()
+                .flat_map(|r| settings_with_repo(&project, &r.id).apps)
+                .collect();
+        }
+        Ok(settings)
+    }
+
+    /// Each repo of a project with the apps its settings list, in the project's order: what the Run tab groups its
+    /// apps by (137).
+    pub async fn repo_apps(
+        &self,
+        project: &str,
+    ) -> Result<Vec<(crate::repos::Repo, Vec<RunApp>)>, BoardError> {
+        let project = self.project(project).await?;
+        Ok(project
+            .repos
+            .iter()
+            .map(|r| (r.clone(), settings_with_repo(&project, &r.id).apps))
+            .collect())
+    }
+
+    /// The id of the repo whose settings list app `app`, in a project with several repos; `None` for a one-repo
+    /// project or an app no repo lists.
+    pub async fn app_repo(&self, project: &str, app: &str) -> Result<Option<String>, BoardError> {
+        let project = self.project(project).await?;
+        if project.repos.len() < 2 {
+            return Ok(None);
+        }
+        Ok(project
+            .repos
+            .iter()
+            .find(|r| settings_with_repo(&project, &r.id).app(app).is_some())
+            .map(|r| r.id.clone()))
+    }
+
+    /// The name an app gets when none is given (`otaq run set` without one) in repo `repo_id`: [`DEFAULT_APP`], or the
+    /// repo's name when another repo of the project has an app called that (137: two default apps are named after
+    /// their repos). A one-repo project's is [`DEFAULT_APP`].
+    pub async fn default_app_name(
+        &self,
+        project: &str,
+        repo_id: Option<&str>,
+    ) -> Result<String, BoardError> {
+        let project = self.project(project).await?;
+        let Some(repo) = repo_id
+            .filter(|_| project.repos.len() > 1)
+            .and_then(|id| project.repos.iter().find(|r| r.id == id))
+        else {
+            return Ok(DEFAULT_APP.to_owned());
+        };
+        let other_default = project.repos.iter().filter(|r| r.id != repo.id).any(|r| {
+            settings_with_repo(&project, &r.id)
+                .app(DEFAULT_APP)
+                .is_some()
+        });
+        Ok(if other_default {
+            repo.name.clone()
+        } else {
+            DEFAULT_APP.to_owned()
+        })
     }
 
     /// Saves the run command an agent's Run proved for app `app` (agents run the app): only while the project has no such app (or
@@ -1113,7 +1240,38 @@ impl Board {
         open_url: Option<&str>,
         by: RunCommandSetBy,
     ) -> Result<bool, BoardError> {
-        let mut settings = self.project_settings(project).await?;
+        self.save_agent_app_in(project, None, app, command, open_url, by)
+            .await
+    }
+
+    /// [`Self::save_agent_app`] in one of the project's repos (137: an agent setting a run command sets it on the repo it
+    /// ran in); `None`, or a one-repo project: the project's repo. An app of that name with a command in any repo
+    /// counts as set.
+    pub async fn save_agent_app_in(
+        &self,
+        project: &str,
+        repo_id: Option<&str>,
+        app: &str,
+        command: &str,
+        open_url: Option<&str>,
+        by: RunCommandSetBy,
+    ) -> Result<bool, BoardError> {
+        let p = self.project(project).await?;
+        let in_repo = repo_id.filter(|_| p.repos.len() > 1);
+        if let Some(repo_id) = in_repo {
+            let set_elsewhere = p.repos.iter().filter(|r| r.id != repo_id).any(|r| {
+                settings_with_repo(&p, &r.id)
+                    .app(app)
+                    .is_some_and(|a| !a.command.trim().is_empty())
+            });
+            if set_elsewhere {
+                return Ok(false);
+            }
+        }
+        let mut settings = match in_repo {
+            Some(repo_id) => settings_with_repo(&p, repo_id),
+            None => self.project_settings(project).await?,
+        };
         let open_url = open_url.map(str::trim).filter(|u| !u.is_empty());
         let at = match settings.apps.iter().position(|a| a.name == app) {
             Some(at) if !settings.apps[at].command.trim().is_empty() => return Ok(false),
@@ -1138,15 +1296,35 @@ impl Board {
             open_url: set_url,
             ..by
         });
-        self.set_project_settings(project, &settings).await?;
+        match in_repo {
+            Some(repo_id) => self.write_repo_part(&p, repo_id, &settings).await?,
+            None => self.set_project_settings(project, &settings).await?,
+        }
         Ok(true)
     }
 
     /// Undo of "Set by Dev on SHOP-27" (agents run the app): the app an agent added is removed (its command, and its Open URL when
     /// the agent set that too, back to empty when the user had named it). `app` `None`: the only app. Refused when no
-    /// agent set that app's command.
+    /// agent set that app's command. With several repos it is undone in the repo whose settings list the app.
     pub async fn undo_agent_app(&self, project: &str, app: Option<&str>) -> Result<(), BoardError> {
-        let mut settings = self.project_settings(project).await?;
+        let p = self.project(project).await?;
+        let in_repo = if p.repos.len() > 1 {
+            let all = self.run_settings(project).await?;
+            let name = match app {
+                Some(name) => Some(name.to_owned()),
+                None => all.only_app().map(|a| a.name.clone()),
+            };
+            match name {
+                Some(name) => self.app_repo(project, &name).await?.map(|id| (id, name)),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let (mut settings, app) = match &in_repo {
+            Some((repo_id, name)) => (settings_with_repo(&p, repo_id), Some(name.as_str())),
+            None => (self.project_settings(project).await?, app),
+        };
         let at = match app {
             Some(name) => settings.apps.iter().position(|a| a.name == name),
             None if settings.apps.len() == 1 => Some(0),
@@ -1168,7 +1346,10 @@ impl Board {
         if entry.open_url.is_empty() {
             settings.apps.remove(at);
         }
-        self.set_project_settings(project, &settings).await
+        match &in_repo {
+            Some((repo_id, _)) => self.write_repo_part(&p, repo_id, &settings).await,
+            None => self.set_project_settings(project, &settings).await,
+        }
     }
 
     /// Stores a project's view preferences (SHB-05), the rest of its settings unchanged.
@@ -1179,7 +1360,35 @@ impl Board {
     ) -> Result<(), BoardError> {
         let mut settings = self.project_settings(project).await?;
         settings.view = view.clone();
-        self.set_project_settings(project, &settings).await
+        if self.project(project).await?.repos.len() > 1 {
+            self.set_project_own(project, &settings).await
+        } else {
+            self.set_project_settings(project, &settings).await
+        }
+    }
+
+    /// Problems with one repo's own settings (137): env files missing from that repo, its apps' names, commands and
+    /// Open URLs. Reads the repo, never writes to it.
+    pub async fn setting_problems_in_repo(
+        &self,
+        project: &str,
+        repo_id: &str,
+    ) -> Result<Vec<SettingProblem>, BoardError> {
+        let p = self.project(project).await?;
+        let settings = settings_with_repo(&p, repo_id);
+        let repo = p
+            .repos
+            .iter()
+            .find(|r| r.id == repo_id)
+            .unwrap_or_else(|| p.one_repo());
+        let mut problems = Vec::new();
+        for file in &settings.env_files {
+            if let Some(message) = env_file_problem(Path::new(&repo.path), file) {
+                problems.push(problem("env_files", &message));
+            }
+        }
+        problems.extend(app_problems(&settings.apps));
+        Ok(problems)
     }
 
     /// Problems with the global settings' values.
@@ -1237,6 +1446,109 @@ impl Board {
         problems.extend(app_problems(&settings.apps));
         Ok(problems)
     }
+}
+
+/// The apps a Settings page saves, from what it sent and what is stored: "Set by Dev on SHOP-27" stays while the
+/// app's command does and a hand edit of it drops the line (agents run the app; the page never sends it, so Otaq's
+/// stored one is kept). A row left wholly empty is no app (one just added has a name); the one app may stay unnamed
+/// (it is [`DEFAULT_APP`]).
+fn saved_apps(sent: &[RunApp], stored: &ProjectSettings) -> Vec<RunApp> {
+    let rows: Vec<&RunApp> = sent
+        .iter()
+        .filter(|a| {
+            !(a.name.trim().is_empty()
+                && a.command.trim().is_empty()
+                && a.open_url.trim().is_empty())
+        })
+        .collect();
+    let only = rows.len() == 1;
+    rows.into_iter()
+        .map(|app| {
+            let name = match app.name.trim() {
+                "" if only => DEFAULT_APP,
+                name => name,
+            };
+            let before = stored.app(name);
+            let set_by = before
+                .filter(|b| b.command.trim() == app.command.trim())
+                .and_then(|b| {
+                    b.set_by.clone().map(|by| RunCommandSetBy {
+                        open_url: by.open_url && b.open_url.trim() == app.open_url.trim(),
+                        ..by
+                    })
+                });
+            RunApp {
+                name: name.to_owned(),
+                command: app.command.trim().to_owned(),
+                open_url: app.open_url.trim().to_owned(),
+                set_by,
+            }
+        })
+        .collect()
+}
+
+/// Why repo `at`'s apps can't be saved (137: app names are unique across the project, so `OTAQ_PORT_<NAME>` names one
+/// app): "frontend already has an app called web" when another repo has an app of that name (or one giving the same
+/// `OTAQ_PORT_<NAME>`). `repos` are each repo's name and apps.
+pub fn taken_app_name(repos: &[(String, Vec<RunApp>)], at: usize) -> Option<String> {
+    let (_, apps) = repos.get(at)?;
+    for app in apps.iter().filter(|a| !a.name.trim().is_empty()) {
+        let var = crate::naming::app_port_env_var(&app.name);
+        for (i, (repo, theirs)) in repos.iter().enumerate() {
+            if i == at {
+                continue;
+            }
+            if let Some(other) = theirs
+                .iter()
+                .find(|o| crate::naming::app_port_env_var(&o.name) == var)
+            {
+                return Some(app_name_taken(repo, &other.name));
+            }
+        }
+    }
+    None
+}
+
+/// "frontend already has an app called web" (137).
+pub fn app_name_taken(repo: &str, app: &str) -> String {
+    format!("{repo} already has an app called {app}")
+}
+
+/// Two default apps are named after their repos (137): when two or more repos of a project each have a default app
+/// (one called [`DEFAULT_APP`], or one named after its own repo, as [`Board::default_app_name`] names the second),
+/// every app still called [`DEFAULT_APP`] takes its repo's name (`backend`, `frontend`), where no app of the project
+/// has that name yet. `repos` are each repo's name and apps; the answer is the repos whose apps were renamed.
+pub fn name_default_apps(repos: &mut [(String, Vec<RunApp>)]) -> Vec<usize> {
+    if repos.len() < 2 {
+        return Vec::new();
+    }
+    let with_default = repos
+        .iter()
+        .filter(|(repo, apps)| {
+            apps.iter()
+                .any(|a| a.name == DEFAULT_APP || a.name == *repo)
+        })
+        .count();
+    if with_default < 2 {
+        return Vec::new();
+    }
+    let mut renamed = Vec::new();
+    for i in 0..repos.len() {
+        let repo = repos[i].0.clone();
+        let Some(at) = repos[i].1.iter().position(|a| a.name == DEFAULT_APP) else {
+            continue;
+        };
+        let var = crate::naming::app_port_env_var(&repo);
+        let free = !repos
+            .iter()
+            .flat_map(|(_, apps)| apps)
+            .any(|a| crate::naming::app_port_env_var(&a.name) == var);
+        if free {
+            repos[i].1[at].name = repo;
+            renamed.push(i);
+        }
+    }
+    renamed
 }
 
 /// The field of app `index`'s `what` ("name", "command", "open_url") in [`SettingProblem::field`]: `apps.1.name`.
@@ -1367,6 +1679,12 @@ fn read_or_default<T: Default + serde::de::DeserializeOwned + Serialize>(stored:
                 let candidate = Value::Object(merged.clone());
                 if serde_json::from_value::<T>(candidate).is_err() {
                     merged.insert(key, previous);
+                }
+            } else {
+                // A field its default leaves out (`resources_run_in` while `None`): taken when it reads.
+                merged.insert(key.clone(), value);
+                if serde_json::from_value::<T>(Value::Object(merged.clone())).is_err() {
+                    merged.remove(&key);
                 }
             }
         }
@@ -1869,5 +2187,83 @@ mod tests {
         let settings: GlobalSettings = read_or_default(stored);
         assert!(settings.notifications);
         assert_eq!(settings.terminal_font_size, 15);
+    }
+
+    fn app(name: &str) -> RunApp {
+        RunApp {
+            name: name.into(),
+            command: "run".into(),
+            open_url: String::new(),
+            set_by: None,
+        }
+    }
+
+    fn named(repos: &[(String, Vec<RunApp>)]) -> Vec<Vec<&str>> {
+        repos
+            .iter()
+            .map(|(_, apps)| apps.iter().map(|a| a.name.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn an_app_name_another_repo_has_is_taken() {
+        let repos = vec![
+            ("frontend".to_owned(), vec![app("web")]),
+            ("backend".to_owned(), vec![app("api"), app("web")]),
+        ];
+        assert_eq!(
+            taken_app_name(&repos, 1).as_deref(),
+            Some("frontend already has an app called web")
+        );
+        assert_eq!(taken_app_name(&repos[..1], 0), None);
+        // One giving the same OTAQ_PORT_<NAME> is the same app.
+        let repos = vec![
+            ("frontend".to_owned(), vec![app("web-api")]),
+            ("backend".to_owned(), vec![app("web_api")]),
+        ];
+        assert_eq!(
+            taken_app_name(&repos, 1).as_deref(),
+            Some("frontend already has an app called web-api")
+        );
+    }
+
+    #[test]
+    fn two_default_apps_take_their_repos_names() {
+        // One default app stays `app`: a second repo arriving rewrites nothing.
+        let mut repos = vec![
+            ("backend".to_owned(), vec![app(DEFAULT_APP)]),
+            ("frontend".to_owned(), vec![app("web")]),
+        ];
+        assert!(name_default_apps(&mut repos).is_empty());
+        assert_eq!(named(&repos), [vec!["app"], vec!["web"]]);
+        // Two: both named after their repos.
+        repos[1].1 = vec![app(DEFAULT_APP)];
+        assert_eq!(name_default_apps(&mut repos), [0, 1]);
+        assert_eq!(named(&repos), [vec!["backend"], vec!["frontend"]]);
+        // The second named after its repo already (`otaq run set` in frontend): the first follows.
+        let mut repos = vec![
+            ("backend".to_owned(), vec![app(DEFAULT_APP)]),
+            ("frontend".to_owned(), vec![app("frontend")]),
+        ];
+        assert_eq!(name_default_apps(&mut repos), [0]);
+        assert_eq!(named(&repos), [vec!["backend"], vec!["frontend"]]);
+        // A repo's name another app has already: that `app` keeps its name.
+        let mut repos = vec![
+            ("backend".to_owned(), vec![app(DEFAULT_APP)]),
+            (
+                "frontend".to_owned(),
+                vec![app(DEFAULT_APP), app("backend")],
+            ),
+        ];
+        assert_eq!(name_default_apps(&mut repos), [1]);
+        assert_eq!(named(&repos), [vec!["app"], vec!["frontend", "backend"]]);
+    }
+
+    #[test]
+    fn a_field_its_default_leaves_out_is_read() {
+        let s: ProjectSettings = read_or_default(serde_json::json!({"resources_run_in": "r2"}));
+        assert_eq!(s.resources_run_in.as_deref(), Some("r2"));
+        let s: ProjectSettings = read_or_default(serde_json::json!({"resources_run_in": 3}));
+        assert_eq!(s.resources_run_in, None);
     }
 }

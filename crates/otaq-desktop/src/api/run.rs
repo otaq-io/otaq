@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use otaq_core::board::tickets::Ticket;
 use otaq_core::board::settings::{DEFAULT_APP, RunApp};
 use otaq_core::protocol::{
-    KeyParams, ProjectParams, ProjectSettingsParams, Reply, Request, RunParams, RunUndoParams,
-    ShellOpenParams,
+    KeyParams, ProjectParams, ProjectSettingsParams, RepoSettingsParams, Reply, Request, RunParams,
+    RunUndoParams, ShellOpenParams,
 };
 use otaq_core::terminals::run::RunInfo;
 use otaq_core::terminals::suggest::SuggestUpdate;
@@ -108,9 +108,27 @@ pub struct Params {
 }
 
 pub async fn tab(app: &App, params: Params) -> Result<TabsView, RequestError> {
-    Ok(page::tabs_view(
-        &apps(app, &params.key).await?,
+    let runs = apps(app, &params.key).await?;
+    // With several repos the apps are grouped by repo (137); the settings answer each repo's apps.
+    let repos = match params.key.parse::<otaq_core::domain::TicketKey>() {
+        Ok(key) => settings_reply(app, key.project.as_str())
+            .await
+            .map(|r| r.repos)
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let groups: Vec<page::RepoApps> = repos
+        .iter()
+        .map(|r| page::RepoApps {
+            name: &r.repo.name,
+            home: r.repo.home,
+            apps: r.settings.apps.iter().map(|a| a.name.as_str()).collect(),
+        })
+        .collect();
+    Ok(page::grouped_tabs_view(
+        &runs,
         &params.key,
+        &groups,
         clock::local_hhmm,
     ))
 }
@@ -259,10 +277,10 @@ pub struct CommandOpened {
     pub open_url: String,
 }
 
-async fn settings(
+async fn settings_reply(
     app: &App,
     project: &str,
-) -> Result<otaq_core::board::settings::ProjectSettings, RequestError> {
+) -> Result<otaq_core::protocol::ProjectSettingsReply, RequestError> {
     match app
         .service
         .send(Request::ProjectSettingsGet(ProjectParams {
@@ -270,16 +288,26 @@ async fn settings(
         }))
         .await?
     {
-        Reply::ProjectSettings(reply) => Ok(reply.settings),
+        Reply::ProjectSettings(reply) => Ok(*reply),
         other => Err(unexpected("project.settings_get", &other)),
     }
+}
+
+/// With several repos (137), the repo whose settings list app `name`; `None` for a one-repo project.
+fn repo_of_app<'a>(
+    reply: &'a otaq_core::protocol::ProjectSettingsReply,
+    name: Option<&str>,
+) -> Option<&'a otaq_core::protocol::RepoSettingsReply> {
+    let name = name?;
+    reply.repos.iter().find(|r| r.settings.app(name).is_some())
 }
 
 pub async fn command_open(
     app: &App,
     params: CommandOpenParams,
 ) -> Result<CommandOpened, RequestError> {
-    let settings = settings(app, &params.project).await?;
+    let reply = settings_reply(app, &params.project).await?;
+    let settings = repo_of_app(&reply, params.app.as_deref()).map_or(&reply.settings, |r| &r.settings);
     let target = match params.app.as_deref() {
         Some(name) => settings.app(name),
         None => settings.only_app(),
@@ -461,8 +489,11 @@ pub async fn command_save(app: &App, params: SaveParams) -> Result<CommandView, 
     if !can {
         return with_model(app, &params.project, &params.command, |_| None);
     }
-    let saved = match settings(app, &params.project).await {
-        Ok(mut s) => {
+    let saved = match settings_reply(app, &params.project).await {
+        Ok(reply) => {
+            // With several repos an app is saved in its repo (137), a new one in the first repo.
+            let in_repo = repo_of_app(&reply, params.app.as_deref()).or(reply.repos.first());
+            let mut s = in_repo.map_or_else(|| reply.settings.clone(), |r| r.settings.clone());
             let name = params
                 .app
                 .clone()
@@ -482,13 +513,18 @@ pub async fn command_save(app: &App, params: SaveParams) -> Result<CommandView, 
             };
             s.apps[at].command = params.command.trim().to_owned();
             s.apps[at].open_url = params.open_url.trim().to_owned();
-            app.service
-                .send(Request::ProjectSettingsSet(ProjectSettingsParams {
+            let request = match in_repo {
+                Some(r) => Request::ProjectRepoSettingsSet(RepoSettingsParams {
+                    project: params.project.clone(),
+                    repo: r.repo.id.clone(),
+                    settings: Box::new(s),
+                }),
+                None => Request::ProjectSettingsSet(ProjectSettingsParams {
                     project: params.project.clone(),
                     settings: Box::new(s),
-                }))
-                .await
-                .map(|_| ())
+                }),
+            };
+            app.service.send(request).await.map(|_| ())
         }
         Err(e) => Err(e),
     };

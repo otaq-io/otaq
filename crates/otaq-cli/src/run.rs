@@ -183,6 +183,10 @@ pub fn run(command: RunCommand, global: &GlobalArgs, out: &Output) -> Result<(),
                             app,
                             command,
                             open_url,
+                            // With several repos the app is set on the repo this runs in (137).
+                            cwd: std::env::current_dir()
+                                .ok()
+                                .map(|d| d.display().to_string()),
                         }))
                         .await
                         .map_err(client_error)?,

@@ -188,14 +188,40 @@ export function RunTab({ ticket, head }: { ticket: string; head?: ReactNode }) {
         <p className="run-problem">{error?.message ?? ""}</p>
       </>
     );
+  return <RunTabsBody view={view} ticket={ticket} head={head} />;
+}
+
+/** The Run tab's apps as the service answers them: one reads as before apps had names; several are stacked, under
+ * their repo's name with several repos (137). */
+export function RunTabsBody({ view, ticket, head }: { view: RunTabsView; ticket: string; head?: ReactNode }) {
   const [first] = view.tabs;
-  if (view.tabs.length === 1 && first) return <RunTabBody view={first} ticket={ticket} head={head} />;
+  if (view.groups.length === 0 && view.tabs.length === 1 && first)
+    return <RunTabBody view={first} ticket={ticket} head={head} />;
+  // With several repos (137) each repo's apps sit under its name, in the project's order; an app still running that
+  // no repo lists any more comes last.
+  const grouped = new Set(view.groups.flatMap((g) => g.apps));
+  const tabOf = (app: string) => view.tabs.find((t) => t.app === app);
   return (
     <div className="run-apps">
       {head !== undefined && <div className="session-line">{head}</div>}
-      {view.tabs.map((tab) => (
-        <RunTabBody key={tab.app ?? ""} view={tab} ticket={ticket} />
+      {view.groups.map((group) => (
+        <section key={group.repo} className="run-repo" aria-label={group.repo}>
+          <h3 className="run-repo-name">
+            {group.repo}
+            {group.home !== null && <span className="run-repo-home">{group.home}</span>}
+          </h3>
+          {group.empty !== null && <p className="run-repo-empty">{group.empty}</p>}
+          {group.apps.map((app) => {
+            const tab = tabOf(app);
+            return tab ? <RunTabBody key={app} view={tab} ticket={ticket} /> : null;
+          })}
+        </section>
       ))}
+      {view.tabs
+        .filter((tab) => view.groups.length === 0 || !grouped.has(tab.app ?? ""))
+        .map((tab) => (
+          <RunTabBody key={tab.app ?? ""} view={tab} ticket={ticket} />
+        ))}
     </div>
   );
 }

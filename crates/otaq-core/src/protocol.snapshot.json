@@ -7350,6 +7350,10 @@
           "ty": "Vec<SettingProblem>",
           "required": true
         },
+        "repos": {
+          "ty": "Vec<RepoSettingsReply>",
+          "omittable": true
+        },
         "settings": {
           "ty": "ProjectSettings",
           "required": true
@@ -8362,6 +8366,40 @@
         }
       }
     },
+    "RepoSettingsParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "settings": {
+          "ty": "ProjectSettings",
+          "required": true
+        }
+      }
+    },
+    "RepoSettingsReply": {
+      "kind": "struct",
+      "fields": {
+        "problems": {
+          "ty": "Vec<SettingProblem>",
+          "required": true
+        },
+        "repo": {
+          "ty": "RepoInfo",
+          "required": true
+        },
+        "settings": {
+          "ty": "ProjectSettings",
+          "required": true
+        }
+      }
+    },
     "RepoSkill": {
       "kind": "struct",
       "fields": {
@@ -8762,6 +8800,9 @@
         },
         "project_settings.set": {
           "newtype": "ProjectSettingsParams"
+        },
+        "project_settings.set_in_repo": {
+          "newtype": "RepoSettingsParams"
         },
         "project_terminal.close": {
           "newtype": "SessionIdParams"
@@ -9519,6 +9560,10 @@
         "command": {
           "ty": "String",
           "required": true
+        },
+        "cwd": {
+          "ty": "Option<String>",
+          "omittable": true
         },
         "key": {
           "ty": "String",

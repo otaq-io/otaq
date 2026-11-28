@@ -30,8 +30,8 @@ use crate::view_models::agents::and_list;
 use crate::view_models::settings::problem_for;
 use crate::view_models::settings_page::{
     AddRepoButton, ButtonAction, Choice, Control, Page, ProjectInputs, ProjectSection, RepoRow,
-    Row, Section, app_rows, env_vars_row, merge_check_row, multiline, row, text,
-    ticket_resource_rows, warm_builds_row,
+    Row, Section, app_rows, app_rows_in, env_vars_row, merge_check_row, multiline, row, text,
+    ticket_resource_rows, warm_builds_row, warm_builds_row_in,
 };
 
 /// One entry of the section list on the left.
@@ -87,7 +87,21 @@ pub const APP_SETTINGS_LINE: &str =
 
 /// The page from the project's settings, its flow's delivery and the rest of [`ProjectInputs`].
 pub fn view(input: &ProjectInputs) -> View {
-    let page = page(input);
+    view_in_repos(input, &[])
+}
+
+/// One repo's settings for its page (137): the project's settings as they apply in that repo, and their problems.
+pub struct RepoInputs<'a> {
+    /// The repo's id.
+    pub repo: &'a str,
+    pub settings: &'a ProjectSettings,
+    pub problems: &'a [SettingProblem],
+}
+
+/// [`view`] with each repo's own settings, for a project with several repos: each repo's page holds its setup command,
+/// env files, apps, merge check and warm builds (137). A repo missing from `repos` shows empty settings.
+pub fn view_in_repos(input: &ProjectInputs, repos: &[RepoInputs]) -> View {
+    let page = page_in_repos(input, repos);
     let nav = match &page {
         Page::Project { sections, .. } => sections
             .iter()
@@ -125,40 +139,56 @@ fn card(id: ProjectSection, intro: &str, rows: Vec<Row>) -> Section<ProjectSecti
 
 /// The cards, in the page's order.
 pub fn page(input: &ProjectInputs) -> Page {
+    page_in_repos(input, &[])
+}
+
+/// [`page`] with each repo's own settings ([`view_in_repos`]). With several repos the project's cards keep only what is
+/// the project's (137): Repository without the merge check, no Run card (apps are on the repos' pages), and Workspace with
+/// the variables, ticket resources (with "Runs in") and finished tickets.
+pub fn page_in_repos(input: &ProjectInputs, repo_inputs: &[RepoInputs]) -> Page {
     let (info, s, p) = (input.info, input.settings, input.problems);
+    let several = info.repos.len() > 1;
     let flow = card(
         ProjectSection::Flow,
         "The stages every ticket goes through, and who works in each. Backlog and Done are fixed.",
         Vec::new(),
     );
+    let mut repository_rows = vec![
+        row(
+            "name",
+            "Name",
+            "",
+            text(&info.name, "Project name", false, None),
+        ),
+        row(
+            "base_branch",
+            "Base branch",
+            "Agents start here; work merges here.",
+            Control::Branch {
+                value: info.one_repo().base_branch.clone(),
+                search: crate::view_models::menu::MenuSearch::branches(),
+            },
+        ),
+        delivery_row(input.delivery, &info.one_repo().base_branch),
+        row(
+            "",
+            PROVIDER_LABEL,
+            "Providers are set up once per computer, in Settings → Git & pull requests.",
+            Control::Provider,
+        ),
+    ];
+    // With several repos the merge check is each repo's, on its page (137).
+    if !several {
+        repository_rows.push(merge_check_row(s, p));
+    }
     let mut repository = card(
         ProjectSection::Repository,
-        "Where agents start, how work leaves, and what runs before a merge.",
-        vec![
-            row(
-                "name",
-                "Name",
-                "",
-                text(&info.name, "Project name", false, None),
-            ),
-            row(
-                "base_branch",
-                "Base branch",
-                "Agents start here; work merges here.",
-                Control::Branch {
-                    value: info.one_repo().base_branch.clone(),
-                    search: crate::view_models::menu::MenuSearch::branches(),
-                },
-            ),
-            delivery_row(input.delivery, &info.one_repo().base_branch),
-            row(
-                "",
-                PROVIDER_LABEL,
-                "Providers are set up once per computer, in Settings → Git & pull requests.",
-                Control::Provider,
-            ),
-            merge_check_row(s, p),
-        ],
+        if several {
+            "Where agents start and how work leaves."
+        } else {
+            "Where agents start, how work leaves, and what runs before a merge."
+        },
+        repository_rows,
     );
     // A one-repo project whose repo another project has too says so under its name (138).
     if let Some(folder) = shared_folder_row(info) {
@@ -169,11 +199,19 @@ pub fn page(input: &ProjectInputs) -> Page {
         "How a ticket\u{2019}s copy of your app starts, for you and for the checkers.",
         app_rows(s, p, input.tool_connected, input.project_agent),
     );
-    let workspace = card(
-        ProjectSection::Workspace,
-        "What each ticket\u{2019}s own copy of the repo gets before its agent starts.",
-        workspace_rows(info, s, p, input),
-    );
+    let workspace = if several {
+        card(
+            ProjectSection::Workspace,
+            SHARED_WORKSPACE_INTRO,
+            shared_workspace_rows(info, s, p),
+        )
+    } else {
+        card(
+            ProjectSection::Workspace,
+            "What each ticket\u{2019}s own copy of the repo gets before its agent starts.",
+            workspace_rows(info, s, p, input),
+        )
+    };
     let notes = card(
         ProjectSection::ProjectNotes,
         &format!("Every agent working on {} reads these first.", info.name),
@@ -209,11 +247,16 @@ pub fn page(input: &ProjectInputs) -> Page {
     let mut sections = vec![flow];
     // With several repos, the list and a page per repo come after the flow (frame E2-A); a one-repo project's page is
     // today's.
-    if info.repos.len() > 1 {
+    if several {
         sections.push(repos_card(info));
-        sections.extend(info.repos.iter().map(repo_page));
+        sections.extend(info.repos.iter().map(|repo| {
+            let own = repo_inputs.iter().find(|r| r.repo == repo.id);
+            repo_page(info, repo, own, input)
+        }));
+        sections.extend([repository, workspace, notes, remove]);
+    } else {
+        sections.extend([repository, run, workspace, notes, remove]);
     }
-    sections.extend([repository, run, workspace, notes, remove]);
     Page::Project {
         key: info.key.clone(),
         title: info.name.clone(),
@@ -276,9 +319,16 @@ fn repos_card(info: &ProjectInfo) -> Section<ProjectSection> {
     )
 }
 
-/// A repo's own page (frame E2-A1), listed under Repos: its name and folder. Its settings (setup command, env files,
-/// apps, merge check, warm builds) move here in piece 4.
-fn repo_page(repo: &otaq_core::repos::RepoInfo) -> Section<ProjectSection> {
+/// A repo's own page (137; frames E2-A1, E2-A2), listed under Repos: its folder, then what runs in its folder or
+/// names its files: the setup command, env files, apps (each named: names are unique across the project), merge check
+/// and warm builds. Its edits are the repo's (`project_settings.edit` with the repo). Without `own` (no settings read)
+/// its rows are empty.
+fn repo_page(
+    info: &ProjectInfo,
+    repo: &otaq_core::repos::RepoInfo,
+    own: Option<&RepoInputs>,
+    input: &ProjectInputs,
+) -> Section<ProjectSection> {
     let home = repo.home.then(|| {
         format!(
             "{} is the project\u{2019}s home: its own files are the shared ones.",
@@ -290,14 +340,10 @@ fn repo_page(repo: &otaq_core::repos::RepoInfo) -> Section<ProjectSection> {
         .flatten()
         .collect::<Vec<_>>()
         .join(" ");
-    Section {
-        id: ProjectSection::Repo(repo.id.clone()),
-        title: Some(repo.name.clone()),
-        intro: Some(format!(
-            "These run in {}\u{2019}s folder, in every ticket\u{2019}s copy of it.",
-            repo.name
-        )),
-        rows: vec![row(
+    let empty = ProjectSettings::default();
+    let (s, p) = own.map_or((&empty, &[][..]), |o| (o.settings, o.problems));
+    let mut rows = vec![
+        row(
             "",
             "Folder",
             description,
@@ -306,7 +352,40 @@ fn repo_page(repo: &otaq_core::repos::RepoInfo) -> Section<ProjectSection> {
                 mono: true,
                 boxed: false,
             },
-        )],
+        ),
+        row(
+            "setup_command",
+            "Setup command",
+            repo_setup_help(&repo.name),
+            text(
+                &s.setup_command,
+                "none \u{2014} e.g. pnpm install",
+                true,
+                problem_for(p, "setup_command"),
+            ),
+        ),
+        Row {
+            label: "Env files".to_owned(),
+            description: format!(
+                "Copied from {}\u{2019}s folder into each ticket\u{2019}s copy, like .env.local. Never committed; \
+                 {PRODUCT_NAME} never reads or shows what\u{2019}s in them.",
+                repo.name
+            ),
+            ..files_to_copy_row(s, p)
+        },
+    ];
+    // Ask the agent asks the Project agent for the project's one run command: not on a repo's page.
+    rows.extend(app_rows_in(s, p, false, input.project_agent, true));
+    rows.push(merge_check_row(s, p));
+    rows.push(warm_builds_row_in(info, Some(&repo.name), s, input.warm));
+    Section {
+        id: ProjectSection::Repo(repo.id.clone()),
+        title: Some(repo.name.clone()),
+        intro: Some(format!(
+            "These run in {}\u{2019}s folder, in every ticket\u{2019}s copy of it.",
+            repo.name
+        )),
+        rows,
         note: None,
     }
 }
@@ -341,6 +420,81 @@ fn shared_folder_row(info: &ProjectInfo) -> Option<Row> {
             boxed: false,
         },
     ))
+}
+
+/// A repo page's Setup command help (DESIGN-AGENT-FOLLOWUP-3 §7): "Runs in backend's folder when a ticket starts."
+pub fn repo_setup_help(repo: &str) -> String {
+    format!("Runs in {repo}\u{2019}s folder when a ticket starts.")
+}
+
+/// The Workspace card's intro with several repos: only what every repo shares is here (137).
+pub const SHARED_WORKSPACE_INTRO: &str =
+    "What every agent gets, in every repo. Each repo\u{2019}s own setup is on its page.";
+
+/// "Runs in" (137; frame E2-A4): the repo ticket resources' commands run in.
+pub const RUNS_IN_LABEL: &str = "Runs in";
+
+/// Workspace with several repos (137; frame E2-A4): the variables the user sets (in every repo), ticket resources with
+/// the repo their commands run in (the first repo by default), and finished tickets.
+fn shared_workspace_rows(
+    info: &ProjectInfo,
+    s: &ProjectSettings,
+    p: &[SettingProblem],
+) -> Vec<Row> {
+    let runs_in = s
+        .resources_run_in
+        .as_deref()
+        .filter(|id| info.repos.iter().any(|r| r.id == *id))
+        .unwrap_or_else(|| info.one_repo().id.as_str());
+    let mut rows = vec![
+        Row {
+            description: format!(
+                "Set in everything {PRODUCT_NAME} starts, in every repo. A repo\u{2019}s own values go in its env \
+                 files."
+            ),
+            ..env_vars_row(s, p)
+        },
+        row(
+            "resources_run_in",
+            RUNS_IN_LABEL,
+            format!(
+                "Ticket resources are one per ticket, shared by every repo. Create, Remove and Template refresh run \
+                 in this repo; schema paths are its own. {}, {} and {} are set in every repo.",
+                otaq_core::naming::db_name_env_var(),
+                otaq_core::naming::db_template_env_var(),
+                otaq_core::naming::resource_dir_env_var(),
+            ),
+            Control::Select {
+                choices: info
+                    .repos
+                    .iter()
+                    .map(|r| Choice {
+                        id: r.id.clone(),
+                        label: r.name.clone(),
+                    })
+                    .collect(),
+                value: runs_in.to_owned(),
+            },
+        ),
+    ];
+    rows.extend(ticket_resource_rows(s, p));
+    rows.push(finished_tickets_row(s));
+    rows
+}
+
+/// "Finished tickets": Let finished tickets answer (d0030).
+fn finished_tickets_row(s: &ProjectSettings) -> Row {
+    row(
+        "let_finished_tickets_answer",
+        "Finished tickets",
+        format!(
+            "Let finished tickets answer questions about their work: when an agent asks a Done ticket something, \
+             {PRODUCT_NAME} resumes its session answer-only (it changes nothing). Off: those questions come to you."
+        ),
+        Control::Toggle {
+            on: s.let_finished_tickets_answer,
+        },
+    )
 }
 
 /// Remove repo's question (133; frame E2-A S-3), asked once the service says no open ticket changed the repo.
@@ -422,17 +576,7 @@ fn workspace_rows(
         files_to_copy_row(s, p),
     ];
     rows.extend(ticket_resource_rows(s, p));
-    rows.push(row(
-        "let_finished_tickets_answer",
-        "Finished tickets",
-        format!(
-            "Let finished tickets answer questions about their work: when an agent asks a Done ticket something, \
-             {PRODUCT_NAME} resumes its session answer-only (it changes nothing). Off: those questions come to you."
-        ),
-        Control::Toggle {
-            on: s.let_finished_tickets_answer,
-        },
-    ));
+    rows.push(finished_tickets_row(s));
     rows.push(warm_builds_row(info, s, input.warm));
     rows
 }
@@ -831,7 +975,7 @@ mod tests {
                 ("backend", true),
                 ("frontend", true),
                 ("Repository", false),
-                ("Run", false),
+                // The apps are on each repo's page (137): no Run card.
                 ("Workspace", false),
                 ("Notes for agents", false),
                 ("Remove project", false),
@@ -891,6 +1035,192 @@ mod tests {
         assert!(matches!(
             &backend.rows[0].control,
             Control::Value { text, .. } if text == "/code/shop/backend"
+        ));
+    }
+
+    fn run_app(name: &str, command: &str) -> otaq_core::board::settings::RunApp {
+        otaq_core::board::settings::RunApp {
+            name: name.into(),
+            command: command.into(),
+            open_url: "http://localhost:$PORT".into(),
+            set_by: None,
+        }
+    }
+
+    /// Each repo's page holds its own settings (137; frame E2-A1, E2-A2); the project's cards keep what is the
+    /// project's: Repository without the merge check, no Run card, Workspace with the variables, ticket resources and
+    /// "Runs in", finished tickets.
+    #[test]
+    fn each_repo_page_holds_its_own_settings_and_the_project_keeps_its_own() {
+        let info = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop/backend", "main", false),
+                repo("r2", "/code/shop/frontend", "develop", false),
+            ],
+            ..info()
+        };
+        let project = ProjectSettings {
+            resources_run_in: Some("r2".into()),
+            ..ProjectSettings::default()
+        };
+        let backend = ProjectSettings {
+            setup_command: "pnpm install".into(),
+            env_files: vec![".env.local".into()],
+            apps: vec![run_app("api", "pnpm dev --port $PORT")],
+            merge_check: Some("pnpm test".into()),
+            ..ProjectSettings::default()
+        };
+        let taken = [SettingProblem {
+            field: "apps.0.name".into(),
+            message: "frontend already has an app called web".into(),
+        }];
+        let global = GlobalSettings::default();
+        let v = view_in_repos(
+            &ProjectInputs {
+                info: &info,
+                settings: &project,
+                problems: &[],
+                global: &global,
+                warm: None,
+                project_agent: "Noyan",
+                tool_connected: true,
+                delivery: None,
+            },
+            &[RepoInputs {
+                repo: "r1",
+                settings: &backend,
+                problems: &taken,
+            }],
+        );
+        let ids: Vec<String> = sections(&v).iter().map(|s| s.id.id()).collect();
+        assert_eq!(
+            ids,
+            [
+                "flow",
+                "repos",
+                "repo:r1",
+                "repo:r2",
+                "repository",
+                "workspace",
+                "project_notes",
+                "remove_project"
+            ]
+        );
+
+        // backend's page: its folder, setup command, env files, its one app by name, merge check, warm builds.
+        let page = &sections(&v)[2];
+        let rows: Vec<(&str, &str)> = page
+            .rows
+            .iter()
+            .map(|r| (r.field.as_str(), r.label.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("", "Folder"),
+                ("setup_command", "Setup command"),
+                ("env_files", "Env files"),
+                ("apps.0.name", "App"),
+                ("apps.0.command", "Run command \u{b7} api"),
+                ("apps.0.open_url", "Open URL \u{b7} api"),
+                ("apps.0.remove", ""),
+                ("apps.add", "More apps"),
+                ("merge_check", "Merge check \u{b7} optional"),
+                ("warm_builds", "Start new worktrees from a warm build"),
+            ]
+        );
+        assert_eq!(
+            page.rows[1].description,
+            "Runs in backend\u{2019}s folder when a ticket starts."
+        );
+        assert!(matches!(
+            &page.rows[1].control,
+            Control::Text { value, .. } if value == "pnpm install"
+        ));
+        assert!(
+            page.rows[3]
+                .description
+                .ends_with(crate::view_models::settings_page::UNIQUE_APP_NAMES)
+        );
+        assert!(matches!(
+            &page.rows[3].control,
+            Control::Text { value, problem: Some(p), .. }
+                if value == "api" && p == "frontend already has an app called web"
+        ));
+        assert!(matches!(
+            &page.rows[8].control,
+            Control::Text { value, .. } if value == "pnpm test"
+        ));
+        // Ask the agent is the project's one run command's: not on a repo's page.
+        assert!(page.rows.iter().all(|r| r.button.is_none()));
+
+        // frontend's page, nothing set yet: a run command to fill, as a one-app project's.
+        let empty: Vec<&str> = sections(&v)[3]
+            .rows
+            .iter()
+            .map(|r| r.field.as_str())
+            .collect();
+        assert_eq!(
+            empty,
+            [
+                "",
+                "setup_command",
+                "env_files",
+                "run_command",
+                "open_url",
+                "merge_check",
+                "warm_builds"
+            ]
+        );
+
+        // The project's cards.
+        let repository: Vec<&str> = sections(&v)[4]
+            .rows
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(
+            repository,
+            ["Name", "Base branch", "Delivery", "Pull requests through"]
+        );
+        let workspace = &sections(&v)[5];
+        assert_eq!(workspace.intro.as_deref(), Some(SHARED_WORKSPACE_INTRO));
+        let fields: Vec<&str> = workspace.rows.iter().map(|r| r.field.as_str()).collect();
+        assert_eq!(
+            fields,
+            [
+                "env_vars",
+                "resources_run_in",
+                "resource_create",
+                "resource_remove",
+                "resource_template_refresh",
+                "schema_paths",
+                "let_finished_tickets_answer"
+            ]
+        );
+        let Control::Select { choices, value } = &workspace.rows[1].control else {
+            panic!("{:?}", workspace.rows[1].control)
+        };
+        assert_eq!(workspace.rows[1].label, RUNS_IN_LABEL);
+        assert_eq!(value, "r2");
+        let names: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(names, ["backend", "frontend"]);
+    }
+
+    /// Ticket resources run in the first repo until the project picks another (137).
+    #[test]
+    fn ticket_resources_run_in_the_first_repo_by_default() {
+        let info = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop/backend", "main", false),
+                repo("r2", "/code/shop/frontend", "develop", false),
+            ],
+            ..info()
+        };
+        let rows = shared_workspace_rows(&info, &ProjectSettings::default(), &[]);
+        assert!(matches!(
+            &rows[1].control,
+            Control::Select { value, .. } if value == "r1"
         ));
     }
 

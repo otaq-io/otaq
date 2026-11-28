@@ -4,4 +4,8 @@ import type { SettingsValue } from "./SettingsValue";
 /**
  * One edit on the project's page.
  */
-export type ProjectSettingsEdit = { project: string, field: string, value: SettingsValue, };
+export type ProjectSettingsEdit = { project: string, field: string, value: SettingsValue, 
+/**
+ * The repo whose page it is on, with several repos (137): the edit is that repo's setting. Absent: the project's.
+ */
+repo?: string, };

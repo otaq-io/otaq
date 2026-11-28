@@ -54,6 +54,11 @@ export function ownSection(id: ProjectSectionId): "repos" | "repo" | null {
   return id.startsWith("repo:") ? "repo" : null;
 }
 
+/** The repo of a repo's own page (`repo:<id>` → `<id>`); `null` for any other section. */
+export function repoId(id: ProjectSectionId): string | null {
+  return id.startsWith("repo:") ? id.slice("repo:".length) : null;
+}
+
 /** The card the section list marks while the page scrolls: the last one whose top has reached the list's top (a
  * few pixels early), the first before any has; at the very bottom, the last card. */
 export function activeCard(tops: readonly number[], scrollTop: number, atBottom: boolean): number {

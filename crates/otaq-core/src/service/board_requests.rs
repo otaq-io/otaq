@@ -1757,8 +1757,9 @@ pub(super) async fn handle(
                 Ok(()) => {
                     // Turning the switch off clears the warm build, after saving (WRM-05); the confirmation is
                     // the app's. A Clear that waits for a copy goes on in the background.
-                    if !p.settings.warm_builds {
-                        let project = board.project(&p.project).await?;
+                    // With several repos the switch is each repo's, on its own page.
+                    let project = board.project(&p.project).await?;
+                    if !p.settings.warm_builds && project.repos.len() < 2 {
                         let repo = crate::warm::store::stock_key(&project);
                         shared.warm.start_clear(Some(&project), &repo).await;
                     }
@@ -1766,6 +1767,19 @@ pub(super) async fn handle(
                 }
                 Err(e) => Err(e),
             }
+        }),
+        Request::ProjectRepoSettingsSet(p) => boxed(move || async move {
+            board
+                .save_settings_in_repo(&p.project, &p.repo, &p.settings)
+                .await?;
+            // Turning a repo's switch off clears that repo's warm build (WRM-05, 137).
+            if !p.settings.warm_builds
+                && let Some(project) = board.project(&p.project).await?.for_repo(&p.repo)
+            {
+                let repo = crate::warm::store::stock_key(&project);
+                shared.warm.start_clear(Some(&project), &repo).await;
+            }
+            project_settings(board, &p.project).await
         }),
 
         Request::Ping
@@ -1891,10 +1905,22 @@ async fn global_settings(board: &Board) -> Result<Reply, BoardError> {
 }
 
 async fn project_settings(board: &Board, project: &str) -> Result<Reply, BoardError> {
+    let p = board.project(project).await?;
+    let mut repos = Vec::new();
+    if p.repos.len() > 1 {
+        for repo in &p.repos {
+            repos.push(crate::protocol::RepoSettingsReply {
+                repo: crate::repos::RepoInfo::from(repo),
+                settings: board.settings_in_repo(project, &repo.id).await?,
+                problems: board.setting_problems_in_repo(project, &repo.id).await?,
+            });
+        }
+    }
     Ok(Reply::ProjectSettings(Box::new(ProjectSettingsReply {
         settings: board.project_settings(project).await?,
         problems: board.project_setting_problems(project).await?,
         effective: board.effective_settings(project).await?,
+        repos,
     })))
 }
 

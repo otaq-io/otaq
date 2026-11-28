@@ -1222,6 +1222,19 @@ pub(crate) fn app_rows(
     tool_connected: bool,
     project_agent: &str,
 ) -> Vec<Row> {
+    app_rows_in(s, p, tool_connected, project_agent, false)
+}
+
+/// [`app_rows`], `named`: a repo's page in a project with several repos (137), where even one app shows its name (it is
+/// unique across the project, and other repos' apps reach it as `OTAQ_PORT_<NAME>`); with none yet it reads as a
+/// one-app project's.
+pub(crate) fn app_rows_in(
+    s: &ProjectSettings,
+    p: &[SettingProblem],
+    tool_connected: bool,
+    project_agent: &str,
+    named: bool,
+) -> Vec<Row> {
     use crate::view_models::run_page::{ASK_LABEL, ask_tooltip, set_by_view};
     use otaq_core::board::settings::app_field;
     let add = Row {
@@ -1242,7 +1255,7 @@ pub(crate) fn app_rows(
             },
         )
     };
-    if s.apps.len() <= 1 {
+    if s.apps.is_empty() || (s.apps.len() == 1 && !named) {
         let only = s.apps.first();
         let mut rows = vec![
             Row {
@@ -1294,7 +1307,7 @@ pub(crate) fn app_rows(
             format!(
                 "Its port is $PORT in its own command and {} in every app\u{2019}s.",
                 otaq_core::naming::app_port_env_var(&app.name)
-            ),
+            ) + if named { UNIQUE_APP_NAMES } else { "" },
             text(
                 &app.name,
                 "web",
@@ -1381,11 +1394,29 @@ pub fn env_vars_row(s: &ProjectSettings, problems: &[SettingProblem]) -> Row {
 /// handed over (renamed) to the next ticket instead. Turning it off asks only when it would delete the project's warm
 /// build; while that Clear waits for a seed, the row says so. It names no build tool.
 pub fn warm_builds_row(info: &ProjectInfo, s: &ProjectSettings, warm: Option<WarmInputs>) -> Row {
+    warm_builds_row_in(info, None, s, warm)
+}
+
+/// The pages' unique-names line under an app's name on a repo's page (137).
+pub const UNIQUE_APP_NAMES: &str = " Names are unique across the project.";
+
+/// [`warm_builds_row`] on a repo's page (137): `repo` is the repo's name, whose own warm build (`warm/<KEY>/<repo>`) the
+/// switch keeps and the confirmation names; `None`: the project's.
+pub fn warm_builds_row_in(
+    info: &ProjectInfo,
+    repo: Option<&str>,
+    s: &ProjectSettings,
+    warm: Option<WarmInputs>,
+) -> Row {
+    let stock = repo.map(|name| format!("{}/{name}", info.key));
     let build = warm.and_then(|w| {
         w.list
             .builds
             .iter()
-            .find(|b| b.project.as_deref() == Some(info.key.as_str()))
+            .find(|b| match &stock {
+                Some(stock) => b.repo == *stock,
+                None => b.project.as_deref() == Some(info.key.as_str()),
+            })
             .map(|b| (b, w.now))
     });
     let clearing = build
@@ -1397,7 +1428,7 @@ pub fn warm_builds_row(info: &ProjectInfo, s: &ProjectSettings, warm: Option<War
         reason: None,
         confirm: build
             .filter(|_| s.warm_builds && clearing.is_none())
-            .map(|(b, now)| turn_off_confirm(&info.name, b, now)),
+            .map(|(b, now)| turn_off_confirm(repo.unwrap_or(&info.name), b, now)),
         clearing,
     };
     let description = match warm {
@@ -2124,6 +2155,8 @@ pub fn edit_project(
         "resource_create" => s.resource_create = value.text()?.to_owned(),
         "resource_remove" => s.resource_remove = value.text()?.to_owned(),
         "resource_template_refresh" => s.resource_template_refresh = value.text()?.to_owned(),
+        // Ticket resources' "Runs in" with several repos (137): a repo's id.
+        "resources_run_in" => s.resources_run_in = Some(value.text()?.to_owned()),
         // One glob per line; empty lines are dropped.
         "schema_paths" => {
             s.schema_paths = value
