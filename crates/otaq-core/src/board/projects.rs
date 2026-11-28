@@ -192,7 +192,7 @@ impl Board {
         })?;
         let git = self.git()?;
         let repo = match crate::repos::add(&self.store, git, &project.id, &root).await? {
-            crate::repos::AddRepo::Added(repo) => repo,
+            crate::repos::AddRepo::Added(repo) => *repo,
             crate::repos::AddRepo::NotAGitRepo => {
                 return Err(BoardError::refused(
                     Refusal::NotAGitRepo,

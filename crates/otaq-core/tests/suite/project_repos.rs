@@ -273,3 +273,126 @@ async fn a_home_offers_the_git_repos_inside_its_folder() {
     );
     s.stop().await;
 }
+
+/// Removing is soft (133): the repo leaves the project's list, its new tickets and the tickets that never started, but
+/// a running ticket keeps its row and worktree there, a Done ticket keeps its history, and adding the folder again
+/// brings the same repo back.
+#[tokio::test]
+async fn a_removed_repo_stays_with_the_tickets_that_started_with_it() {
+    use otaq_core::domain::Status;
+
+    let s = TestService::start().await;
+    s.add_project("shop-web").await;
+    let c = client(&s).await;
+    let backend_path = s.repos.repo("backend", 1);
+    let info = project(c.request(add(&backend_path)).await);
+    let backend = info.repos[1].clone();
+    let pool = s.board.store().pool();
+
+    // A running ticket with its worktree in backend, at base: it didn't change backend.
+    let running = s.create("SHOP", "Working").await;
+    s.give_worktree(&running).await;
+    let worktree = s.repos.repo("wt-backend", 1);
+    let head = git(&worktree, &["rev-parse", "HEAD"]);
+    repos::tickets::set_started(
+        pool,
+        &running.id,
+        &backend.id,
+        "otaq/SHOP-1",
+        head.trim(),
+        &worktree.display().to_string(),
+    )
+    .await
+    .unwrap();
+    // A Done ticket that landed in backend.
+    let done = s.create("SHOP", "Shipped").await;
+    repos::tickets::set_landed(pool, &done.id, &backend.id, true, Some("abc123"))
+        .await
+        .unwrap();
+    s.force_status(&done, Status::Merged).await;
+    // An open ticket that never started.
+    let waiting = s.create("SHOP", "Not started").await;
+
+    assert!(matches!(
+        c.request(remove(&backend, false)).await,
+        Ok(Reply::Ok)
+    ));
+    let names = |rows: Vec<repos::tickets::TicketRepo>| -> Vec<String> {
+        rows.into_iter().map(|r| r.name).collect()
+    };
+    // Gone from the project: its list, and what new tickets get.
+    let now = s.board.project_info_of("SHOP").await.unwrap();
+    assert_eq!(
+        now.repos
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["shop-web"]
+    );
+    let new = s.create("SHOP", "New").await;
+    assert_eq!(
+        names(repos::tickets::of_ticket(pool, &new.id).await.unwrap()),
+        ["shop-web"]
+    );
+    assert_eq!(
+        names(repos::tickets::of_ticket(pool, &waiting.id).await.unwrap()),
+        ["shop-web"]
+    );
+    // The running ticket keeps its row and worktree, marked as a removed repo, for its work and for cleanup.
+    let row = repos::tickets::row(pool, &running.id, &backend.id)
+        .await
+        .unwrap()
+        .expect("the running ticket's row in backend");
+    assert_eq!(row.worktree_path, Some(worktree.display().to_string()));
+    assert_eq!(row.branch_name.as_deref(), Some("otaq/SHOP-1"));
+    assert!(row.repo_removed_at.is_some());
+    let ticket = s.board.ticket(&running.key.to_string()).await.unwrap();
+    assert_eq!(
+        ticket
+            .repos
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["shop-web", "backend"]
+    );
+    // The Done ticket keeps its history there.
+    let row = repos::tickets::row(pool, &done.id, &backend.id)
+        .await
+        .unwrap()
+        .expect("the Done ticket's row in backend");
+    assert!(row.landed);
+    assert_eq!(row.merge_commit_sha.as_deref(), Some("abc123"));
+    // The project keeps at least one repo: removed ones don't count.
+    let (code, _) = refused(c.request(remove(&now.repos[0], false)).await);
+    assert_eq!(code, Refusal::LastRepo.as_str());
+    // It is no longer the project's to remove.
+    assert!(matches!(
+        c.request(remove(&backend, false)).await,
+        Err(ClientError::Service(_))
+    ));
+
+    // Adding the folder again brings the same repo back, last, and the unstarted tickets see it again.
+    let back = project(c.request(add(&backend_path)).await);
+    assert_eq!(
+        back.repos
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["shop-web", "backend"]
+    );
+    assert_eq!(back.repos[1].id, backend.id);
+    assert_eq!(
+        names(repos::tickets::of_ticket(pool, &waiting.id).await.unwrap()),
+        ["shop-web", "backend"]
+    );
+    let row = repos::tickets::row(pool, &running.id, &backend.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.worktree_path, Some(worktree.display().to_string()));
+    assert_eq!(row.repo_removed_at, None);
+    // And it is in this project once.
+    let (code, _) = refused(c.request(add(&backend_path)).await);
+    assert_eq!(code, Refusal::AlreadyInProject.as_str());
+    s.stop().await;
+}

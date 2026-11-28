@@ -32,6 +32,9 @@ pub struct TicketRepo {
     pub pr_state: Option<String>,
     /// Its work reached its target.
     pub landed: bool,
+    /// When the repo was removed from the project (133); the ticket keeps its row there. `None` while it is the
+    /// project's.
+    pub repo_removed_at: Option<i64>,
 }
 
 /// A single git value of a ticket's row in one repo.
@@ -60,10 +63,10 @@ impl Field {
     }
 }
 
-const SELECT: &str =
-    "SELECT tr.*, r.name, r.path FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id";
+const SELECT: &str = "SELECT tr.*, r.name, r.path, r.removed_at AS repo_removed_at FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id";
 
-/// A ticket's rows, in its project's repo order.
+/// A ticket's rows, in its project's repo order. A repo removed from the project since the ticket started is still
+/// among them (133): the ticket keeps working in it, or keeps its history there, and cleanup finds its worktree.
 pub async fn of_ticket(
     e: impl SqliteExecutor<'_>,
     ticket_id: &str,
@@ -140,7 +143,7 @@ pub async fn insert_for_ticket_in(
 ) -> Result<(), StoreError> {
     sqlx::query(
         "INSERT INTO ticket_repos (ticket_id, repo_id, base_branch)
-         SELECT ?, id, COALESCE(?, base_branch) FROM project_repos WHERE project_id = ?",
+         SELECT ?, id, COALESCE(?, base_branch) FROM project_repos WHERE project_id = ? AND removed_at IS NULL",
     )
     .bind(ticket_id)
     .bind(base)

@@ -39,6 +39,8 @@ pub struct Repo {
     /// The names of its MCP servers switched off (140), JSON.
     pub mcp_off_json: String,
     pub position: i64,
+    /// When it was removed from its project (133): its row stays for the tickets that started with it.
+    pub removed_at: Option<i64>,
     pub created_at: i64,
 }
 
@@ -61,6 +63,7 @@ impl Repo {
             settings_json: "{}".to_owned(),
             mcp_off_json: "[]".to_owned(),
             position: 0,
+            removed_at: None,
             created_at: 0,
         }
     }
@@ -107,7 +110,7 @@ impl From<&Repo> for RepoInfo {
 /// What [`add`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddRepo {
-    Added(Repo),
+    Added(Box<Repo>),
     /// The folder isn't inside a git repository (121).
     NotAGitRepo,
     /// The project has this repo already. Another project having it is fine (138).
@@ -127,6 +130,19 @@ pub enum RemoveRepo {
 /// Every repo of a project, in its order.
 pub async fn list(e: impl SqliteExecutor<'_>, project_id: &str) -> Result<Vec<Repo>, StoreError> {
     Ok(sqlx::query_as(
+        "SELECT * FROM project_repos WHERE project_id = ? AND removed_at IS NULL ORDER BY position, created_at",
+    )
+    .bind(project_id)
+    .fetch_all(e)
+    .await?)
+}
+
+/// Every row of a project, removed repos too: for names and positions, which a removed repo keeps.
+async fn with_removed(
+    e: impl SqliteExecutor<'_>,
+    project_id: &str,
+) -> Result<Vec<Repo>, StoreError> {
+    Ok(sqlx::query_as(
         "SELECT * FROM project_repos WHERE project_id = ? ORDER BY position, created_at",
     )
     .bind(project_id)
@@ -137,7 +153,9 @@ pub async fn list(e: impl SqliteExecutor<'_>, project_id: &str) -> Result<Vec<Re
 /// Every repo of every project, in each project's order: for listing many projects at once.
 pub async fn all(e: impl SqliteExecutor<'_>) -> Result<Vec<Repo>, StoreError> {
     Ok(
-        sqlx::query_as("SELECT * FROM project_repos ORDER BY project_id, position, created_at")
+        sqlx::query_as(
+            "SELECT * FROM project_repos WHERE removed_at IS NULL ORDER BY project_id, position, created_at",
+        )
             .fetch_all(e)
             .await?,
     )
@@ -169,7 +187,7 @@ pub async fn projects_with_path(
     path: &str,
 ) -> Result<Vec<String>, StoreError> {
     Ok(sqlx::query_scalar(
-        "SELECT project_id FROM project_repos WHERE path = ? ORDER BY created_at",
+        "SELECT project_id FROM project_repos WHERE path = ? AND removed_at IS NULL ORDER BY created_at",
     )
     .bind(path)
     .fetch_all(e)
@@ -206,7 +224,8 @@ pub async fn insert_in(
     path: &str,
     base_branch: &str,
 ) -> Result<Repo, StoreError> {
-    let existing = list(&mut **tx, project_id).await?;
+    // A removed repo's name stays taken: tickets that kept their row in it still show it by name.
+    let existing = with_removed(&mut **tx, project_id).await?;
     let taken: Vec<String> = existing.iter().map(|r| r.name.clone()).collect();
     let position = existing.iter().map(|r| r.position + 1).max().unwrap_or(0);
     let id = new_id();
@@ -253,10 +272,39 @@ pub async fn add(
         return Ok(AddRepo::AlreadyInThisProject);
     }
     let base = base_branch_of(git, Path::new(&root)).await;
+    let removed = with_removed(store.pool(), project_id)
+        .await?
+        .into_iter()
+        .find(|r| r.path == root);
     let mut tx = store.begin_write().await?;
-    let repo = insert_in(&mut tx, project_id, &root, &base).await?;
+    let repo = match removed {
+        // Removed before: the same row comes back, last in the list and as a repo just added (its settings went with
+        // it, 137), so the tickets that kept their row in it still name it.
+        Some(old) => {
+            let position: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM project_repos WHERE project_id = ? AND removed_at IS NULL",
+            )
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE project_repos SET removed_at = NULL, home = FALSE, base_branch = ?, position = ?,
+                        settings_json = '{}', mcp_off_json = '[]'
+                 WHERE id = ?",
+            )
+            .bind(&base)
+            .bind(position)
+            .bind(&old.id)
+            .execute(&mut *tx)
+            .await?;
+            repo(&mut *tx, &old.id)
+                .await?
+                .ok_or(StoreError::Database(sqlx::Error::RowNotFound))?
+        }
+        None => insert_in(&mut tx, project_id, &root, &base).await?,
+    };
     sqlx::query(
-        "INSERT INTO ticket_repos (ticket_id, repo_id, base_branch)
+        "INSERT OR IGNORE INTO ticket_repos (ticket_id, repo_id, base_branch)
          SELECT t.id, ?, ? FROM tickets t
          WHERE t.project_id = ? AND t.state NOT IN ('merged', 'closed_not_merged', 'merged_into')
            AND NOT EXISTS (SELECT 1 FROM ticket_repos tr WHERE tr.ticket_id = t.id
@@ -268,7 +316,7 @@ pub async fn add(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(AddRepo::Added(repo))
+    Ok(AddRepo::Added(Box::new(repo)))
 }
 
 /// A repo's base branch as adding detects it: the remote's default, else the branch checked out, else `main`.
@@ -284,14 +332,33 @@ pub async fn base_branch_of(git: &Git, root: &Path) -> String {
 }
 
 /// Removes a repo from its project (133): refused while an open ticket changed it ([`changed`]) and for the project's
-/// only repo ([`removal`]). Nothing in the repo's folder is touched; its settings go with it (137).
+/// only repo ([`removal`]). The row stays, marked removed: it leaves the project's repos ([`list`]) and new tickets,
+/// but a ticket that started with it keeps its row there (a running one keeps working in it; a Done one keeps its
+/// merge, PR and landed state), and the room's cleanup finds its worktree through [`tickets::of_ticket`]. An open
+/// ticket that hasn't started loses its row, since it never started with it. Nothing in the repo's folder is touched;
+/// its settings go with it (137).
 pub async fn remove(store: &Store, git: &Git, repo_id: &str) -> Result<RemoveRepo, StoreError> {
     let outcome = removal(store, git, repo_id).await?;
     if outcome == RemoveRepo::Removed {
-        sqlx::query("DELETE FROM project_repos WHERE id = ?")
-            .bind(repo_id)
-            .execute(store.pool())
-            .await?;
+        let mut tx = store.begin_write().await?;
+        sqlx::query(
+            "UPDATE project_repos SET removed_at = ?, home = FALSE WHERE id = ? AND removed_at IS NULL",
+        )
+        .bind(now_ms())
+        .bind(repo_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM ticket_repos WHERE repo_id = ? AND ticket_id IN (
+                 SELECT t.id FROM tickets t
+                 WHERE t.state NOT IN ('merged', 'closed_not_merged', 'merged_into')
+                   AND NOT EXISTS (SELECT 1 FROM ticket_repos tr WHERE tr.ticket_id = t.id
+                                   AND (tr.branch_name IS NOT NULL OR tr.worktree_path IS NOT NULL)))",
+        )
+        .bind(repo_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
     }
     Ok(outcome)
 }
@@ -299,7 +366,10 @@ pub async fn remove(store: &Store, git: &Git, repo_id: &str) -> Result<RemoveRep
 /// Marks a repo as its project's home, or unmarks it (121, 133). A project has one home at most: marking one unmarks
 /// any other.
 pub async fn set_home(store: &Store, repo_id: &str, home: bool) -> Result<(), StoreError> {
-    let Some(repo) = repo(store.pool(), repo_id).await? else {
+    let Some(repo) = repo(store.pool(), repo_id)
+        .await?
+        .filter(|r| r.removed_at.is_none())
+    else {
         return Ok(());
     };
     let mut tx = store.begin_write().await?;
@@ -322,7 +392,10 @@ pub async fn set_home(store: &Store, repo_id: &str, home: bool) -> Result<(), St
 /// Whether a repo can be removed from its project now (133), without removing it: [`RemoveRepo::Removed`] when it can
 /// (or is gone already), else why not.
 pub async fn removal(store: &Store, git: &Git, repo_id: &str) -> Result<RemoveRepo, StoreError> {
-    let Some(repo) = repo(store.pool(), repo_id).await? else {
+    let Some(repo) = repo(store.pool(), repo_id)
+        .await?
+        .filter(|r| r.removed_at.is_none())
+    else {
         return Ok(RemoveRepo::Removed);
     };
     if list(store.pool(), &repo.project_id).await?.len() <= 1 {

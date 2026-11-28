@@ -4033,3 +4033,36 @@ async fn migration_0130s_rest_names_the_repo_on_the_next_start() {
     assert_eq!(project_json(&store, "SHOP").await, json!({}));
     store.close().await;
 }
+
+/// Migration 0131 (tuq 133; several-repos piece 2): a repo removed from its project is kept as a row, marked
+/// removed. No repo was removed before it, so every repo stays its project's.
+#[tokio::test]
+async fn migration_0131_keeps_every_repo_its_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 130).await;
+    exec(
+        &pool,
+        "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO project_repos (id, project_id, name, path, base_branch, position, created_at)
+         VALUES ('r1', 'p', 'shop-web', '/code/shop-web', 'main', 0, 0),
+                ('r2', 'p', 'backend', '/code/backend', 'main', 1, 0)",
+    )
+    .await;
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let removed: Vec<(String, Option<i64>)> =
+        sqlx::query_as("SELECT id, removed_at FROM project_repos ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(removed, [("r1".to_owned(), None), ("r2".to_owned(), None)]);
+    let listed = otaq_core::repos::list(store.pool(), "p").await.unwrap();
+    assert_eq!(listed.len(), 2);
+    store.close().await;
+}
