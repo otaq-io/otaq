@@ -259,6 +259,7 @@ impl AgentTool for Codex {
 
     fn add_repo_git_folders(&self, plan: &mut LaunchPlan, folders: &[std::path::PathBuf]) {
         launch::add_writable_folders(&mut plan.args, folders);
+        launch::add_room_git_config(&mut plan.env);
     }
 
     fn unavailable(&self) -> Option<LaunchError> {

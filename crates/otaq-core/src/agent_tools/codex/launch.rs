@@ -13,7 +13,8 @@
 //! installed plugin and the user's own (their tuq's too) are the ones Codex finds itself; Otaq never writes skills
 //! into a worktree, so the first prompt only names one (`$otaq:work-ticket`). A several-repo room adds its repos' MCP
 //! servers ([`add_repo_servers`]) and, as `--add-dir`, the git folders its worktrees commit through
-//! ([`add_writable_folders`]); a one-repo launch has neither.
+//! ([`add_writable_folders`]), with git's automatic maintenance off in its environment ([`ROOM_GIT_CONFIG`]); a
+//! one-repo launch has none of these.
 //!
 //! Codex can't take a chosen id: a new conversation's id is captured after start (its `SessionStart` hook, T-0350)
 //! and the session's id stays empty until then; a resume names the stored id.
@@ -161,6 +162,22 @@ pub(super) fn add_writable_folders(args: &mut Vec<String>, folders: &[PathBuf]) 
         0
     };
     args.splice(at..at, added);
+}
+
+/// The git config a several-repo room's session runs its git commands with: no automatic maintenance. git 2.56's
+/// `commit` (and `fetch`, `merge`, `rebase`) runs `git maintenance run --auto`, which packs refs into the checkout's
+/// `.git/packed-refs`, outside the folders [`add_writable_folders`] lets Codex write (adding the `.git` folder itself
+/// would let the session write the checkout's config and hooks): every commit printed "Unable to create
+/// '…/.git/packed-refs.lock': Permission denied" though it succeeded (Windows, 2026-11-29). `gc.auto=0` stops the
+/// older `gc --auto`, which does the same. Given as environment ([`crate::session::env::git_config_env`]), after any
+/// `GIT_CONFIG_*` entries already there: the user's git config files stay as they are, and the user's own git, and
+/// Otaq's, keep their maintenance.
+pub(super) const ROOM_GIT_CONFIG: [(&str, &str); 2] =
+    [("maintenance.auto", "false"), ("gc.auto", "0")];
+
+/// Adds [`ROOM_GIT_CONFIG`] to a several-repo room's launch `env`.
+pub(super) fn add_room_git_config(env: &mut Vec<(String, String)>) {
+    env.extend(crate::session::env::git_config_env(&ROOM_GIT_CONFIG));
 }
 
 /// A server's approval mode for its tools (`auto`, `prompt`, `writes`, `approve`; the probe, M1).
@@ -767,6 +784,14 @@ mod tests {
         let untouched = launched.clone();
         adapters.add_repo_git_folders(&mut launched, &folders);
         assert_eq!(launched, untouched);
+        assert!(
+            !launched
+                .plan
+                .env
+                .iter()
+                .any(|(k, _)| k.starts_with("GIT_CONFIG")),
+            "no git config added to a one-repo launch"
+        );
     }
 
     /// Makes each repo of `room` a linked worktree of a checkout in `dir/code/<name>`, as git lays it out: a `.git`
@@ -827,7 +852,31 @@ mod tests {
             }
             expected.extend(before.plan.args[COMMON_FLAGS.len()..].iter().cloned());
             assert_eq!(launched.plan.args, expected);
-            assert_eq!(launched.plan.env, before.plan.env);
+            // Git's automatic maintenance off, as git config entries in the environment after the service's own.
+            let mut env = before.plan.env.clone();
+            env.extend(crate::session::env::git_config_env(&ROOM_GIT_CONFIG));
+            assert_eq!(launched.plan.env, env);
+            let added = &launched.plan.env[before.plan.env.len()..];
+            let first = std::env::var("GIT_CONFIG_COUNT")
+                .ok()
+                .and_then(|c| c.parse::<usize>().ok())
+                .unwrap_or(0);
+            assert_eq!(
+                added,
+                [
+                    ("GIT_CONFIG_COUNT".to_owned(), (first + 2).to_string()),
+                    (
+                        format!("GIT_CONFIG_KEY_{first}"),
+                        "maintenance.auto".to_owned()
+                    ),
+                    (format!("GIT_CONFIG_VALUE_{first}"), "false".to_owned()),
+                    (
+                        format!("GIT_CONFIG_KEY_{}", first + 1),
+                        "gc.auto".to_owned()
+                    ),
+                    (format!("GIT_CONFIG_VALUE_{}", first + 1), "0".to_owned()),
+                ]
+            );
             assert_eq!(launched.plan.cwd, before.plan.cwd);
             assert_no_forbidden_flag(&launched.plan.args);
             assert!(!launched.plan.args.iter().any(|a| a.ends_with("hooks")));
@@ -839,5 +888,57 @@ mod tests {
         let mut launched = before.clone();
         adapters.add_repo_git_folders(&mut launched, &folders);
         assert_eq!(launched, before);
+    }
+
+    /// With the room's git config in its environment, a real `git commit` in a linked worktree starts no automatic
+    /// maintenance (which would lock the checkout's `packed-refs`); without it, it does.
+    #[test]
+    fn a_rooms_commit_runs_no_automatic_maintenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("backend");
+        let worktree = dir.path().join("room").join("backend");
+        let git = |at: &Path, env: &[(String, String)], args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", dir.path().join("no-gitconfig"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TRACE", "1")
+                .envs(env.iter().map(|(k, v)| (k, v)))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        std::fs::create_dir_all(&checkout).unwrap();
+        git(&checkout, &[], &["init", "-q"]);
+        git(
+            &checkout,
+            &[],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+        );
+        let wt = worktree.display().to_string();
+        git(&checkout, &[], &["worktree", "add", "-q", &wt, "-b", "t"]);
+        let trace = git(
+            &worktree,
+            &[],
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+        );
+        // git 2.29+ (`maintenance`), older (`gc --auto`).
+        assert!(
+            trace.contains("maintenance run --auto") || trace.contains("gc --auto"),
+            "{trace}"
+        );
+        let mut env = Vec::new();
+        add_room_git_config(&mut env);
+        let trace = git(
+            &worktree,
+            &env,
+            &["commit", "-q", "--allow-empty", "-m", "three"],
+        );
+        assert!(!trace.contains("maintenance run"), "{trace}");
+        assert!(!trace.contains("gc --auto"), "{trace}");
     }
 }

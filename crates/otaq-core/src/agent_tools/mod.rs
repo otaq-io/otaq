@@ -1018,9 +1018,10 @@ pub trait AgentTool: Send + Sync {
     /// Lets a several-repo room's session write the git folders its repos' worktrees commit through
     /// ([`crate::repos::room::git_write_folders`]: each worktree's own git folder and its checkout's objects, refs and
     /// logs, all outside the room). Codex's sandbox writes only inside the folder the session starts in, so a `git -C
-    /// backend commit` there failed on `index.lock` and asked for approval at every git write. Called only with
-    /// folders; a one-repo launch never comes here. The default adds nothing: the other tools' sandboxes don't stop
-    /// git there.
+    /// backend commit` there failed on `index.lock` and asked for approval at every git write; Codex also turns off
+    /// git's automatic maintenance in the session's environment, which writes the checkout's `packed-refs` outside
+    /// those folders. Called only with folders; a one-repo launch never comes here. The default adds nothing: the
+    /// other tools' sandboxes don't stop git there.
     fn add_repo_git_folders(&self, _plan: &mut LaunchPlan, _folders: &[PathBuf]) {}
 
     /// The tool-wide setup when the tool is connected: Codex records hook trust before the first launch (the
