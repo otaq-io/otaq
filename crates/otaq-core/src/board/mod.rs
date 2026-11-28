@@ -208,6 +208,12 @@ stored_enum! {
         NotAGitRepo = "not_a_git_repo",
         /// The repository is already a project.
         AlreadyAdded = "already_added",
+        /// The project has this repo already (Add repo, 133). Another project having it is fine (138).
+        AlreadyInProject = "already_in_project",
+        /// Open tickets changed the repo, so it can't be removed yet (133): the message names them.
+        RepoChanged = "repo_changed",
+        /// The project's only repo can't be removed: a project keeps at least one (133).
+        LastRepo = "last_repo",
         /// The project key's format is wrong.
         BadKey = "bad_key",
         /// Another project uses the key.

@@ -89,6 +89,29 @@ pub(super) async fn handle(
             }
             result.map(|()| Reply::Ok)
         }),
+        Request::ProjectReposInside(p) => {
+            boxed(move || async move { board.repos_inside(&p.path).await.map(Reply::FoundRepos) })
+        }
+        Request::ProjectRepoAdd(p) => boxed(move || async move {
+            let (_, trust) = board.add_repo(&p.project, &p.path).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            if matches!(trust, Some(SetupOutcome::Failed { .. })) {
+                shared.events.publish(Event::TrustChanged);
+            }
+            board.project_info_of(&p.project).await.map(Reply::Project)
+        }),
+        Request::ProjectRepoRemove(p) => boxed(move || async move {
+            board.remove_repo(&p.project, &p.repo, p.check).await?;
+            if !p.check {
+                shared.events.publish(Event::ProjectsChanged);
+            }
+            Ok(Reply::Ok)
+        }),
+        Request::ProjectRepoHome(p) => boxed(move || async move {
+            board.set_home(&p.project, &p.repo, p.home).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            board.project_info_of(&p.project).await.map(Reply::Project)
+        }),
         Request::ProjectBranches(p) => {
             boxed(move || async move { board.branches(&p.project).await.map(Reply::Branches) })
         }

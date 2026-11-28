@@ -37,6 +37,16 @@ pub struct AddProject {
     pub base_branch: Option<String>,
 }
 
+/// A git repo inside a folder picked as a project's home (121): what Add project offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundRepo {
+    pub path: String,
+    /// Its folder's name.
+    pub name: String,
+    /// Detected as adding detects it: the remote's default, else the branch checked out.
+    pub base_branch: String,
+}
+
 /// A repository's branches, for the base-branch dropdown (d0051).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branches {
@@ -131,6 +141,121 @@ impl Board {
             .record(&project.key, &project.one_repo().path)
             .await;
         Ok((project, trust))
+    }
+
+    /// The git repos inside a folder picked as a project's home (121), each with its detected base branch: Add project
+    /// offers them as the project's repos. Read only.
+    pub async fn repos_inside(&self, path: &str) -> Result<Vec<FoundRepo>, BoardError> {
+        let home = self.repo_root(Path::new(path)).await?;
+        let git = self.git()?;
+        let folders = {
+            let home = home.clone();
+            tokio::task::spawn_blocking(move || crate::repos::inside::repos_inside(&home))
+                .await
+                .unwrap_or_default()
+        };
+        let mut found = Vec::new();
+        for folder in folders {
+            found.push(FoundRepo {
+                name: crate::repos::folder_name(&folder.display().to_string()),
+                base_branch: crate::repos::base_branch_of(git, &folder).await,
+                path: folder.display().to_string(),
+            });
+        }
+        Ok(found)
+    }
+
+    /// Adds a git repo to a project (Project settings → Repos → Add repo, 133): refused for a folder that isn't in a
+    /// git repo and for a repo the project has; another project having it is fine (138). Records the agent tools'
+    /// trust for its folder, as adding a project does.
+    pub async fn add_repo(
+        &self,
+        key: &str,
+        path: &str,
+    ) -> Result<(crate::repos::Repo, Option<SetupOutcome>), BoardError> {
+        let project = self.project(key).await?;
+        let root = self.repo_root(Path::new(path)).await.map_err(|e| match e {
+            BoardError::Refused {
+                code: Refusal::NotAGitRepo,
+                ..
+            } => BoardError::refused(
+                Refusal::NotAGitRepo,
+                format!(
+                    "{path} isn\u{2019}t a git repository. Choose a folder that has one, or run git init in it first."
+                ),
+            ),
+            other => other,
+        })?;
+        let git = self.git()?;
+        let repo = match crate::repos::add(&self.store, git, &project.id, &root).await? {
+            crate::repos::AddRepo::Added(repo) => repo,
+            crate::repos::AddRepo::NotAGitRepo => {
+                return Err(BoardError::refused(
+                    Refusal::NotAGitRepo,
+                    format!("{path} isn\u{2019}t a git repository"),
+                ));
+            }
+            crate::repos::AddRepo::AlreadyInThisProject => {
+                let name = crate::repos::folder_name(&root.display().to_string());
+                return Err(BoardError::refused(
+                    Refusal::AlreadyInProject,
+                    format!("{name} is already in {}", project.name),
+                ));
+            }
+        };
+        tracing::info!(key = %project.key, repo = %repo.path, "repo added");
+        let trust = self.trust.record(&project.key, &repo.path).await;
+        Ok((repo, trust))
+    }
+
+    /// Removes a repo from a project (133), or with `check_only` says whether it could be now without removing it.
+    /// Refused while an open ticket changed it ("backend has changes in SHOP-40 and SHOP-42") and for the project's
+    /// only repo. Nothing in the repo's folder is touched.
+    pub async fn remove_repo(
+        &self,
+        key: &str,
+        repo_id: &str,
+        check_only: bool,
+    ) -> Result<(), BoardError> {
+        let project = self.project(key).await?;
+        let repo = repo_of(&project, repo_id)?;
+        let git = self.git()?;
+        let outcome = if check_only {
+            crate::repos::removal(&self.store, git, &repo.id).await?
+        } else {
+            crate::repos::remove(&self.store, git, &repo.id).await?
+        };
+        match outcome {
+            crate::repos::RemoveRepo::Removed => {
+                if !check_only {
+                    tracing::info!(key = %project.key, repo = %repo.path, "repo removed");
+                }
+                Ok(())
+            }
+            crate::repos::RemoveRepo::ChangedBy(keys) => Err(BoardError::refused(
+                Refusal::RepoChanged,
+                format!(
+                    "{} has changes in {}. It can be removed once they\u{2019}re finished.",
+                    repo.name,
+                    and_list(&keys)
+                ),
+            )),
+            crate::repos::RemoveRepo::LastRepo => Err(BoardError::refused(
+                Refusal::LastRepo,
+                format!(
+                    "{} is {}\u{2019}s only repo: a project keeps at least one.",
+                    repo.name, project.name
+                ),
+            )),
+        }
+    }
+
+    /// Marks a repo as the project's home, or unmarks it (121, 133): one home at most.
+    pub async fn set_home(&self, key: &str, repo_id: &str, home: bool) -> Result<(), BoardError> {
+        let project = self.project(key).await?;
+        let repo = repo_of(&project, repo_id)?;
+        crate::repos::set_home(&self.store, &repo.id, home).await?;
+        Ok(())
     }
 
     /// The project repository's local and remote branches (read only).
@@ -239,6 +364,24 @@ impl Board {
                 "The repository has no remote default branch and no branch checked out; check out a branch first",
             )
         })
+    }
+}
+
+/// The project's repo with this id.
+fn repo_of<'a>(project: &'a Project, repo_id: &str) -> Result<&'a crate::repos::Repo, BoardError> {
+    project
+        .repos
+        .iter()
+        .find(|r| r.id == repo_id)
+        .ok_or_else(|| BoardError::NotFound(format!("{} has no repo {repo_id}", project.key)))
+}
+
+/// "SHOP-40", "SHOP-40 and SHOP-42", "SHOP-40, SHOP-41 and SHOP-42".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

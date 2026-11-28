@@ -21,7 +21,8 @@ fn base_params() -> Value {
         "body": "b", "message": "m", "question": "q", "answer": "a", "proposal": "p", "name": "n",
         "url": "https://example.invalid/pr/1", "settings": {}, "cols": 80, "rows": 24, "data": "",
         "focused": false, "pass": false, "action": "stop",
-        "note": "Not covered by any ticket: x", "query": "q", "ticket": "NOPE-1", "command": "nope"
+        "note": "Not covered by any ticket: x", "query": "q", "ticket": "NOPE-1", "command": "nope",
+        "repo": "nope", "home": false
     })
 }
 
@@ -195,6 +196,10 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::ProjectBranches(_)
         | Request::SkillsList(_)
         | Request::ProjectPrProvider(_)
+        | Request::ProjectReposInside(_)
+        | Request::ProjectRepoAdd(_)
+        | Request::ProjectRepoRemove(_)
+        | Request::ProjectRepoHome(_)
         | Request::BoardSnapshot(_)
         | Request::TicketGet(_)
         | Request::TicketList(_)

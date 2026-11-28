@@ -5,6 +5,7 @@
 //! when the ticket is created. What a ticket "changed" is never stored: [`changed`] asks git (commits beyond the base,
 //! or uncommitted files).
 
+pub mod inside;
 pub mod settings;
 pub mod tickets;
 pub mod upgrade;
@@ -228,8 +229,9 @@ pub async fn insert_in(
 }
 
 /// Adds the git repository at `path` to a project (133): refused for a folder that isn't in a git repository and for a
-/// repo the project has; its base branch is the one checked out there (`main` on a detached HEAD). Tickets already
-/// made keep the repos they had.
+/// repo the project has; another project having it is fine (138). Its base branch is the remote's default, else the
+/// one checked out there (`main` on a detached HEAD). An open ticket that hasn't started yet gets a row in it, so it
+/// sees the repo when it starts; a started ticket keeps the repos it started with.
 pub async fn add(
     store: &Store,
     git: &Git,
@@ -250,21 +252,76 @@ pub async fn add(
     {
         return Ok(AddRepo::AlreadyInThisProject);
     }
-    let base = git
-        .current_branch(Path::new(&root))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "main".to_owned());
+    let base = base_branch_of(git, Path::new(&root)).await;
     let mut tx = store.begin_write().await?;
     let repo = insert_in(&mut tx, project_id, &root, &base).await?;
+    sqlx::query(
+        "INSERT INTO ticket_repos (ticket_id, repo_id, base_branch)
+         SELECT t.id, ?, ? FROM tickets t
+         WHERE t.project_id = ? AND t.state NOT IN ('merged', 'closed_not_merged', 'merged_into')
+           AND NOT EXISTS (SELECT 1 FROM ticket_repos tr WHERE tr.ticket_id = t.id
+                           AND (tr.branch_name IS NOT NULL OR tr.worktree_path IS NOT NULL))",
+    )
+    .bind(&repo.id)
+    .bind(&repo.base_branch)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(AddRepo::Added(repo))
 }
 
+/// A repo's base branch as adding detects it: the remote's default, else the branch checked out, else `main`.
+pub async fn base_branch_of(git: &Git, root: &Path) -> String {
+    if let Ok(Some(branch)) = git.origin_head(root).await {
+        return branch;
+    }
+    git.current_branch(root)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "main".to_owned())
+}
+
 /// Removes a repo from its project (133): refused while an open ticket changed it ([`changed`]) and for the project's
-/// only repo. Nothing in the repo's folder is touched; its settings go with it (137).
+/// only repo ([`removal`]). Nothing in the repo's folder is touched; its settings go with it (137).
 pub async fn remove(store: &Store, git: &Git, repo_id: &str) -> Result<RemoveRepo, StoreError> {
+    let outcome = removal(store, git, repo_id).await?;
+    if outcome == RemoveRepo::Removed {
+        sqlx::query("DELETE FROM project_repos WHERE id = ?")
+            .bind(repo_id)
+            .execute(store.pool())
+            .await?;
+    }
+    Ok(outcome)
+}
+
+/// Marks a repo as its project's home, or unmarks it (121, 133). A project has one home at most: marking one unmarks
+/// any other.
+pub async fn set_home(store: &Store, repo_id: &str, home: bool) -> Result<(), StoreError> {
+    let Some(repo) = repo(store.pool(), repo_id).await? else {
+        return Ok(());
+    };
+    let mut tx = store.begin_write().await?;
+    if home {
+        sqlx::query("UPDATE project_repos SET home = FALSE WHERE project_id = ? AND id <> ?")
+            .bind(&repo.project_id)
+            .bind(&repo.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE project_repos SET home = ? WHERE id = ?")
+        .bind(home)
+        .bind(&repo.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether a repo can be removed from its project now (133), without removing it: [`RemoveRepo::Removed`] when it can
+/// (or is gone already), else why not.
+pub async fn removal(store: &Store, git: &Git, repo_id: &str) -> Result<RemoveRepo, StoreError> {
     let Some(repo) = repo(store.pool(), repo_id).await? else {
         return Ok(RemoveRepo::Removed);
     };
@@ -289,14 +346,11 @@ pub async fn remove(store: &Store, git: &Git, repo_id: &str) -> Result<RemoveRep
             by.push(key);
         }
     }
-    if !by.is_empty() {
-        return Ok(RemoveRepo::ChangedBy(by));
+    if by.is_empty() {
+        Ok(RemoveRepo::Removed)
+    } else {
+        Ok(RemoveRepo::ChangedBy(by))
     }
-    sqlx::query("DELETE FROM project_repos WHERE id = ?")
-        .bind(&repo.id)
-        .execute(store.pool())
-        .await?;
-    Ok(RemoveRepo::Removed)
 }
 
 /// Changes a repo's base branch (Project settings → Base branch).

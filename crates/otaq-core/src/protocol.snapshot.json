@@ -3760,6 +3760,23 @@
         }
       }
     },
+    "FoundRepo": {
+      "kind": "struct",
+      "fields": {
+        "base_branch": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "path": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "FoundSkill": {
       "kind": "struct",
       "fields": {
@@ -7831,6 +7848,9 @@
         "folder_probe": {
           "newtype": "FolderProbe"
         },
+        "found_repos": {
+          "newtype": "Vec<FoundRepo>"
+        },
         "git_identity": {
           "newtype": "Option<Identity>"
         },
@@ -8096,6 +8116,36 @@
         }
       }
     },
+    "RepoAddParams": {
+      "kind": "struct",
+      "fields": {
+        "path": {
+          "ty": "String",
+          "required": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoHomeParams": {
+      "kind": "struct",
+      "fields": {
+        "home": {
+          "ty": "bool",
+          "required": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoInfo": {
       "kind": "struct",
       "fields": {
@@ -8116,6 +8166,23 @@
           "required": true
         },
         "path": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoRemoveParams": {
+      "kind": "struct",
+      "fields": {
+        "check": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
           "ty": "String",
           "required": true
         }
@@ -8425,6 +8492,18 @@
         },
         "project.remove": {
           "newtype": "KeyParams"
+        },
+        "project.repo_add": {
+          "newtype": "RepoAddParams"
+        },
+        "project.repo_home": {
+          "newtype": "RepoHomeParams"
+        },
+        "project.repo_remove": {
+          "newtype": "RepoRemoveParams"
+        },
+        "project.repos_inside": {
+          "newtype": "PathParams"
         },
         "project.update": {
           "newtype": "ProjectUpdateParams"

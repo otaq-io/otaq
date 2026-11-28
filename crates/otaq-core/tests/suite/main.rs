@@ -129,6 +129,7 @@ mod project_agent_scope;
 mod project_agents;
 mod project_env;
 mod project_files;
+mod project_repos;
 mod project_terminals;
 mod projects;
 mod protocol_snapshot;

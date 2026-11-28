@@ -270,6 +270,20 @@ pub enum Request {
     /// [`Reply::PrProvider`]. Only reads.
     #[serde(rename = "project.pr_provider")]
     ProjectPrProvider(ProjectParams),
+    /// The git repos inside a folder picked as a project's home (121), for Add project; answered with
+    /// [`Reply::FoundRepos`]. Only reads.
+    #[serde(rename = "project.repos_inside")]
+    ProjectReposInside(PathParams),
+    /// Adds a git repo to a project (133; another project having it is fine, 138); answered with [`Reply::Project`].
+    #[serde(rename = "project.repo_add")]
+    ProjectRepoAdd(RepoAddParams),
+    /// Removes a repo from a project (133), or with `check` only says whether it could be now; answered with
+    /// [`Reply::Ok`], refused with `repo_changed` or `last_repo`.
+    #[serde(rename = "project.repo_remove")]
+    ProjectRepoRemove(RepoRemoveParams),
+    /// Marks a repo as the project's home, or unmarks it (121, 133); answered with [`Reply::Project`].
+    #[serde(rename = "project.repo_home")]
+    ProjectRepoHome(RepoHomeParams),
 
     /// A project's columns with sorted cards; answered with [`Reply::Board`].
     #[serde(rename = "board.snapshot")]
@@ -1736,6 +1750,31 @@ pub struct PathParams {
     pub path: String,
 }
 
+/// `{"project": "SHOP", "path": "/Users/me/code/backend"}`: a repo to add to a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoAddParams {
+    pub project: String,
+    pub path: String,
+}
+
+/// `{"project": "SHOP", "repo": "<id>", "check": true}`: a repo of a project to remove, or with `check` only to ask
+/// whether it could be removed now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRemoveParams {
+    pub project: String,
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
+}
+
+/// `{"project": "SHOP", "repo": "<id>", "home": true}`: marks a repo as the project's home, or unmarks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoHomeParams {
+    pub project: String,
+    pub repo: String,
+    pub home: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageParams {
     /// The project whose tickets' tokens to include (its key).
@@ -2132,6 +2171,10 @@ impl Request {
             Self::ProjectRemove(_) => "project.remove",
             Self::ProjectBranches(_) => "project.branches",
             Self::ProjectPrProvider(_) => "project.pr_provider",
+            Self::ProjectReposInside(_) => "project.repos_inside",
+            Self::ProjectRepoAdd(_) => "project.repo_add",
+            Self::ProjectRepoRemove(_) => "project.repo_remove",
+            Self::ProjectRepoHome(_) => "project.repo_home",
             Self::BoardSnapshot(_) => "board.snapshot",
             Self::TicketGet(_) => "ticket.get",
             Self::TicketList(_) => "ticket.list",
@@ -2377,6 +2420,8 @@ pub enum Reply {
     },
     FolderProbe(FolderProbe),
     Branches(Branches),
+    /// The answer to `project.repos_inside`: the git repos inside the folder (121).
+    FoundRepos(Vec<crate::board::projects::FoundRepo>),
     PrProvider(crate::pr::provider::PrProvider),
     PrOutcome(crate::pr::service::PrOutcome),
     PrFlow(Box<crate::pr::flow::PrFlowView>),
