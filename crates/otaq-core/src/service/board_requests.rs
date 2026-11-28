@@ -112,6 +112,22 @@ pub(super) async fn handle(
             shared.events.publish(Event::ProjectsChanged);
             board.project_info_of(&p.project).await.map(Reply::Project)
         }),
+        Request::ProjectSharedDocs(p) => boxed(move || async move {
+            board
+                .shared_docs(&p.project)
+                .await
+                .map(|docs| Reply::SharedDocs(Box::new(docs)))
+        }),
+        Request::ProjectHomeMake(p) => boxed(move || async move {
+            board.make_home(&p.project).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            board.project_info_of(&p.project).await.map(Reply::Project)
+        }),
+        Request::ProjectNoHome(p) => boxed(move || async move {
+            board.set_no_home(&p.project, p.no_home).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            Ok(Reply::Ok)
+        }),
         Request::ProjectBranches(p) => {
             boxed(move || async move { board.branches(&p.project).await.map(Reply::Branches) })
         }

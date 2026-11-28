@@ -80,6 +80,7 @@ mod helper_drop;
 mod helper_waits;
 mod helpers;
 mod hints;
+mod home;
 mod human_answers;
 mod human_checks;
 mod launch_gate;

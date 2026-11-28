@@ -216,6 +216,7 @@ async fn action_for(
         | R::ProjectList
         | R::ProjectProbe(_)
         | R::ProjectReposInside(_)
+        | R::ProjectSharedDocs(_)
         | R::ProjectBranches(_)
         | R::SkillsList(_)
         | R::ProjectPrProvider(_)
@@ -429,7 +430,9 @@ async fn action_for(
         | R::ProjectRemove(_)
         | R::ProjectRepoAdd(_)
         | R::ProjectRepoRemove(_)
-        | R::ProjectRepoHome(_) => Action::UserOnly("change projects"),
+        | R::ProjectRepoHome(_)
+        | R::ProjectHomeMake(_)
+        | R::ProjectNoHome(_) => Action::UserOnly("change projects"),
         R::TicketMove(_) | R::TicketDrag(_) => Action::UserOnly("move tickets"),
         R::TicketPin(_) | R::TicketUnpin(_) => Action::UserOnly("pin tickets"),
         R::TicketAgentEditsSeen(_) => Action::UserOnly("mark agent edits as seen"),

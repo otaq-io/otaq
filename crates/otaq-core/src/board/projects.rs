@@ -208,6 +208,7 @@ impl Board {
             }
         };
         tracing::info!(key = %project.key, repo = %repo.path, "repo added");
+        crate::repos::home::refresh(&self.store, git, &project.id).await?;
         let trust = self.trust.record(&project.key, &repo.path).await;
         Ok((repo, trust))
     }
@@ -233,6 +234,7 @@ impl Board {
             crate::repos::RemoveRepo::Removed => {
                 if !check_only {
                     tracing::info!(key = %project.key, repo = %repo.path, "repo removed");
+                    crate::repos::home::refresh(&self.store, git, &project.id).await?;
                 }
                 Ok(())
             }
@@ -259,6 +261,55 @@ impl Board {
         let project = self.project(key).await?;
         let repo = repo_of(&project, repo_id)?;
         crate::repos::set_home(&self.store, &repo.id, home).await?;
+        if home {
+            // A home is the answer to where the shared docs live (134).
+            crate::repos::home::set_no_home(&self.store, &project.id, false).await?;
+        }
+        if let Ok(git) = self.git() {
+            crate::repos::home::refresh(&self.store, git, &project.id).await?;
+        }
+        Ok(())
+    }
+
+    /// Where the project's shared docs live so far, whether Otaq can make its home and what it would write, and the
+    /// repos whose settings are still empty (134, 137): what the guide and Project settings' Shared docs say.
+    pub async fn shared_docs(
+        &self,
+        key: &str,
+    ) -> Result<crate::repos::home::SharedDocs, BoardError> {
+        let project = self.project(key).await?;
+        let git = self.git()?;
+        Ok(crate::repos::home::shared_docs(&self.store, git, &project.id).await?)
+    }
+
+    /// Otaq makes the project's home from the folder its repos share (134): refused, saying why, where it isn't
+    /// offered; the folder joins the project as its home, and the agent tools' trust is recorded for it as for any
+    /// repo added.
+    pub async fn make_home(&self, key: &str) -> Result<crate::repos::Repo, BoardError> {
+        use crate::repos::home::MakeHome;
+        let project = self.project(key).await?;
+        let git = self.git()?;
+        match crate::repos::home::make(&self.store, git, &project.id).await? {
+            MakeHome::Made(repo) => {
+                tracing::info!(key = %project.key, home = %repo.path, "home made");
+                let _ = self.trust.record(&project.key, &repo.path).await;
+                Ok(*repo)
+            }
+            MakeHome::NotOffered(why) => Err(BoardError::refused(
+                Refusal::HomeNotOffered,
+                not_offered(&project, &why),
+            )),
+            MakeHome::Failed(reason) => Err(BoardError::refused(Refusal::HomeNotOffered, reason)),
+        }
+    }
+
+    /// "No home: my docs live elsewhere" (134), or forgets it. A home marked before is unmarked: the answer changed.
+    pub async fn set_no_home(&self, key: &str, on: bool) -> Result<(), BoardError> {
+        let project = self.project(key).await?;
+        if on && let Some(home) = project.repos.iter().find(|r| r.home) {
+            crate::repos::set_home(&self.store, &home.id, false).await?;
+        }
+        crate::repos::home::set_no_home(&self.store, &project.id, on).await?;
         Ok(())
     }
 
@@ -331,6 +382,7 @@ impl Board {
     pub async fn remove_project(&self, key: &str) -> Result<(), BoardError> {
         let project = self.project(key).await?;
         self.store.delete_project(&project.id).await?;
+        crate::repos::home::set_no_home(&self.store, &project.id, false).await?;
         tracing::info!(key = %project.key, repo = %project.one_repo().path, "project removed");
         Ok(())
     }
@@ -378,6 +430,34 @@ fn repo_of<'a>(project: &'a Project, repo_id: &str) -> Result<&'a crate::repos::
         .iter()
         .find(|r| r.id == repo_id)
         .ok_or_else(|| BoardError::NotFound(format!("{} has no repo {repo_id}", project.key)))
+}
+
+/// Why Otaq can't make the project's home, as the refusal says it.
+fn not_offered(project: &Project, why: &crate::repos::home::HomeOffer) -> String {
+    use crate::repos::home::HomeOffer;
+    let names: Vec<String> = project
+        .repos
+        .iter()
+        .filter(|r| !r.home)
+        .map(|r| r.name.clone())
+        .collect();
+    match why {
+        HomeOffer::Offered { folder } => format!("{folder} can be the home"),
+        HomeOffer::OneRepo => format!("{} needs two repos for a home Otaq makes", project.name),
+        HomeOffer::SeparateFolders => format!(
+            "{} are in separate folders, with no folder of their own to make a home from",
+            and_list(&names)
+        ),
+        HomeOffer::FolderIsRepo { folder } => format!("{folder} is a git repo already"),
+        HomeOffer::AlreadyTheHome { folder } => format!("{folder} is the home already"),
+        HomeOffer::OtherRepos { folder, others } => {
+            format!("{folder} holds other repos too: {}", and_list(others))
+        }
+        HomeOffer::FilesInTheWay { folder, files } => format!(
+            "{folder} has its own {}, which Otaq doesn\u{2019}t overwrite",
+            and_list(files)
+        ),
+    }
 }
 
 /// "SHOP-40", "SHOP-40 and SHOP-42", "SHOP-40, SHOP-41 and SHOP-42".
