@@ -174,6 +174,7 @@ mod task_skill_gate;
 mod theme_kind;
 mod ticket_comments;
 mod ticket_path;
+mod ticket_repos;
 mod ticket_resources;
 mod ticket_terminal;
 mod tickets;

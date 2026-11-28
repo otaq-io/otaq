@@ -246,6 +246,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::FilesRead(_)
         | Request::FilesDiff(_)
         | Request::FilesChanges(_)
+        | Request::FilesRepos(_)
         | Request::FilesStages(_)
         | Request::FilesProjectTree(_)
         | Request::FilesProjectSearch(_)

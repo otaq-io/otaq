@@ -193,6 +193,14 @@ pub async fn view(app: &App, params: ViewParams) -> Result<OverviewView, Request
         ),
         plan,
     );
+    // A several-repo ticket's REPOS: a row per repo it changed (tuq 122, 123); unread, Overview goes on without it.
+    if let Ok(Some(changed)) = super::files::changed_repos(app, &ticket).await {
+        use otaq_view::view_models::ticket_repos as repos_vm;
+        view = vm::with_repos(
+            view,
+            repos_vm::section(&ticket, &repos_vm::Facts { changed: &changed }),
+        );
+    }
     // The question you answered here stays, quietly, while the agent works on it in this stage's run.
     if matches!(
         ticket.status,

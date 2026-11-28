@@ -607,60 +607,69 @@ pub(super) async fn handle(
         Request::DiffFiles(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .diff_summary(&p.key)
+                .diff_summary_in(&p.key, p.repo.as_deref())
                 .await
                 .map(|d| Reply::DiffSummary(Box::new(d)))
         }),
         Request::DiffFile(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
+            let repo = p.repo.as_deref();
             match (&p.since, &p.until) {
                 (Some(since), Some(until)) => {
-                    board.diff_file_between(&p.key, &p.path, since, until).await
+                    board
+                        .diff_file_between_in(&p.key, &p.path, since, until, repo)
+                        .await
                 }
-                (Some(since), None) => board.diff_file_since(&p.key, &p.path, since).await,
-                (None, _) => board.diff_file(&p.key, &p.path).await,
+                (Some(since), None) => board.diff_file_since_in(&p.key, &p.path, since, repo).await,
+                (None, _) => board.diff_file_in(&p.key, &p.path, repo).await,
             }
             .map(|d| Reply::FileDiff(Box::new(d)))
         }),
         Request::FilesTree(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_tree(&p.key, &p.path)
+                .files_tree_in(&p.key, &p.path, p.repo.as_deref())
                 .await
                 .map(|t| Reply::FilesTree(Box::new(t)))
         }),
         Request::FilesSearch(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_search(&p.key, &p.query)
+                .files_search_in(&p.key, &p.query, p.repo.as_deref())
                 .await
                 .map(|s| Reply::FilesSearch(Box::new(s)))
         }),
         Request::FilesRead(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_read(&p.key, &p.path)
+                .files_read_in(&p.key, &p.path, p.repo.as_deref())
                 .await
                 .map(|c| Reply::FileContent(Box::new(c)))
         }),
         Request::FilesDiff(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_diff(&p.key, &p.path)
+                .files_diff_in(&p.key, &p.path, p.repo.as_deref())
                 .await
                 .map(|d| Reply::FileDiff(Box::new(d)))
         }),
         Request::FilesChanges(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_changes(&p.key)
+                .files_changes_in(&p.key, p.repo.as_deref())
                 .await
                 .map(|c| Reply::FilesChanges(Box::new(c)))
+        }),
+        Request::FilesRepos(p) => boxed(move || async move {
+            board
+                .files_repos(&p.key)
+                .await
+                .map(|c| Reply::FilesRepos(Box::new(c)))
         }),
         Request::FilesStages(p) => boxed(move || async move {
             board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .stage_files(&p.key)
+                .stage_files_in(&p.key, p.repo.as_deref())
                 .await
                 .map(|s| Reply::StageFiles(Box::new(s)))
         }),
@@ -672,7 +681,7 @@ pub(super) async fn handle(
                 Some(wt) => board.files_worktree_tree(&p.project, wt, &p.path).await,
                 None => {
                     board
-                        .files_project_tree(&p.project, &p.path, p.base_only)
+                        .files_project_tree_in(&p.project, &p.path, p.base_only, p.repo.as_deref())
                         .await
                 }
             }
@@ -684,7 +693,11 @@ pub(super) async fn handle(
                 .await?;
             match &p.worktree {
                 Some(wt) => board.files_worktree_search(&p.project, wt, &p.query).await,
-                None => board.files_project_search(&p.project, &p.query).await,
+                None => {
+                    board
+                        .files_project_search_in(&p.project, &p.query, p.repo.as_deref())
+                        .await
+                }
             }
             .map(|s| Reply::ProjectSearch(Box::new(s)))
         }),
@@ -694,7 +707,11 @@ pub(super) async fn handle(
                 .await?;
             match &p.worktree {
                 Some(wt) => board.files_worktree_read(&p.project, wt, &p.path).await,
-                None => board.files_project_read(&p.project, &p.path).await,
+                None => {
+                    board
+                        .files_project_read_in(&p.project, &p.path, p.repo.as_deref())
+                        .await
+                }
             }
             .map(|f| Reply::ProjectFile(Box::new(f)))
         }),
@@ -703,7 +720,7 @@ pub(super) async fn handle(
                 .check_project_repo(&p.project, p.repo.as_deref())
                 .await?;
             board
-                .files_project_diff(&p.project, &p.path, &p.ticket)
+                .files_project_diff_in(&p.project, &p.path, &p.ticket, p.repo.as_deref())
                 .await
                 .map(|d| Reply::FileDiff(Box::new(d)))
         }),

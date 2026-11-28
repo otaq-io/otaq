@@ -7970,6 +7970,9 @@
         "files_changes": {
           "newtype": "FilesChanges"
         },
+        "files_repos": {
+          "newtype": "TicketRepoChanges"
+        },
         "files_search": {
           "newtype": "FilesSearch"
         },
@@ -8303,6 +8306,27 @@
         }
       }
     },
+    "RepoChanges": {
+      "kind": "struct",
+      "fields": {
+        "changes": {
+          "ty": "FilesChanges",
+          "required": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoHomeParams": {
       "kind": "struct",
       "fields": {
@@ -8594,6 +8618,9 @@
         },
         "files.read": {
           "newtype": "FilesPathParams"
+        },
+        "files.repos": {
+          "newtype": "KeyParams"
         },
         "files.search": {
           "newtype": "FilesSearchParams"
@@ -11570,6 +11597,19 @@
       "kind": "custom",
       "serde_impl": "ad2eb6a12c24f701"
     },
+    "TicketRepoChanges": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "TicketKey",
+          "required": true
+        },
+        "repos": {
+          "ty": "Vec<RepoChanges>",
+          "required": true
+        }
+      }
+    },
     "TicketRepoInfo": {
       "kind": "struct",
       "fields": {
@@ -11583,6 +11623,10 @@
         },
         "branch": {
           "ty": "Option<String>",
+          "omittable": true
+        },
+        "changed": {
+          "ty": "bool",
           "omittable": true
         },
         "name": {

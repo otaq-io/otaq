@@ -245,6 +245,7 @@ async fn action_for(
         | R::FilesRead(_)
         | R::FilesDiff(_)
         | R::FilesChanges(_)
+        | R::FilesRepos(_)
         | R::FilesStages(_)
         | R::FilesProjectTree(_)
         | R::FilesProjectSearch(_)

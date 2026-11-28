@@ -682,3 +682,47 @@ button.overview-attachment:hover {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+/* REPOS on a several-repo ticket (D1-A, D3-A): a row per changed repo, hairlines between, the status quiet on the
+   right; no per-repo track and no verdict (DESIGN-AGENT-FOLLOWUP-1). */
+.overview-repos {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.overview-repos-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.overview-repos-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.overview-repo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.overview-repo:last-child {
+  border-bottom: 1px solid var(--border);
+}
+
+.overview-repo-name {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.overview-repo-files,
+.overview-repo-status {
+  color: var(--text-muted);
+  font-size: 12px;
+}

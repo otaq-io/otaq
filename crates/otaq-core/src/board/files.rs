@@ -187,6 +187,28 @@ pub struct FilesChanges {
     pub removed: u32,
 }
 
+/// One repo the ticket changed (tuq 123), with its changes: a row of the ticket's Repos section and a group of its
+/// Changes (tuq 122, frames D1-A and CH-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoChanges {
+    /// The repo's id (`Ticket.repos`, `ProjectInfo.repos`): what a files request's `repo` takes.
+    pub repo: String,
+    pub name: String,
+    /// The project's home (tuq 121).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
+    /// Its changed files, as `files.changes` with this `repo` answers; the source names its branch and base.
+    pub changes: FilesChanges,
+}
+
+/// `files.repos`: the repos the ticket changed so far (commits beyond the base, or uncommitted files; asked of git
+/// each time, never stored), in the project's order. A repo it only read isn't among them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketRepoChanges {
+    pub key: TicketKey,
+    pub repos: Vec<RepoChanges>,
+}
+
 /// `files.read`: one file as it is (FTB-03).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileContent {
@@ -223,6 +245,10 @@ pub(super) struct Source {
     pub(super) worktree: Option<PathBuf>,
     /// Worktrees: the commit the changes count from (where the ticket left `base_sha`).
     pub(super) from: Option<String>,
+    /// The slot of [`TicketChangesCache`] its changes are kept in: the ticket's, or the ticket's in one repo.
+    pub(super) cache_key: String,
+    /// Worktrees: the room's other repos inside this one (a home's, tuq 121), relative to it; never its changes.
+    pub(super) nested: Vec<String>,
 }
 
 /// Every change of a source, by path, with the pieces' tags.
@@ -339,9 +365,19 @@ pub(super) fn file_change(entry: &ChangedEntry) -> FileChange {
 impl Board {
     /// `files.tree`: the entries of `folder` (empty: the top).
     pub async fn files_tree(&self, key: &str, folder: &str) -> Result<FilesTree, BoardError> {
+        self.files_tree_in(key, folder, None).await
+    }
+
+    /// [`Self::files_tree`] in one of the ticket's repos (`None`: its one repo).
+    pub async fn files_tree_in(
+        &self,
+        key: &str,
+        folder: &str,
+        repo: Option<&str>,
+    ) -> Result<FilesTree, BoardError> {
         let folder = clean_path(folder, true)?;
         let ticket = self.ticket(key).await?;
-        let source = self.files_source(&ticket).await?;
+        let source = self.files_source_in(&ticket, repo).await?;
         let changes = self.ticket_changes(&ticket, &source).await?;
         let git = self.git()?;
 
@@ -415,8 +451,18 @@ impl Board {
     /// starts with it, then a folder of the path does, then the name contains it, then the path does; changed
     /// files before unchanged ones, shorter paths first.
     pub async fn files_search(&self, key: &str, query: &str) -> Result<FilesSearch, BoardError> {
+        self.files_search_in(key, query, None).await
+    }
+
+    /// [`Self::files_search`] in one of the ticket's repos.
+    pub async fn files_search_in(
+        &self,
+        key: &str,
+        query: &str,
+        repo: Option<&str>,
+    ) -> Result<FilesSearch, BoardError> {
         let ticket = self.ticket(key).await?;
-        let source = self.files_source(&ticket).await?;
+        let source = self.files_source_in(&ticket, repo).await?;
         let query = query.trim().to_owned();
         if query.is_empty() {
             return Ok(FilesSearch {
@@ -489,9 +535,50 @@ impl Board {
 
     /// `files.changes`: every changed file against the base, uncommitted ones included; no hunks.
     pub async fn files_changes(&self, key: &str) -> Result<FilesChanges, BoardError> {
+        self.files_changes_in(key, None).await
+    }
+
+    /// [`Self::files_changes`] in one of the ticket's repos.
+    pub async fn files_changes_in(
+        &self,
+        key: &str,
+        repo: Option<&str>,
+    ) -> Result<FilesChanges, BoardError> {
         let ticket = self.ticket(key).await?;
-        let source = self.files_source(&ticket).await?;
-        let changes = self.ticket_changes(&ticket, &source).await?;
+        self.ticket_files_changes(&ticket, repo).await
+    }
+
+    /// `files.repos`: the repos the ticket changed (123, [`crate::repos::tickets::changed`]), each with its changes.
+    pub async fn files_repos(&self, key: &str) -> Result<TicketRepoChanges, BoardError> {
+        let ticket = self.ticket(key).await?;
+        let project = self.project(ticket.key.project.as_str()).await?;
+        let changed =
+            crate::repos::tickets::changed(self.store().pool(), self.git()?, &ticket.id).await?;
+        let mut repos = Vec::with_capacity(changed.len());
+        for row in changed {
+            let changes = self
+                .ticket_files_changes(&ticket, Some(&row.repo_id))
+                .await?;
+            repos.push(RepoChanges {
+                home: project.repos.iter().any(|r| r.id == row.repo_id && r.home),
+                repo: row.repo_id,
+                name: row.name,
+                changes,
+            });
+        }
+        Ok(TicketRepoChanges {
+            key: ticket.key,
+            repos,
+        })
+    }
+
+    async fn ticket_files_changes(
+        &self,
+        ticket: &Ticket,
+        repo: Option<&str>,
+    ) -> Result<FilesChanges, BoardError> {
+        let source = self.files_source_in(ticket, repo).await?;
+        let changes = self.ticket_changes(ticket, &source).await?;
         let (added, removed) = changes.entries.iter().fold((0u32, 0u32), |(a, r), e| {
             (
                 a.saturating_add(e.file.added),
@@ -508,24 +595,36 @@ impl Board {
 
     /// `files.diff`: one file's hunks against the base, uncommitted edits included.
     pub async fn files_diff(&self, key: &str, path: &str) -> Result<FileDiff, BoardError> {
+        self.files_diff_in(key, path, None).await
+    }
+
+    /// [`Self::files_diff`] in one of the ticket's repos.
+    pub async fn files_diff_in(
+        &self,
+        key: &str,
+        path: &str,
+        repo: Option<&str>,
+    ) -> Result<FileDiff, BoardError> {
         let path = clean_path(path, false)?;
         let ticket = self.ticket(key).await?;
         let not_changed =
             || BoardError::NotFound(format!("{path} isn't changed in {}", ticket.key));
-        self.ticket_file_diff(&ticket, &path, DIFF_CONTEXT)
+        self.ticket_file_diff_in(&ticket, &path, DIFF_CONTEXT, repo)
             .await?
             .ok_or_else(not_changed)
     }
 
-    /// The ticket's own change of `path` (already clean) against where it left its base, uncommitted edits
-    /// included, with `context` unchanged lines around each change; `None` when it didn't change it.
-    pub(crate) async fn ticket_file_diff(
+    /// The ticket's own change of `path` (already clean) in one of its repos (`None`: its one repo) against where it
+    /// left its base, uncommitted edits included, with `context` unchanged lines around each change; `None` when it
+    /// didn't change it.
+    pub(crate) async fn ticket_file_diff_in(
         &self,
         ticket: &Ticket,
         path: &str,
         context: u32,
+        repo: Option<&str>,
     ) -> Result<Option<FileDiff>, BoardError> {
-        let source = self.files_source(ticket).await?;
+        let source = self.files_source_in(ticket, repo).await?;
         let git = self.git()?;
         Ok(match (source.info.from, &source.worktree, &source.from) {
             (FilesFrom::Worktree, Some(wt), Some(from)) => {
@@ -549,9 +648,19 @@ impl Board {
 
     /// `files.read`: the file as it is: on disk in a worktree, else from git.
     pub async fn files_read(&self, key: &str, path: &str) -> Result<FileContent, BoardError> {
+        self.files_read_in(key, path, None).await
+    }
+
+    /// [`Self::files_read`] in one of the ticket's repos.
+    pub async fn files_read_in(
+        &self,
+        key: &str,
+        path: &str,
+        repo: Option<&str>,
+    ) -> Result<FileContent, BoardError> {
         let path = clean_path(path, false)?;
         let ticket = self.ticket(key).await?;
-        let source = self.files_source(&ticket).await?;
+        let source = self.files_source_in(&ticket, repo).await?;
         let missing = || BoardError::NotFound(format!("{path} isn't a file in {}", ticket.key));
         let git = self.git()?;
 
@@ -588,13 +697,31 @@ impl Board {
         })
     }
 
-    pub(super) async fn files_source(&self, ticket: &Ticket) -> Result<Source, BoardError> {
-        let project = self.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.one_repo().path);
+    /// Where a ticket's files come from in one of its repos (`None`: its one repo): that repo's worktree, branch or
+    /// base, from its own checkout.
+    pub(super) async fn files_source_in(
+        &self,
+        ticket: &Ticket,
+        repo_id: Option<&str>,
+    ) -> Result<Source, BoardError> {
+        let picked = self.picked_repo(ticket, repo_id).await?;
+        let repo = picked.checkout.clone();
         let git = self.git()?;
-        let work = ticket.one_repo().cloned().unwrap_or_default();
-        let base_branch = ticket.base().branch().to_owned();
-        let base_sha = self.current_base_sha(ticket).await?;
+        let work = picked.info.clone();
+        let base_branch = work.base.branch().to_owned();
+        let base_sha = match repo_id {
+            None => self.current_base_sha(ticket).await?,
+            Some(_) => {
+                self.current_base_sha_in(ticket, &work, &repo.to_string_lossy())
+                    .await?
+            }
+        };
+        // The cache keeps each repo's changes apart; a one-repo request keeps the ticket's own slot.
+        let cache_key = match repo_id {
+            None => ticket.id.clone(),
+            Some(id) => format!("{}/{id}", ticket.id),
+        };
+        let nested = picked.nested;
 
         if let (Some(branch), Some(base_sha)) = (work.branch, base_sha) {
             let info = FilesSource {
@@ -620,6 +747,8 @@ impl Board {
                     rev: "HEAD".to_owned(),
                     worktree: Some(wt),
                     from: Some(from),
+                    cache_key,
+                    nested,
                 });
             }
             let rev = format!("refs/heads/{branch}");
@@ -630,6 +759,8 @@ impl Board {
                     rev,
                     worktree: None,
                     from: None,
+                    cache_key,
+                    nested: Vec::new(),
                 });
             }
         }
@@ -646,10 +777,12 @@ impl Board {
             cwd: repo,
             worktree: None,
             from: None,
+            cache_key,
+            nested: Vec::new(),
         })
     }
 
-    /// Every change of `ticket` read from `source` (its [`Self::files_source`]), from the cache while it holds
+    /// Every change of `ticket` read from `source` (its [`Self::files_source_in`]), from the cache while it holds
     /// ([`TicketChangesCache`]), else read from git once for every request waiting on it.
     pub(super) async fn ticket_changes(
         &self,
@@ -659,7 +792,7 @@ impl Board {
         if source.info.from == FilesFrom::Base {
             return Ok(Arc::new(self.files_changes_of(source).await?));
         }
-        let slot = self.ticket_changes_cache.slot(&ticket.id);
+        let slot = self.ticket_changes_cache.slot(&source.cache_key);
         let mut cached = slot.lock().await;
         let stamp = changes_stamp(self.git()?, ticket, source).await;
         let fresh = if is_running(ticket.status) {
@@ -686,7 +819,21 @@ impl Board {
     pub(super) async fn files_changes_of(&self, source: &Source) -> Result<Changes, BoardError> {
         let git = self.git()?;
         let (entries, untracked) = match (source.info.from, &source.worktree, &source.from) {
-            (FilesFrom::Worktree, Some(wt), Some(from)) => self.worktree_changes(wt, from).await?,
+            (FilesFrom::Worktree, Some(wt), Some(from)) => {
+                let (mut entries, mut untracked) = self.worktree_changes(wt, from).await?;
+                // A home's worktree holds the room's other repos: their files are theirs, not the home's.
+                if !source.nested.is_empty() {
+                    let outside = |path: &str| {
+                        !source
+                            .nested
+                            .iter()
+                            .any(|n| path == n || under(path, n).is_some())
+                    };
+                    entries.retain(|e| outside(e.file.path.trim_end_matches('/')));
+                    untracked.retain(|p| outside(p.trim_end_matches('/')));
+                }
+                (entries, untracked)
+            }
             (FilesFrom::Branch, _, _) => {
                 let base_sha = source.info.base_sha.as_deref().unwrap_or_default();
                 let entries = git

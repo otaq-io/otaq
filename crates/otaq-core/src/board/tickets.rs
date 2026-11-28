@@ -165,11 +165,17 @@ pub struct TicketRepoInfo {
     /// The pull request the skill reported (`otaq pr opened`), for Open PR in browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    /// The ticket changed this repo (123), asked of git when the board is read ([`crate::board::snapshot`]): only
+    /// for the cards that show a count of repos (a several-repo project's tickets in its human check); `false`
+    /// everywhere else, where `files.repos` says which repos changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
 }
 
 impl TicketRepoInfo {
     pub fn of(row: &crate::repos::TicketRepo) -> Self {
         Self {
+            changed: false,
             repo: row.repo_id.clone(),
             name: row.name.clone(),
             base: Base::Branch(row.base_branch.clone().unwrap_or_default()),

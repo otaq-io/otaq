@@ -277,6 +277,7 @@ fn file_row(
         struck: owners
             .first()
             .is_some_and(|o| o.file.status == FileStatus::Deleted),
+        repo: None,
     }
 }
 
@@ -295,6 +296,7 @@ fn folder_row(name: String, path: String, depth: u32, changed: u32) -> TreeRow {
         changed_below: changed_below(changed),
         branch: None,
         struck: false,
+        repo: None,
     }
 }
 

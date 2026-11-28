@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::tickets::Ticket;
+use super::tickets::{Ticket, TicketRepoInfo};
 use super::{Board, BoardError, Refusal};
 use crate::domain::TicketKey;
 use crate::git::diff::{ChangedFile, DiffSpec, FileDiff};
@@ -41,6 +41,30 @@ pub struct DiffSummary {
     pub review_summary: Option<String>,
 }
 
+/// One of a ticket's repos, as a diff or files request names it ([`Board::picked_repo`]).
+pub(super) struct PickedRepo {
+    /// The ticket's state there.
+    pub(super) info: TicketRepoInfo,
+    /// The user's checkout: where the branch is read once the worktree is gone.
+    pub(super) checkout: PathBuf,
+    /// The other repos' worktrees inside this one's, relative to it: never its own changes.
+    pub(super) nested: Vec<String>,
+}
+
+/// The other repos' worktrees inside `repo`'s, as `/`-separated paths relative to it.
+fn nested_worktrees(repo: &TicketRepoInfo, all: &[TicketRepoInfo]) -> Vec<String> {
+    let Some(at) = repo.worktree.as_deref().map(std::path::Path::new) else {
+        return Vec::new();
+    };
+    all.iter()
+        .filter(|other| other.repo != repo.repo)
+        .filter_map(|other| other.worktree.as_deref())
+        .filter_map(|w| std::path::Path::new(w).strip_prefix(at).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .collect()
+}
+
 /// Where a ticket's diff comes from.
 struct DiffSource {
     repo: PathBuf,
@@ -57,10 +81,52 @@ impl Board {
             return Ok(());
         };
         let ticket = self.ticket(key).await?;
-        match ticket.one_repo() {
-            Some(one) if one.repo == repo => Ok(()),
-            _ => Err(BoardError::NotFound(format!("{key} has no repo {repo}"))),
+        if ticket.repos.iter().any(|r| r.repo == repo) {
+            Ok(())
+        } else {
+            Err(BoardError::NotFound(format!("{key} has no repo {repo}")))
         }
+    }
+
+    /// The ticket's repo a diff or files request names (`None`: its one repo, as before several repos), with the
+    /// repo's checkout and the other repos' worktrees inside its worktree (a home holds them, tuq 121).
+    pub(super) async fn picked_repo(
+        &self,
+        ticket: &Ticket,
+        repo: Option<&str>,
+    ) -> Result<PickedRepo, BoardError> {
+        let (info, checkout) = match repo {
+            None => (
+                ticket.one_repo().cloned().unwrap_or_default(),
+                self.project(ticket.key.project.as_str())
+                    .await?
+                    .one_repo()
+                    .path
+                    .clone(),
+            ),
+            Some(id) => {
+                let info = ticket
+                    .repos
+                    .iter()
+                    .find(|r| r.repo == id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        BoardError::NotFound(format!("{} has no repo {id}", ticket.key))
+                    })?;
+                let row = crate::repos::tickets::row(self.store().pool(), &ticket.id, id)
+                    .await?
+                    .ok_or_else(|| {
+                        BoardError::NotFound(format!("{} has no repo {id}", ticket.key))
+                    })?;
+                (info, row.path)
+            }
+        };
+        let nested = nested_worktrees(&info, &ticket.repos);
+        Ok(PickedRepo {
+            info,
+            checkout: PathBuf::from(checkout),
+            nested,
+        })
     }
 
     /// [`Self::check_ticket_repo`] for the project Files view: refused when the project has no such repo.
@@ -73,7 +139,7 @@ impl Board {
             return Ok(());
         };
         let found = self.project(project).await?;
-        if found.one_repo().id == repo {
+        if found.repos.iter().any(|r| r.id == repo) {
             Ok(())
         } else {
             Err(BoardError::NotFound(format!(
@@ -84,8 +150,17 @@ impl Board {
 
     /// The changed files of a ticket's branch since its `base_sha`.
     pub async fn diff_summary(&self, key: &str) -> Result<DiffSummary, BoardError> {
+        self.diff_summary_in(key, None).await
+    }
+
+    /// [`Self::diff_summary`] in one of the ticket's repos (`None`: its one repo).
+    pub async fn diff_summary_in(
+        &self,
+        key: &str,
+        repo: Option<&str>,
+    ) -> Result<DiffSummary, BoardError> {
         let ticket = self.ticket(key).await?;
-        let source = self.diff_source(&ticket).await?;
+        let source = self.diff_source(&ticket, repo).await?;
         let git = self.git()?;
         let files = git
             .changed_files(
@@ -110,8 +185,18 @@ impl Board {
 
     /// One file's hunks.
     pub async fn diff_file(&self, key: &str, path: &str) -> Result<FileDiff, BoardError> {
+        self.diff_file_in(key, path, None).await
+    }
+
+    /// [`Self::diff_file`] in one of the ticket's repos.
+    pub async fn diff_file_in(
+        &self,
+        key: &str,
+        path: &str,
+        repo: Option<&str>,
+    ) -> Result<FileDiff, BoardError> {
         let ticket = self.ticket(key).await?;
-        let source = self.diff_source(&ticket).await?;
+        let source = self.diff_source(&ticket, repo).await?;
         let spec = DiffSpec::since(&source.base_sha, &source.branch);
         self.git()?
             .file_diff(&source.repo, &spec, path)
@@ -126,8 +211,19 @@ impl Board {
         path: &str,
         since: &str,
     ) -> Result<FileDiff, BoardError> {
+        self.diff_file_since_in(key, path, since, None).await
+    }
+
+    /// [`Self::diff_file_since`] in one of the ticket's repos.
+    pub async fn diff_file_since_in(
+        &self,
+        key: &str,
+        path: &str,
+        since: &str,
+        repo: Option<&str>,
+    ) -> Result<FileDiff, BoardError> {
         let ticket = self.ticket(key).await?;
-        let source = self.diff_source(&ticket).await?;
+        let source = self.diff_source(&ticket, repo).await?;
         self.git()?
             .file_diff(
                 &source.repo,
@@ -147,6 +243,18 @@ impl Board {
         from: &str,
         to: &str,
     ) -> Result<FileDiff, BoardError> {
+        self.diff_file_between_in(key, path, from, to, None).await
+    }
+
+    /// [`Self::diff_file_between`] in one of the ticket's repos.
+    pub async fn diff_file_between_in(
+        &self,
+        key: &str,
+        path: &str,
+        from: &str,
+        to: &str,
+        repo: Option<&str>,
+    ) -> Result<FileDiff, BoardError> {
         let ticket = self.ticket(key).await?;
         for id in [from, to] {
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -156,32 +264,37 @@ impl Board {
                 ));
             }
         }
-        let project = self.project(ticket.key.project.as_str()).await?;
+        let picked = self.picked_repo(&ticket, repo).await?;
         self.git()?
-            .file_diff(
-                &PathBuf::from(project.one_repo().path.clone()),
-                &DiffSpec::between(from, to),
-                path,
-            )
+            .file_diff(&picked.checkout, &DiffSpec::between(from, to), path)
             .await?
             .ok_or_else(|| {
                 BoardError::NotFound(format!("{path} isn't changed between {from} and {to}"))
             })
     }
 
-    async fn diff_source(&self, ticket: &Ticket) -> Result<DiffSource, BoardError> {
-        let project = self.project(ticket.key.project.as_str()).await?;
-        let work = ticket.one_repo().cloned().unwrap_or_default();
-        let base_sha = self.current_base_sha(ticket).await?;
-        let (Some(branch), Some(base_sha)) = (work.branch, base_sha) else {
+    async fn diff_source(
+        &self,
+        ticket: &Ticket,
+        repo: Option<&str>,
+    ) -> Result<DiffSource, BoardError> {
+        let picked = self.picked_repo(ticket, repo).await?;
+        let base_sha = match repo {
+            None => self.current_base_sha(ticket).await?,
+            Some(_) => {
+                self.current_base_sha_in(ticket, &picked.info, &picked.checkout.to_string_lossy())
+                    .await?
+            }
+        };
+        let (Some(branch), Some(base_sha)) = (picked.info.branch.clone(), base_sha) else {
             return Err(BoardError::refused(
                 Refusal::NoBranch,
                 format!("{} has no branch yet: it hasn't started", ticket.key),
             ));
         };
         Ok(DiffSource {
-            repo: PathBuf::from(&project.one_repo().path),
-            base_branch: ticket.base().branch().to_owned(),
+            repo: picked.checkout,
+            base_branch: picked.info.base.branch().to_owned(),
             base_sha,
             branch,
         })

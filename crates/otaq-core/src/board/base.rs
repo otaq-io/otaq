@@ -22,20 +22,45 @@ impl Board {
         let Some(repo) = ticket.one_repo() else {
             return Ok(None);
         };
+        if repo.base_sha.is_none() || ticket.place.is_done() {
+            return Ok(repo.base_sha.clone());
+        }
+        let head = self.head_ref(ticket).await?;
+        self.current_base_sha_at(ticket, repo, head).await
+    }
+
+    /// [`Self::current_base_sha`] in one of the ticket's repos (tuq 122): `repo` is the ticket's row there and
+    /// `checkout` the repo's folder, where its branch is read once the worktree is gone.
+    pub(crate) async fn current_base_sha_in(
+        &self,
+        ticket: &Ticket,
+        repo: &super::tickets::TicketRepoInfo,
+        checkout: &str,
+    ) -> Result<Option<String>, BoardError> {
+        if repo.base_sha.is_none() || ticket.place.is_done() {
+            return Ok(repo.base_sha.clone());
+        }
+        self.current_base_sha_at(ticket, repo, head_ref_in(repo, checkout))
+            .await
+    }
+
+    async fn current_base_sha_at(
+        &self,
+        ticket: &Ticket,
+        repo: &super::tickets::TicketRepoInfo,
+        head: Option<(String, String)>,
+    ) -> Result<Option<String>, BoardError> {
         let Some(stored) = &repo.base_sha else {
             return Ok(None);
         };
-        if ticket.place.is_done() {
-            return Ok(Some(stored.clone()));
-        }
-        let Some((cwd, head)) = self.head_ref(ticket).await? else {
+        let Some((cwd, head)) = head else {
             return Ok(Some(stored.clone()));
         };
         let fresh = match newer_base(
             self.git()?,
             Path::new(&cwd),
             &head,
-            ticket.base().branch(),
+            repo.base.branch(),
             stored,
         )
         .await
@@ -100,6 +125,18 @@ impl Board {
                 Ok(None)
             }
         }
+    }
+}
+
+/// Where the readers count a ticket's commits in one repo: its worktree's `HEAD`, else its branch in `checkout`.
+fn head_ref_in(repo: &super::tickets::TicketRepoInfo, checkout: &str) -> Option<(String, String)> {
+    match (
+        repo.worktree.as_deref().filter(|w| Path::new(w).is_dir()),
+        &repo.branch,
+    ) {
+        (Some(worktree), _) => Some((worktree.to_owned(), "HEAD".to_owned())),
+        (None, Some(branch)) => Some((checkout.to_owned(), format!("refs/heads/{branch}"))),
+        (None, None) => None,
     }
 }
 

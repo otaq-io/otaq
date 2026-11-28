@@ -2,6 +2,7 @@
 import type { FilesChangeRow } from "./FilesChangeRow";
 import type { FilesEmpty } from "./FilesEmpty";
 import type { FilesPiecesView } from "./FilesPiecesView";
+import type { FilesRepoGroups } from "./FilesRepoGroups";
 import type { FilesTreeRow } from "./FilesTreeRow";
 
 /**
@@ -29,6 +30,10 @@ side_by_side_from: number, files: Array<FilesChangeRow>,
  * A ticket that split its work: the piece filter and By file · By piece (d0133); `None` otherwise.
  */
 pieces: FilesPiecesView | null, 
+/**
+ * A several-repo ticket: By repo · All files and each changed repo's rows (CH-1, tuq 122); `None` for one repo.
+ */
+repos?: FilesRepoGroups | null, 
 /**
  * The left column under the Changed filter.
  */

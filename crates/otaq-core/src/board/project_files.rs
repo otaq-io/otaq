@@ -72,6 +72,13 @@ pub struct ProjectSource {
     pub main_folder: bool,
 }
 
+/// The repo a project Files request reads: the one it names (a several-repo project's, tuq 122), else the project's
+/// one repo.
+fn repo_of<'p>(project: &'p Project, repo: Option<&str>) -> &'p crate::repos::Repo {
+    repo.and_then(|id| project.repos.iter().find(|r| r.id == id))
+        .unwrap_or_else(|| project.one_repo())
+}
+
 /// One of the user's own git worktrees of the project's repository, in the picker's YOUR WORKTREES (#43): the
 /// project's own folder (the main checkout) first, then every other worktree `git worktree list` gives except Otaq's
 /// own (in its data folder, or a ticket's). Each shows read-only from git objects at its HEAD, as the base does
@@ -415,6 +422,8 @@ impl ProjectFilesCache {
 
 /// A project's tickets with what the view needs of each: owners with their changes, in group order.
 struct View {
+    /// The repo shown, as the request named it (`None`: the project's one repo).
+    repo: Option<String>,
     project: Project,
     source: ProjectSource,
     flow: Flow,
@@ -759,10 +768,23 @@ impl Board {
         folder: &str,
         base_only: bool,
     ) -> Result<ProjectTree, BoardError> {
+        self.files_project_tree_in(project, folder, base_only, None)
+            .await
+    }
+
+    /// [`Self::files_project_tree`] in one repo of the project (`None`: its one repo): that repo's base with the
+    /// tickets' changes in it.
+    pub async fn files_project_tree_in(
+        &self,
+        project: &str,
+        folder: &str,
+        base_only: bool,
+        repo_id: Option<&str>,
+    ) -> Result<ProjectTree, BoardError> {
         let folder = clean_path(folder, true)?;
-        let (project, source) = self.project_source(project).await?;
+        let (project, source) = self.project_source_in(project, repo_id).await?;
         let git = self.git()?;
-        let repo = PathBuf::from(&project.one_repo().path);
+        let repo = PathBuf::from(&repo_of(&project, repo_id).path);
         let base_ref = format!("refs/heads/{}", source.base_branch);
         let mut entries = list_folder(git, &repo, &base_ref, &folder).await?;
         let on_base: HashSet<String> = entries.keys().cloned().collect();
@@ -783,7 +805,7 @@ impl Board {
             });
         }
 
-        let view = self.project_view(project, source).await?;
+        let view = self.project_view(project, source, repo_id).await?;
         let by_path = view.by_path();
         // Files the base doesn't have: added ones, and a ticket's on another base.
         for path in by_path.keys() {
@@ -833,7 +855,17 @@ impl Board {
         project: &str,
         query: &str,
     ) -> Result<ProjectSearch, BoardError> {
-        let (project, source) = self.project_source(project).await?;
+        self.files_project_search_in(project, query, None).await
+    }
+
+    /// [`Self::files_project_search`] in one repo of the project.
+    pub async fn files_project_search_in(
+        &self,
+        project: &str,
+        query: &str,
+        repo_id: Option<&str>,
+    ) -> Result<ProjectSearch, BoardError> {
+        let (project, source) = self.project_source_in(project, repo_id).await?;
         let query = query.trim().to_owned();
         if query.is_empty() {
             return Ok(ProjectSearch {
@@ -844,13 +876,13 @@ impl Board {
             });
         }
         let git = self.git()?;
-        let repo = PathBuf::from(&project.one_repo().path);
+        let repo = PathBuf::from(&repo_of(&project, repo_id).path);
         let base_ref = format!("refs/heads/{}", source.base_branch);
         let all = git
             .run(&repo, &["ls-tree", "-r", "--name-only", "-z", &base_ref])
             .await?;
         let on_base: HashSet<String> = nul_paths(&all).collect();
-        let view = self.project_view(project, source).await?;
+        let view = self.project_view(project, source, repo_id).await?;
         let by_path = view.by_path();
         let mut paths: HashSet<&str> = on_base.iter().map(String::as_str).collect();
         paths.extend(by_path.keys().copied());
@@ -900,10 +932,20 @@ impl Board {
         project: &str,
         path: &str,
     ) -> Result<ProjectFile, BoardError> {
+        self.files_project_read_in(project, path, None).await
+    }
+
+    /// [`Self::files_project_read`] in one repo of the project.
+    pub async fn files_project_read_in(
+        &self,
+        project: &str,
+        path: &str,
+        repo_id: Option<&str>,
+    ) -> Result<ProjectFile, BoardError> {
         let path = clean_path(path, false)?;
-        let (project, source) = self.project_source(project).await?;
+        let (project, source) = self.project_source_in(project, repo_id).await?;
         let git = self.git()?;
-        let repo = PathBuf::from(&project.one_repo().path);
+        let repo = PathBuf::from(&repo_of(&project, repo_id).path);
         let base_ref = format!("refs/heads/{}", source.base_branch);
         let object = format!("{base_ref}:{path}");
         let kind = git.run(&repo, &["cat-file", "-t", &object]).await;
@@ -911,7 +953,7 @@ impl Board {
             Ok("blob") => git.read_blob(&repo, &base_ref, &path).await?,
             _ => None,
         };
-        let view = self.project_view(project, source).await?;
+        let view = self.project_view(project, source, repo_id).await?;
         let owners = view.by_path().remove(path.as_str()).unwrap_or_default();
         let mut file = ProjectFile {
             path: path.clone(),
@@ -945,7 +987,7 @@ impl Board {
                     )));
                 };
                 let key = first.key.clone();
-                file.diff = Some(self.files_diff(&key.to_string(), &path).await?);
+                file.diff = Some(self.files_diff_in(&key.to_string(), &path, repo_id).await?);
                 file.diff_of = Some(key);
             }
         }
@@ -973,7 +1015,9 @@ impl Board {
             let Some(ticket) = view.tickets.iter().find(|t| t.key == owner.key) else {
                 continue;
             };
-            let diff = self.ticket_file_diff(ticket, path, 0).await?;
+            let diff = self
+                .ticket_file_diff_in(ticket, path, 0, view.repo.as_deref())
+                .await?;
             changed.push((
                 owner.key.clone(),
                 diff.as_ref().map(changes).unwrap_or_default(),
@@ -989,23 +1033,36 @@ impl Board {
         path: &str,
         ticket: &str,
     ) -> Result<FileDiff, BoardError> {
+        self.files_project_diff_in(project, path, ticket, None)
+            .await
+    }
+
+    /// [`Self::files_project_diff`] in one repo of the project.
+    pub async fn files_project_diff_in(
+        &self,
+        project: &str,
+        path: &str,
+        ticket: &str,
+        repo_id: Option<&str>,
+    ) -> Result<FileDiff, BoardError> {
         let path = clean_path(path, false)?;
-        let (project, source) = self.project_source(project).await?;
+        let (project, source) = self.project_source_in(project, repo_id).await?;
         let wanted = self.ticket(ticket).await?;
-        let view = self.project_view(project, source).await?;
+        let view = self.project_view(project, source, repo_id).await?;
         if !view.owners.iter().any(|o| o.ticket.key == wanted.key) {
             return Err(BoardError::NotFound(format!(
                 "{} isn't changing files in {}",
                 wanted.key, view.project.name
             )));
         }
-        self.files_diff(&wanted.key.to_string(), &path).await
+        self.files_diff_in(&wanted.key.to_string(), &path, repo_id)
+            .await
     }
 
     /// `files.project_changes`: every owner's changed files, grouped by ticket.
     pub async fn files_project_changes(&self, project: &str) -> Result<ProjectChanges, BoardError> {
         let (project, source) = self.project_source(project).await?;
-        let view = self.project_view(project, source).await?;
+        let view = self.project_view(project, source, None).await?;
         let counts = view.counts(&view.by_path());
         let groups = view
             .owners
@@ -1026,7 +1083,7 @@ impl Board {
     /// `files.project_sources`: the picker's rows.
     pub async fn files_project_sources(&self, project: &str) -> Result<ProjectSources, BoardError> {
         let (project, source) = self.project_source(project).await?;
-        let mut view = self.project_view(project, source).await?;
+        let mut view = self.project_view(project, source, None).await?;
         let owning: HashSet<&TicketKey> = view.owners.iter().map(|o| &o.ticket.key).collect();
 
         let no_worktree = view
@@ -1266,26 +1323,40 @@ impl Board {
 
     /// The project and its base: `refs/heads/<base>` must exist in its repository.
     async fn project_source(&self, key: &str) -> Result<(Project, ProjectSource), BoardError> {
+        self.project_source_in(key, None).await
+    }
+
+    /// [`Self::project_source`] for one repo of the project (`None`: its one repo): that repo's base.
+    async fn project_source_in(
+        &self,
+        key: &str,
+        repo: Option<&str>,
+    ) -> Result<(Project, ProjectSource), BoardError> {
         let project = self.project(key).await?;
         let git = self.git()?;
-        let spec = format!("refs/heads/{}^{{commit}}", project.one_repo().base_branch);
+        if let Some(id) = repo
+            && !project.repos.iter().any(|r| r.id == id)
+        {
+            return Err(BoardError::NotFound(format!("{key} has no repo {id}")));
+        }
+        let shown = repo_of(&project, repo);
+        let spec = format!("refs/heads/{}^{{commit}}", shown.base_branch);
         let sha = git
             .run(
-                Path::new(&project.one_repo().path),
+                Path::new(&shown.path),
                 &["rev-parse", "--verify", "--quiet", &spec],
             )
             .await
             .map_err(|_| {
                 BoardError::NotFound(format!(
                     "{}'s base branch {} isn't in its repository",
-                    project.name,
-                    project.one_repo().base_branch
+                    project.name, shown.base_branch
                 ))
             })?;
         let sha = sha.trim().to_owned();
         let source = ProjectSource {
             project: project.key.clone(),
-            base_branch: project.one_repo().base_branch.clone(),
+            base_branch: shown.base_branch.clone(),
             base_short: short_sha(&sha),
             base_sha: sha,
             worktree: None,
@@ -1299,6 +1370,7 @@ impl Board {
         &self,
         project: Project,
         source: ProjectSource,
+        repo_id: Option<&str>,
     ) -> Result<View, BoardError> {
         let git = self.git()?;
         let tickets = self.tickets(&project.key).await?;
@@ -1317,7 +1389,7 @@ impl Board {
         .enumerate()
         .map(|(i, item)| (item.key, i))
         .collect();
-        let tips = Arc::new(branch_tips(git, Path::new(&project.one_repo().path)).await?);
+        let tips = Arc::new(branch_tips(git, Path::new(&repo_of(&project, repo_id).path)).await?);
 
         // Every owner's changes side by side (each is several `git` calls, and a slow one in a big repository).
         let candidates: Vec<&Ticket> = tickets.iter().filter(|t| open(t)).collect();
@@ -1327,7 +1399,8 @@ impl Board {
             let mut reads = JoinSet::new();
             for (i, ticket) in candidates.iter().enumerate() {
                 let (board, ticket, tips) = (self.clone(), (*ticket).clone(), tips.clone());
-                reads.spawn(async move { (i, board.owned(&ticket, &tips).await) });
+                let repo = repo_id.map(str::to_owned);
+                reads.spawn(async move { (i, board.owned(&ticket, &tips, repo.as_deref()).await) });
             }
             while let Some(done) = reads.join_next().await {
                 let (i, owned) = done.unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
@@ -1390,9 +1463,12 @@ impl Board {
             let mut state = self.project_files().lock();
             for id in gone {
                 state.owners.remove(id);
+                let mine = format!("{id}/");
+                state.owners.retain(|key, _| !key.starts_with(&mine));
             }
         }
         Ok(View {
+            repo: repo_id.map(str::to_owned),
             project,
             source,
             flow,
@@ -1407,15 +1483,28 @@ impl Board {
         &self,
         ticket: &Ticket,
         tips: &HashMap<String, String>,
+        repo_id: Option<&str>,
     ) -> Result<Option<Arc<Owned>>, BoardError> {
-        let Some(stamp) = stamp(self.git()?, ticket, tips).await else {
+        let in_repo = match repo_id {
+            None => ticket.one_repo(),
+            Some(id) => ticket.repos.iter().find(|r| r.repo == id),
+        };
+        let Some(in_repo) = in_repo else {
             return Ok(None);
+        };
+        let Some(stamp) = stamp(self.git()?, ticket, in_repo, tips).await else {
+            return Ok(None);
+        };
+        // Each repo's changes are cached apart; the one repo keeps the ticket's own slot.
+        let slot = match repo_id {
+            None => ticket.id.clone(),
+            Some(id) => format!("{}/{id}", ticket.id),
         };
         let cache = self.project_files();
         let cached = cache
             .lock()
             .owners
-            .get(&ticket.id)
+            .get(&slot)
             .filter(|c| {
                 c.stamp == stamp && (!is_running(ticket.status) || c.at.elapsed() < WORKING_FRESH)
             })
@@ -1423,9 +1512,9 @@ impl Board {
         if let Some(owned) = cached {
             return Ok(Some(owned));
         }
-        let source = self.files_source(ticket).await?;
+        let source = self.files_source_in(ticket, repo_id).await?;
         if source.info.from == FilesFrom::Base {
-            cache.lock().owners.remove(&ticket.id);
+            cache.lock().owners.remove(&slot);
             return Ok(None);
         }
         let entries = self.files_changes_of(&source).await?.entries;
@@ -1438,7 +1527,7 @@ impl Board {
         let mut state = cache.lock();
         state.recomputes += 1;
         state.owners.insert(
-            ticket.id.clone(),
+            slot,
             Cached {
                 stamp,
                 at: Instant::now(),
@@ -1503,10 +1592,20 @@ async fn branch_tips(git: &Git, repo: &Path) -> Result<HashMap<String, String>, 
 
 /// The ticket's stamp: its fields, and its worktree's HEAD and index (one `git` call) or its branch's tip. `None`
 /// when it has nothing to read yet: no branch, no `base_sha`, or neither a worktree nor the branch.
-async fn stamp(git: &Git, ticket: &Ticket, tips: &HashMap<String, String>) -> Option<Stamp> {
-    let branch = ticket.branch()?;
-    ticket.base_sha()?;
-    let (head, index_mtime) = match worktree_on_disk(ticket) {
+async fn stamp(
+    git: &Git,
+    ticket: &Ticket,
+    repo: &crate::board::tickets::TicketRepoInfo,
+    tips: &HashMap<String, String>,
+) -> Option<Stamp> {
+    let branch = repo.branch.as_deref()?;
+    repo.base_sha.as_ref()?;
+    let on_disk = repo
+        .worktree
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|wt| wt.is_dir());
+    let (head, index_mtime) = match on_disk {
         Some(wt) => {
             let out = git
                 .run(&wt, &["rev-parse", "HEAD", "--git-path", "index"])
@@ -1530,7 +1629,7 @@ async fn stamp(git: &Git, ticket: &Ticket, tips: &HashMap<String, String>) -> Op
         status_since: ticket.status_since,
         updated_at: ticket.updated_at,
         place: ticket.place.clone(),
-        base: ticket.base(),
+        base: repo.base.clone(),
         work: ticket.work.clone(),
         repos: ticket.repos.clone(),
         head,

@@ -1024,11 +1024,19 @@ fn files_count(app: &App, ticket: &Ticket, opened: bool) -> Option<u32> {
     let ticket = ticket.clone();
     tokio::spawn(async move {
         let key = ticket.key.to_string();
-        let count = match service
-            .send(Request::FilesChanges(otaq_core::protocol::KeyRepoParams { repo: None, key: key.clone() }))
-            .await
-        {
+        // A several-repo ticket counts every repo it changed (tuq 122).
+        let request = if otaq_view::view_models::ticket_repos::several(&ticket) {
+            Request::FilesRepos(otaq_core::protocol::KeyParams { key: key.clone() })
+        } else {
+            Request::FilesChanges(otaq_core::protocol::KeyRepoParams { repo: None, key: key.clone() })
+        };
+        let count = match service.send(request).await {
             Ok(Reply::FilesChanges(changes)) => sheet::files_count(&changes),
+            Ok(Reply::FilesRepos(changed)) => u32::try_from(
+                changed.repos.iter().map(|r| r.changes.files.len()).sum::<usize>(),
+            )
+            .ok()
+            .filter(|n| *n > 0),
             _ => None,
         };
         counts

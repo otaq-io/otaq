@@ -3127,6 +3127,44 @@ mod tests {
         CardViewModel::from(t, &main_project(), NOW)
     }
 
+    /// Frame D2-C (tuq 122): in your check, a several-repo ticket that changed more than one repo counts them on its
+    /// line; one changed repo, or a one-repo ticket, reads as today.
+    #[test]
+    fn a_ticket_in_review_counts_the_repos_it_changed() {
+        let one = |vm: &CardViewModel| vm.one_line.line.as_ref().map(|l| l.text.clone());
+        let mut t = card_fixtures::ticket(
+            "SHOP-40",
+            "Show the user\u{2019}s avatar",
+            Status::WaitingForYou,
+        );
+        assert_eq!(
+            one(&card(&t)),
+            Some("Ready for you".to_owned()),
+            "one repo: today's card"
+        );
+        let repo = |id: &str, changed: bool| otaq_core::board::tickets::TicketRepoInfo {
+            repo: id.into(),
+            name: id.into(),
+            changed,
+            ..Default::default()
+        };
+        t.repos = vec![
+            repo("backend", true),
+            repo("frontend", false),
+            repo("admin", false),
+        ];
+        assert_eq!(
+            one(&card(&t)),
+            Some("Ready for you".to_owned()),
+            "one changed repo"
+        );
+        t.repos[1].changed = true;
+        assert_eq!(
+            one(&card(&t)),
+            Some("Ready for you \u{b7} 2 repos".to_owned())
+        );
+    }
+
     /// Agents run the app (T4): several apps keep the 12-character flag: their names while they fit, else how many; the ports go
     /// to the hover and the line. One app reads `:4020` as before apps had names.
     #[test]

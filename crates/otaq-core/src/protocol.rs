@@ -612,6 +612,10 @@ pub enum Request {
     /// Every changed file against the base, uncommitted ones included; answered with [`Reply::FilesChanges`].
     #[serde(rename = "files.changes")]
     FilesChanges(KeyRepoParams),
+    /// The repos the ticket changed so far, each with its changed files (tuq 122, 123); answered with
+    /// [`Reply::FilesRepos`].
+    #[serde(rename = "files.repos")]
+    FilesRepos(KeyParams),
     /// What each Agent stage run committed on the ticket's branch (d0129); answered with [`Reply::StageFiles`].
     #[serde(rename = "files.stages")]
     FilesStages(KeyRepoParams),
@@ -2285,6 +2289,7 @@ impl Request {
             Self::FilesRead(_) => "files.read",
             Self::FilesDiff(_) => "files.diff",
             Self::FilesChanges(_) => "files.changes",
+            Self::FilesRepos(_) => "files.repos",
             Self::FilesStages(_) => "files.stages",
             Self::FilesProjectTree(_) => "files.project_tree",
             Self::FilesProjectSearch(_) => "files.project_search",
@@ -2559,6 +2564,7 @@ pub enum Reply {
     FilesSearch(Box<crate::board::files::FilesSearch>),
     FileContent(Box<crate::board::files::FileContent>),
     FilesChanges(Box<crate::board::files::FilesChanges>),
+    FilesRepos(Box<crate::board::files::TicketRepoChanges>),
     StageFiles(Box<crate::board::stage_files::StageFiles>),
     ProjectTree(Box<crate::board::project_files::ProjectTree>),
     ProjectSearch(Box<crate::board::project_files::ProjectSearch>),

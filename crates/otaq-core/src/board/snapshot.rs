@@ -93,12 +93,37 @@ pub fn columns(tickets: &[Ticket]) -> Vec<ColumnSnapshot> {
 
 impl Board {
     pub async fn board_snapshot(&self, project: &str) -> Result<BoardSnapshot, BoardError> {
-        let tickets = self.tickets(project).await?;
+        let mut tickets = self.tickets(project).await?;
         let project = self.project(project).await?;
+        if project.repos.len() > 1 {
+            self.mark_changed_repos(&mut tickets).await;
+        }
         Ok(BoardSnapshot {
             project: self.project_info(&project, &tickets).await?,
             columns: columns(&tickets),
         })
+    }
+
+    /// Marks the repos each card that counts them changed ([`super::tickets::TicketRepoInfo::changed`]): a several-repo
+    /// project's tickets in its human check, whose card reads "Ready for you · 3 repos" (frame D2-C). Asked of git
+    /// ([`crate::repos::tickets::changed`]); a ticket git can't read keeps no marks.
+    async fn mark_changed_repos(&self, tickets: &mut [Ticket]) {
+        let Ok(git) = self.git() else {
+            return;
+        };
+        for ticket in tickets
+            .iter_mut()
+            .filter(|t| t.status.set().board_group() == StatusSet::HumanCheck)
+        {
+            let Ok(changed) =
+                crate::repos::tickets::changed(self.store.pool(), git, &ticket.id).await
+            else {
+                continue;
+            };
+            for repo in &mut ticket.repos {
+                repo.changed = changed.iter().any(|c| c.repo_id == repo.repo);
+            }
+        }
     }
 
     /// Every project with its counts, oldest first.

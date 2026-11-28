@@ -202,8 +202,17 @@ fn parse_log(out: &str) -> Vec<Commit> {
 impl Board {
     /// `files.stages`: what each run of an Agent stage committed on the ticket's branch since it left its base.
     pub async fn stage_files(&self, key: &str) -> Result<StageFiles, BoardError> {
+        self.stage_files_in(key, None).await
+    }
+
+    /// [`Self::stage_files`] in one of the ticket's repos (`None`: its one repo).
+    pub async fn stage_files_in(
+        &self,
+        key: &str,
+        repo: Option<&str>,
+    ) -> Result<StageFiles, BoardError> {
         let ticket = self.ticket(key).await?;
-        let source = self.files_source(&ticket).await?;
+        let source = self.files_source_in(&ticket, repo).await?;
         let Some(base) = source.from.clone().or(source.info.base_sha.clone()) else {
             return Ok(StageFiles::default());
         };

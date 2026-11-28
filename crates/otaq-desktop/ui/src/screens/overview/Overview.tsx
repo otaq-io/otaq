@@ -32,6 +32,7 @@ import { EDITOR_EVENTS } from "../editor/logic";
 import { openReport } from "../editor/reportOpener";
 import { BeforeYou } from "./BeforeYou";
 import { InReview } from "./InReview";
+import { Repos } from "./Repos";
 import { ManualChecks } from "./ManualChecks";
 import { NeedsYou } from "./NeedsYou";
 import { PlanSection } from "./Plan";
@@ -257,6 +258,8 @@ export function OverviewTab({ ticket }: TicketProps) {
             />
           </div>
         )}
+        {/* A several-repo ticket: the repos it changed, above what the agent did (D1-A, D3-A). */}
+        {overview?.key === ticket && <Repos view={overview.repos} />}
         {inReview !== null && (
           <>
             <InReview ticket={ticket} view={inReview} />

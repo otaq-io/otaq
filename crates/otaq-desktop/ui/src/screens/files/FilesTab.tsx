@@ -267,6 +267,13 @@ export function TreeRowButton({
       )}
       <Icon name={folder ? (open ? "folder-open" : "folder") : "file"} size={13} />
       <span className="files-name">{row.name}</span>
+      {/* A repo at the top of a several-repo ticket's tree (D6-3): its home badge and base. */}
+      {row.repo && (
+        <>
+          {row.repo.home !== null && <span className="meta-chip">{row.repo.home}</span>}
+          <span className="files-repo-base">{row.repo.base}</span>
+        </>
+      )}
       <Tags tags={row.tags} />
       {row.mark ? (
         <Mark mark={row.mark}>
@@ -785,6 +792,11 @@ export function AllChanges({
   const [byPiece, setByPiece] = useState(false);
   const pieces = changes.pieces;
   const shownPiece = pieces !== null && piece !== null && pieces.pieces.includes(piece) ? piece : null;
+  // A several-repo ticket (CH-1): By repo, the default, or All files in one list.
+  const [allFiles, setAllFiles] = useState(false);
+  const repos = changes.repos ?? null;
+  const groups =
+    repos !== null && !allFiles ? repos.groups : byPiece ? (changes.pieces?.groups ?? null) : null;
   return (
     <div className="files-changes">
       <div className="files-main-head">
@@ -804,6 +816,18 @@ export function AllChanges({
           }}
         />
       </div>
+      {repos !== null && (
+        <div className="files-pieces">
+          <Segmented
+            label={`${repos.by_repo} / ${repos.all_files}`}
+            options={[repos.by_repo, repos.all_files]}
+            selected={allFiles ? 1 : 0}
+            onSelect={(i) => {
+              setAllFiles(i === 1);
+            }}
+          />
+        </div>
+      )}
       {pieces !== null && (
         <div className="files-pieces">
           <Segmented
@@ -841,7 +865,7 @@ export function AllChanges({
           <p>{changes.empty.text}</p>
         </div>
       ) : (
-        changeRuns(changes.files, changes.pieces?.groups ?? null, shownPiece, byPiece).map((run) => (
+        changeRuns(changes.files, groups, shownPiece, groups !== null).map((run) => (
           <Fragment key={run.key}>
             {run.heading !== null && <div className="files-piece-head">{run.heading}</div>}
             {run.files.map((file) => (

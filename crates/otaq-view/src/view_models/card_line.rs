@@ -341,6 +341,10 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         Status::WaitingForYou if let Some(what) = &x.check_line => {
             yours(format!("{READY_FOR_YOU} \u{b7} {what}"))
         }
+        // A several-repo ticket that changed more than one repo counts them in your check (frame D2-C, tuq 122).
+        Status::WaitingForYou if let Some(repos) = super::ticket_repos::card_count(ticket) => {
+            yours(format!("{READY_FOR_YOU} \u{b7} {repos}"))
+        }
         Status::WaitingForYou => yours(match arrived(ticket) {
             Some(how) => format!("{READY_FOR_YOU} \u{b7} {how}"),
             None => READY_FOR_YOU.to_owned(),

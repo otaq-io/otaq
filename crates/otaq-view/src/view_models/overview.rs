@@ -308,6 +308,10 @@ pub struct OverviewView {
     /// The question you just answered and your answer, quietly where the question was, until the agent moves on; set
     /// by the service's facts ([`with_answered`]).
     pub answered: Option<Answered>,
+    /// A several-repo ticket's REPOS: a row per repo it changed (tuq 122, 123; frames D1-A, D3-A); `None` for one repo
+    /// or before it changed any ([`with_repos`]).
+    #[ts(optional = nullable)]
+    pub repos: Option<crate::view_models::ticket_repos::ReposSection>,
     /// "Attachments · 3"; "Attachments" with none.
     pub attachments_heading: String,
     pub attachments: Vec<AttachmentRow>,
@@ -351,6 +355,15 @@ pub fn with_plan(
     plan: crate::view_models::plan::PlanSection,
 ) -> OverviewView {
     view.plan = Some(plan);
+    view
+}
+
+/// The view with the ticket's Repos section ([`crate::view_models::ticket_repos::section`]; `None` keeps none).
+pub fn with_repos(
+    mut view: OverviewView,
+    repos: Option<crate::view_models::ticket_repos::ReposSection>,
+) -> OverviewView {
+    view.repos = repos;
     view
 }
 
@@ -439,6 +452,7 @@ pub fn view(
         },
         in_review: in_review(status),
         answered: None,
+        repos: None,
         click_to_edit: label_hint(DescriptionState::Reading, platform),
         editing: label_hint(DescriptionState::Editing, platform),
         placeholder: BLOCKS_HINT.to_owned(),
