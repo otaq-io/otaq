@@ -119,7 +119,13 @@ pub const FOLLOWED_UP_IN: &str = "followed up in";
 /// A home without a remote in a PR delivery (134, DESIGN-AGENT-FOLLOWUP-3 §5).
 pub const MERGED_LOCALLY: &str = "merged locally: no remote";
 /// Under the PR rows while any is open (PR-1).
-pub const NEVER_WATCHES: &str = "Otaq never watches pull requests. Mark each one when it merges or closes; the ticket ends when every PR is marked.";
+pub fn never_watches() -> String {
+    format!(
+        "{} never watches pull requests. Mark each one when it merges or closes; the ticket ends when every PR is \
+         marked.",
+        otaq_core::naming::PRODUCT_NAME
+    )
+}
 
 /// What the rows are built from: the repos the ticket changed (`files.repos`). Later pieces add what git doesn't say
 /// (PRs, landed) here.
@@ -304,9 +310,10 @@ fn pr_section(ticket: &Ticket, changed: &[RepoChanges]) -> ReposSection {
         .map(|r| r.name.as_str())
         .collect();
     let note = any_open.then(|| match locally.as_slice() {
-        [] => NEVER_WATCHES.to_owned(),
+        [] => never_watches(),
         names => format!(
-            "{NEVER_WATCHES} {} {} no remote, so {} merged locally on Approve.",
+            "{} {} {} no remote, so {} merged locally on Approve.",
+            never_watches(),
             names.join(", "),
             if names.len() == 1 { "has" } else { "have" },
             if names.len() == 1 { "it" } else { "they" },
@@ -763,6 +770,7 @@ mod tests {
     use otaq_core::board::tickets::Base;
     use otaq_core::domain::{Status, TicketKey};
     use otaq_core::git::diff::{ChangedFile, FileStatus};
+    use otaq_core::naming;
 
     use super::*;
     use crate::view_models::card_fixtures::ticket;
@@ -772,7 +780,7 @@ mod tests {
             repo: id.into(),
             name: name.into(),
             base: Base::Branch(base.into()),
-            branch: Some("otaq/SHOP-40".into()),
+            branch: Some(naming::branch("SHOP-40")),
             worktree: Some(worktree.into()),
             base_sha: Some("a1b2c3d".into()),
             ..Default::default()
@@ -820,7 +828,7 @@ mod tests {
                 source: FilesSource {
                     key: "SHOP-40".parse::<TicketKey>().unwrap(),
                     from: FilesFrom::Worktree,
-                    branch: "otaq/SHOP-40".into(),
+                    branch: naming::branch("SHOP-40"),
                     base_branch: base.into(),
                     base_sha: Some("a1b2c3d".into()),
                     base_short: Some("a1b2c3d".into()),
@@ -1055,11 +1063,12 @@ mod tests {
         assert_eq!(s.rows[0].home.as_deref(), Some(HOME));
         assert_eq!(s.mark_all.as_deref(), Some(MARK_ALL_MERGED));
         assert_eq!(
-            s.note.as_deref(),
-            Some(
-                "Otaq never watches pull requests. Mark each one when it merges or closes; the ticket ends when every \
-                 PR is marked. shop has no remote, so it merged locally on Approve."
-            )
+            s.note,
+            Some(format!(
+                "{} never watches pull requests. Mark each one when it merges or closes; the ticket ends when every \
+                 PR is marked. shop has no remote, so it merged locally on Approve.",
+                naming::PRODUCT_NAME
+            ))
         );
         let card = |t: &Ticket| {
             crate::view_models::card_line::words(t, t.status, &Default::default(), false)
@@ -1272,7 +1281,7 @@ mod tests {
         let source = backend_and_frontend().repos[0].changes.source.clone();
         assert_eq!(
             source_view(&t, &source).subtitle,
-            "otaq/SHOP-40",
+            naming::branch("SHOP-40"),
             "main and develop"
         );
         for r in &mut t.repos {
@@ -1280,7 +1289,7 @@ mod tests {
         }
         assert_eq!(
             source_view(&t, &source).subtitle,
-            "otaq/SHOP-40 \u{b7} from main",
+            format!("{} \u{b7} from main", naming::branch("SHOP-40")),
             "one base for every repo"
         );
     }
@@ -1314,7 +1323,7 @@ mod tests {
                     status: Status::Working,
                     stage: None,
                     from: FilesFrom::Worktree,
-                    branch: format!("otaq/{key}"),
+                    branch: naming::branch(key),
                     base_branch: "main".into(),
                     other_base: false,
                     needs_you: false,

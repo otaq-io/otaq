@@ -17,15 +17,17 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use otaq_core::naming::COMMAND_NAME;
+
 /// Runs `command` in `dir`; the exit code to end with (on macOS and Linux only when the command couldn't start).
 pub fn run(dir: &Path, command: &[OsString]) -> i32 {
     let Some((program, args)) = command.split_first() else {
-        eprintln!("otaq run-in: no command to run");
+        eprintln!("{COMMAND_NAME} run-in: no command to run");
         return 127;
     };
     let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     if !dir.is_dir() {
-        eprintln!("otaq run-in: {} isn't a folder", dir.display());
+        eprintln!("{COMMAND_NAME} run-in: {} isn't a folder", dir.display());
         return 127;
     }
     let program = in_folder(&dir, program);
@@ -47,7 +49,7 @@ fn in_folder(dir: &Path, program: &OsString) -> OsString {
 
 fn failed(program: &OsString, error: &std::io::Error) -> i32 {
     eprintln!(
-        "otaq run-in: can't start {}: {error}",
+        "{COMMAND_NAME} run-in: can't start {}: {error}",
         PathBuf::from(program).display()
     );
     if error.kind() == std::io::ErrorKind::PermissionDenied {
@@ -61,7 +63,7 @@ fn failed(program: &OsString, error: &std::io::Error) -> i32 {
 fn start(dir: &Path, program: &OsString, args: &[OsString]) -> i32 {
     use std::os::unix::process::CommandExt;
     if let Err(e) = std::env::set_current_dir(dir) {
-        eprintln!("otaq run-in: can't enter {}: {e}", dir.display());
+        eprintln!("{COMMAND_NAME} run-in: can't enter {}: {e}", dir.display());
         return 127;
     }
     // Only returns when the command couldn't start.
@@ -90,7 +92,7 @@ fn start(dir: &Path, program: &OsString, args: &[OsString]) -> i32 {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
             eprintln!(
-                "otaq run-in: lost {}: {e}",
+                "{COMMAND_NAME} run-in: lost {}: {e}",
                 PathBuf::from(program).display()
             );
             1

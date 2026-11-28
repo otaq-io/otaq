@@ -230,7 +230,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(settings["shared_docs"]["text"], "Home: shop");
-        assert_eq!(settings["shared_docs"]["detail"], "made by Otaq \u{b7} no remote");
+        assert_eq!(
+            settings["shared_docs"]["detail"],
+            format!("made by {} \u{b7} no remote", otaq_core::naming::PRODUCT_NAME)
+        );
 
         // No home: Settings says where MCP servers and hooks go.
         request(&h.app, "repos_guide.no_home", json!({ "project": project }))

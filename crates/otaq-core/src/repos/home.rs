@@ -21,14 +21,14 @@ use serde::{Deserialize, Serialize};
 
 use super::{AddRepo, Repo, RepoSettings};
 use crate::git::Git;
+use crate::naming::PRODUCT_NAME;
 use crate::store::{Store, StoreError};
 
-/// Where Otaq's index block starts and ends in the home's `AGENTS.md`.
-pub const BLOCK_START: &str = "<!-- otaq:repos -->";
-pub const BLOCK_END: &str = "<!-- /otaq:repos -->";
-/// The same markers in the home's `.gitignore`.
-pub const IGNORE_START: &str = "# otaq:repos";
-pub const IGNORE_END: &str = "# /otaq:repos";
+// Where Otaq's index block starts and ends in the home's `AGENTS.md`, and the same markers in its `.gitignore`.
+use crate::naming::{
+    REPOS_BLOCK_END as BLOCK_END, REPOS_BLOCK_START as BLOCK_START, REPOS_IGNORE_END as IGNORE_END,
+    REPOS_IGNORE_START as IGNORE_START,
+};
 /// What `CLAUDE.md` holds, so Claude Code reads the one `AGENTS.md` every other tool reads.
 pub const CLAUDE_MD: &str = "@AGENTS.md\n";
 /// The files Otaq writes in a home it makes.
@@ -367,14 +367,8 @@ pub async fn refresh(store: &Store, git: &Git, project_id: &str) -> Result<(), S
         .flatten()
         .is_some_and(|b| b == home.base_branch);
     if on_base {
-        let mut args = vec![
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "-m",
-            "Otaq: the index of the project\u{2019}s repos",
-            "--",
-        ];
+        let message = format!("{PRODUCT_NAME}: the index of the project\u{2019}s repos");
+        let mut args = vec!["commit", "--quiet", "--no-verify", "-m", &message, "--"];
         args.extend(changed.iter().copied());
         if let Err(e) = commit(git, &folder, &args).await {
             tracing::warn!(error = %e, home = %folder.display(), "the home's index is rewritten but not committed");
@@ -634,25 +628,21 @@ async fn first_commit(git: &Git, folder: &Path) -> Result<(), crate::git::GitErr
         &["add", "--", AGENTS_FILE, CLAUDE_FILE, IGNORE_FILE],
     )
     .await?;
+    let message = format!("{PRODUCT_NAME}: the home of the project\u{2019}s repos");
     commit(
         git,
         folder,
-        &[
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "-m",
-            "Otaq: the home of the project\u{2019}s repos",
-        ],
+        &["commit", "--quiet", "--no-verify", "-m", &message],
     )
     .await
 }
 
 /// `git <args>` for Otaq's own commit in a home: signed by the user's git identity, else by Otaq.
 async fn commit(git: &Git, folder: &Path, args: &[&str]) -> Result<(), crate::git::GitError> {
+    let identity = crate::naming::git_identity_args();
     let mut all: Vec<&str> = Vec::new();
     if git.missing_identity(folder).await.ok().flatten().is_some() {
-        all.extend(["-c", "user.name=Otaq", "-c", "user.email=otaq@localhost"]);
+        all.extend(identity.iter().map(String::as_str));
     }
     all.extend(args);
     git.run(folder, &all).await.map(|_| ())
@@ -797,8 +787,8 @@ mod tests {
         let git = Git::find().unwrap();
         let repo = |path: PathBuf| Repo::unsaved("p", path.display().to_string(), "main");
         let separate = [
-            repo(home.join("code/backend-otaq-test-none")),
-            repo(home.join("work/frontend-otaq-test-none")),
+            repo(home.join("code/backend-not-a-test-repo")),
+            repo(home.join("work/frontend-not-a-test-repo")),
         ];
         assert_eq!(offer(&git, &separate).await, HomeOffer::SeparateFolders);
         assert_eq!(offer(&git, &separate[..1]).await, HomeOffer::OneRepo);

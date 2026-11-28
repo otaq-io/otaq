@@ -136,6 +136,42 @@ impl Tool {
             .collect()
     }
 
+    /// Where a repo keeps its MCP servers for the tool, inside the repo, `/`-separated (tuq 140): `.mcp.json` (Claude
+    /// Code, Copilot), `.codex/config.toml` (Codex), `opencode.json` (OpenCode). Project settings lists each server
+    /// with the files that have it.
+    pub fn repo_mcp_file(self) -> &'static str {
+        match self {
+            Self::Claude => claude::repo_config::REPO_MCP_FILE,
+            Self::Codex => codex::repo_config::REPO_MCP_FILE,
+            Self::Copilot => copilot::repo_config::REPO_MCP_FILE,
+            Self::OpenCode => opencode::repo_config::REPO_MCP_FILE,
+        }
+    }
+
+    /// The MCP servers the tool would read from the repo at `repo` ([`Self::repo_mcp_file`]), by name, each entry
+    /// as the file has it (Codex's TOML read as JSON): the common shape [`crate::repos::config`] adds to a launch. A
+    /// missing or unreadable file has none.
+    pub fn repo_mcp_servers(self, repo: &Path) -> Vec<(String, serde_json::Map<String, Value>)> {
+        match self {
+            Self::Claude => claude::repo_config::repo_mcp_servers(repo),
+            Self::Codex => codex::repo_config::repo_mcp_servers(repo),
+            Self::Copilot => copilot::repo_config::repo_mcp_servers(repo),
+            Self::OpenCode => opencode::repo_config::repo_mcp_servers(repo),
+        }
+    }
+
+    /// The repo's own hooks of `event` as the tool reads them from the repo's files, in file order, for
+    /// `otaq hook-dispatch` (tuq 139, [`crate::repos::hooks`]); the dispatcher has no registry, so this asks the
+    /// adapter's module. OpenCode's hooks are its plugins, which Otaq's own OpenCode plugin imports: none.
+    pub fn repo_hooks(self, repo: &Path, event: &str) -> Vec<crate::repos::hooks::RepoHook> {
+        match self {
+            Self::Claude => claude::repo_config::repo_hooks(repo, event),
+            Self::Codex => codex::repo_config::repo_hooks(repo, event),
+            Self::Copilot => copilot::repo_config::repo_hooks(repo, event),
+            Self::OpenCode => Vec::new(),
+        }
+    }
+
     /// The project's skills folders the tool also reads in the main checkout from a worktree, committed or not:
     /// Claude Code's `.claude/skills`; none for the others.
     pub fn checkout_skill_folders(self) -> &'static [&'static [&'static str]] {

@@ -18,6 +18,7 @@ pub mod models;
 pub mod oneoff;
 pub mod permissions;
 mod plugins;
+pub mod repo_config;
 pub mod trust;
 pub mod usage;
 

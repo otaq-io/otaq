@@ -3,7 +3,7 @@
 //! Started at a several-repo room's root, no tool runs a repo's hooks (`ideas/home-folders/nested-config-probe.md`).
 //! Otaq's plugin adds one dispatcher hook per tool, `otaq hook-dispatch`, which asks the service for the session's
 //! repos ([`session_map`], the `hook.repos` request) and runs the right repo's own hooks, read here in place from that
-//! repo's own file for that tool ([`repo_hooks`]); nothing is copied (135):
+//! repo's own file for that tool by its adapter ([`repo_hooks`]); nothing is copied (135):
 //! - **Claude Code:** `.claude/settings.json`, then `.claude/settings.local.json` (`hooks.<Event>[] { matcher, hooks[]
 //!   { type: command, command, timeout } }`); a file with `disableAllHooks: true` switches the repo's hooks off.
 //! - **Codex:** `.codex/hooks.json` (the same shape), then `[hooks]` in `.codex/config.toml`.
@@ -142,75 +142,21 @@ pub struct RepoHook {
     pub source: PathBuf,
 }
 
-/// `repo`'s own hooks for `tool`'s `event`, read in place from that tool's files (module comment), in file order.
-/// Missing or unreadable files give none. OpenCode's are its plugins, which its own plugin imports: none here.
+/// `repo`'s own hooks for `tool`'s `event`, read in place from that tool's files by its adapter
+/// ([`Tool::repo_hooks`], module comment), in file order. Missing or unreadable files give none. OpenCode's are its
+/// plugins, which its own plugin imports: none here.
 pub fn repo_hooks(tool: Tool, repo: &Path, event: &str) -> Vec<RepoHook> {
-    match tool {
-        Tool::Claude => claude_hooks(repo, event),
-        Tool::Codex => codex_hooks(repo, event),
-        Tool::Copilot => copilot_hooks(repo, event),
-        Tool::OpenCode => Vec::new(),
-    }
+    tool.repo_hooks(repo, event)
 }
 
-fn claude_hooks(repo: &Path, event: &str) -> Vec<RepoHook> {
-    let files = [
-        repo.join(".claude").join("settings.json"),
-        repo.join(".claude").join("settings.local.json"),
-    ];
-    let read: Vec<(PathBuf, Value)> = files
-        .into_iter()
-        .filter_map(|file| Some((file.clone(), read_json(&file)?)))
-        .collect();
-    if read
-        .iter()
-        .any(|(_, v)| v.get("disableAllHooks").and_then(Value::as_bool) == Some(true))
-    {
-        return Vec::new();
-    }
-    read.iter()
-        .flat_map(|(file, v)| entries(v.get("hooks"), event, false, file))
-        .collect()
-}
-
-fn codex_hooks(repo: &Path, event: &str) -> Vec<RepoHook> {
-    let mut out = Vec::new();
-    let json = repo.join(".codex").join("hooks.json");
-    if let Some(v) = read_json(&json) {
-        out.extend(entries(v.get("hooks"), event, false, &json));
-    }
-    let toml = repo.join(".codex").join("config.toml");
-    if let Some(hooks) = std::fs::read_to_string(&toml)
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-        .and_then(|doc| doc.get("hooks").map(toml_item_to_json))
-    {
-        out.extend(entries(Some(&hooks), event, false, &toml));
-    }
-    out
-}
-
-fn copilot_hooks(repo: &Path, event: &str) -> Vec<RepoHook> {
-    let dir = repo.join(".github").join("hooks");
-    let Ok(listing) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = listing
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    files.sort();
-    files
-        .iter()
-        .filter_map(|file| Some((file, read_json(file)?)))
-        .flat_map(|(file, v)| entries(v.get("hooks"), event, true, file))
-        .collect()
-}
-
-/// The command hooks of `event` in a `hooks` object: Claude Code's shape (`[{matcher, hooks: [...]}]`) or Copilot's
-/// (`[{type: command, bash, powershell, …}]`).
-fn entries(hooks: Option<&Value>, event: &str, copilot: bool, file: &Path) -> Vec<RepoHook> {
+/// The command hooks of `event` in a `hooks` object, read by an adapter from its repo file: Claude Code's shape
+/// (`[{matcher, hooks: [...]}]`) or, with `copilot`, Copilot's too (`[{type: command, bash, powershell, …}]`).
+pub(crate) fn entries(
+    hooks: Option<&Value>,
+    event: &str,
+    copilot: bool,
+    file: &Path,
+) -> Vec<RepoHook> {
     let Some(hooks) = hooks.and_then(Value::as_object) else {
         return Vec::new();
     };
@@ -321,7 +267,8 @@ pub fn matches(matcher: Option<&str>, tool_name: &str) -> bool {
     }
 }
 
-fn read_json(file: &Path) -> Option<Value> {
+/// A JSON file, `None` when missing or unreadable.
+pub(crate) fn read_json(file: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(file).ok()?).ok()
 }
 

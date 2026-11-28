@@ -11,9 +11,8 @@
 //! follows shows only Still empty, with Done. Closing it leaves the question in Settings → Repos → Shared docs.
 
 use otaq_core::board::snapshot::ProjectInfo;
-use otaq_core::repos::home::{
-    EmptySetting, HomeOffer, IGNORE_END, IGNORE_START, SharedDocs, SharedDocsAnswer,
-};
+use otaq_core::naming::{PRODUCT_NAME, REPOS_IGNORE_END, REPOS_IGNORE_START};
+use otaq_core::repos::home::{EmptySetting, HomeOffer, SharedDocs, SharedDocsAnswer};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -167,15 +166,15 @@ fn question(info: &ProjectInfo, docs: &SharedDocs) -> GuideQuestion {
             .filter(|r| !r.home)
             .map(|r| r.name.clone())
             .collect();
-        let mut ignore = vec![IGNORE_START.to_owned()];
+        let mut ignore = vec![REPOS_IGNORE_START.to_owned()];
         ignore.extend(writes.ignore.iter().cloned());
-        ignore.push(IGNORE_END.to_owned());
+        ignore.push(REPOS_IGNORE_END.to_owned());
         answers.push(GuideAnswer {
             id: GuideAnswerId::MakeHome,
-            title: "Otaq makes the home".to_owned(),
+            title: format!("{PRODUCT_NAME} makes the home"),
             text: format!(
-                "{shown} already holds {}. Otaq turns it into a git repo that tracks only the shared docs, and keeps \
-                 its index of the repos up to date.",
+                "{shown} already holds {}. {PRODUCT_NAME} turns it into a git repo that tracks only the shared docs, \
+                 and keeps its index of the repos up to date.",
                 and_list(&names)
             ),
             warning: Some(format!(
@@ -183,10 +182,10 @@ fn question(info: &ProjectInfo, docs: &SharedDocs) -> GuideQuestion {
                  other repos inside it would read {home_name}\u{2019}s too."
             )),
             writes: Some(WritesView {
-                heading: format!("What Otaq writes in {shown}"),
+                heading: format!("What {PRODUCT_NAME} writes in {shown}"),
                 files: vec![
                     WrittenFile {
-                        label: "AGENTS.md \u{b7} Otaq\u{2019}s block".to_owned(),
+                        label: format!("AGENTS.md \u{b7} {PRODUCT_NAME}\u{2019}s block"),
                         lines: writes.agents_block.clone(),
                     },
                     WrittenFile {
@@ -266,20 +265,22 @@ pub fn not_offered(info: &ProjectInfo, offer: &HomeOffer) -> Option<String> {
             and_list(&names)
         ),
         HomeOffer::FolderIsRepo { folder } => format!(
-            "{} is a git repo already, so Otaq doesn\u{2019}t make a home there: choose it as your own home.",
+            "{} is a git repo already, so {PRODUCT_NAME} doesn\u{2019}t make a home there: choose it as your own \
+             home.",
             tilde(folder)
         ),
         HomeOffer::AlreadyTheHome { folder } => {
             format!("{} is {}\u{2019}s home already.", tilde(folder), info.name)
         }
         HomeOffer::OtherRepos { folder, others } => format!(
-            "{} holds other repos too ({}), so Otaq doesn\u{2019}t make a home there: Claude Code reads every parent \
-             folder\u{2019}s CLAUDE.md, and they would read the home\u{2019}s.",
+            "{} holds other repos too ({}), so {PRODUCT_NAME} doesn\u{2019}t make a home there: Claude Code reads \
+             every parent folder\u{2019}s CLAUDE.md, and they would read the home\u{2019}s.",
             tilde(folder),
             and_list(others)
         ),
         HomeOffer::FilesInTheWay { folder, files } => format!(
-            "{} has its own {}, which Otaq doesn\u{2019}t overwrite, so it doesn\u{2019}t make a home there.",
+            "{} has its own {}, which {PRODUCT_NAME} doesn\u{2019}t overwrite, so it doesn\u{2019}t make a home \
+             there.",
             tilde(folder),
             and_list(files)
         ),
@@ -394,10 +395,10 @@ pub fn shared_docs(info: &ProjectInfo, docs: &SharedDocs) -> Option<SharedDocsVi
         } => {
             let mut detail = Vec::new();
             if *made_by_otaq {
-                detail.push("made by Otaq");
+                detail.push(format!("made by {PRODUCT_NAME}"));
             }
             if !remote {
-                detail.push("no remote");
+                detail.push("no remote".to_owned());
             }
             SharedDocsView {
                 title: "Shared docs".to_owned(),
@@ -421,6 +422,7 @@ fn and_list(items: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use otaq_core::naming::{REPOS_BLOCK_END, REPOS_BLOCK_START};
     use otaq_core::repos::RepoInfo;
     use otaq_core::repos::home::{HomeFiles, StillEmpty};
 
@@ -456,11 +458,11 @@ mod tests {
     fn docs(answer: SharedDocsAnswer, offer: HomeOffer) -> SharedDocs {
         let writes = matches!(offer, HomeOffer::Offered { .. }).then(|| HomeFiles {
             agents_block: vec![
-                "<!-- otaq:repos -->".into(),
+                REPOS_BLOCK_START.into(),
                 "- `backend/` \u{b7} The shop's API. Read backend/AGENTS.md before changing it."
                     .into(),
                 "- `frontend/`".into(),
-                "<!-- /otaq:repos -->".into(),
+                REPOS_BLOCK_END.into(),
             ],
             claude: "@AGENTS.md".into(),
             ignore: vec!["/backend/".into(), "/frontend/".into()],
@@ -523,11 +525,19 @@ mod tests {
                 .ends_with("would read shop\u{2019}s too.")
         );
         let writes = make.writes.as_ref().unwrap();
-        assert_eq!(writes.heading, "What Otaq writes in /x/code/shop");
+        assert_eq!(
+            writes.heading,
+            format!("What {PRODUCT_NAME} writes in /x/code/shop")
+        );
         assert_eq!(writes.files[1].lines, ["@AGENTS.md"]);
         assert_eq!(
             writes.files[2].lines,
-            ["# otaq:repos", "/backend/", "/frontend/", "# /otaq:repos"]
+            [
+                REPOS_IGNORE_START,
+                "/backend/",
+                "/frontend/",
+                REPOS_IGNORE_END
+            ]
         );
         assert_eq!(make.confirm, "Make the home");
         assert_eq!(q.answers[1].confirm, "Use this home");
@@ -637,9 +647,10 @@ mod tests {
             remote: false,
         };
         let home = shared_docs(&two(), &docs(made, HomeOffer::OneRepo)).unwrap();
+        let detail = format!("made by {PRODUCT_NAME} \u{b7} no remote");
         assert_eq!(
             (home.text.as_str(), home.detail.as_deref(), home.home_note),
-            ("Home: shop", Some("made by Otaq \u{b7} no remote"), None)
+            ("Home: shop", Some(detail.as_str()), None)
         );
     }
 

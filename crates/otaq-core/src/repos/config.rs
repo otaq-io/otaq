@@ -1,7 +1,7 @@
 //! Each repo's own MCP servers in a session started above the repos (tuq 140; tech spec several-repos, decision 4).
 //!
 //! Started at a several-repo room's root, no tool starts a repo's MCP servers (`ideas/home-folders/nested-config-probe.md`).
-//! Otaq reads each repo's servers in place, from that repo's own file for the session's tool ([`MCP_FILES`]; nothing is
+//! Otaq reads each repo's servers in place, from that repo's own file for the session's tool (its adapter's, [`Tool::repo_mcp_file`]; nothing is
 //! copied, 135), names each after its repo (`backend-db`, [`launch_name`]) so two repos' `db` both stay, leaves out the
 //! ones switched off in the repo's settings (`project_repos.mcp_off_json`, [`off`]), and adds the rest to the launch,
 //! each started in its repo's folder: the adapter's [`crate::agent_tools::AgentTool::add_repo_servers`] (Claude Code
@@ -26,14 +26,6 @@ use crate::board::Board;
 use crate::store::StoreError;
 use crate::store::projects::Project;
 
-/// Where a repo keeps its MCP servers for each tool, inside the repo, and the key that holds them.
-pub const MCP_FILES: [(Tool, &str, &str); 4] = [
-    (Tool::Claude, ".mcp.json", "mcpServers"),
-    (Tool::Codex, ".codex/config.toml", "mcp_servers"),
-    (Tool::Copilot, ".mcp.json", "mcpServers"),
-    (Tool::OpenCode, "opencode.json", "mcp"),
-];
-
 /// One repo server added to a session's launch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoServer {
@@ -57,42 +49,41 @@ pub struct RepoServer {
 pub struct ListedServer {
     pub server: String,
     pub name: String,
-    /// `backend/.mcp.json`, in [`MCP_FILES`]' order, each once.
+    /// `backend/.mcp.json`, in [`Tool::ALL`]'s order, each once.
     pub sources: Vec<String>,
     pub on: bool,
 }
 
-/// The file of `tool`'s servers in `repo`, and the key that holds them.
-fn file_of(tool: Tool) -> (&'static str, &'static str) {
-    MCP_FILES
-        .iter()
-        .find(|(t, _, _)| *t == tool)
-        .map(|(_, file, key)| (*file, *key))
-        .expect("every tool has its file")
+/// The servers `tool` would read from the repo at `folder`, by name, as their file has them: its adapter's
+/// [`Tool::repo_mcp_servers`]. A missing or unreadable file has none.
+pub fn read_servers(tool: Tool, folder: &Path) -> Vec<(String, Map<String, Value>)> {
+    tool.repo_mcp_servers(folder)
 }
 
-/// The servers `tool` would read from the repo at `folder`, by name, as their file has them. A missing or unreadable
-/// file has none.
-pub fn read_servers(tool: Tool, folder: &Path) -> Vec<(String, Map<String, Value>)> {
-    let (file, key) = file_of(tool);
-    let path = file.split('/').fold(folder.to_path_buf(), |p, s| p.join(s));
-    let Ok(text) = std::fs::read_to_string(&path) else {
+/// `file` (`/`-separated, as [`Tool::repo_mcp_file`] names it) inside `folder`.
+pub(crate) fn in_folder(folder: &Path, file: &str) -> PathBuf {
+    file.split('/').fold(folder.to_path_buf(), |p, s| p.join(s))
+}
+
+/// The servers under `key` in the JSON file `file` inside `folder`, for an adapter whose repo file is JSON. A missing
+/// or unreadable file has none.
+pub(crate) fn json_servers(
+    folder: &Path,
+    file: &str,
+    key: &str,
+) -> Vec<(String, Map<String, Value>)> {
+    let Ok(text) = std::fs::read_to_string(in_folder(folder, file)) else {
         return Vec::new();
     };
-    let document = if tool == Tool::Codex {
-        match text.parse::<toml_edit::DocumentMut>() {
-            Ok(doc) => doc
-                .get(key)
-                .map(super::hooks::toml_item_to_json)
-                .unwrap_or(Value::Null),
-            Err(_) => return Vec::new(),
-        }
-    } else {
-        match serde_json::from_str::<Value>(&text) {
-            Ok(v) => v.get(key).cloned().unwrap_or(Value::Null),
-            Err(_) => return Vec::new(),
-        }
-    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => servers_in(v.get(key).cloned().unwrap_or(Value::Null)),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The servers in a repo file's servers object, the common shape every adapter reads its file into (Codex's TOML as
+/// JSON): each named entry that is an object. Anything else has none.
+pub(crate) fn servers_in(document: Value) -> Vec<(String, Map<String, Value>)> {
     let Value::Object(servers) = document else {
         return Vec::new();
     };
@@ -161,8 +152,8 @@ pub fn listed(repo: &Repo) -> Vec<ListedServer> {
     let folder = Path::new(&repo.path);
     let off = off(repo);
     let mut out: Vec<ListedServer> = Vec::new();
-    for (tool, file, _) in MCP_FILES {
-        let source = format!("{}/{file}", repo.name);
+    for &tool in Tool::ALL {
+        let source = format!("{}/{}", repo.name, tool.repo_mcp_file());
         for (server, _) in read_servers(tool, folder) {
             match out.iter_mut().find(|l| l.server == server) {
                 Some(l) if l.sources.contains(&source) => {}

@@ -17,6 +17,7 @@ pub mod models;
 pub mod oneoff;
 pub mod permissions;
 pub mod prepare;
+pub mod repo_config;
 pub mod sessions;
 pub mod usage;
 

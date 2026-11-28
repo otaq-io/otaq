@@ -154,6 +154,24 @@ pub fn branch(name: &str) -> String {
     format!("{}{name}", branch_prefix())
 }
 
+/// Where Otaq's index of the repos starts and ends in a home's `AGENTS.md` (tuq 121, [`crate::repos::home`]).
+pub const REPOS_BLOCK_START: &str = "<!-- otaq:repos -->";
+pub const REPOS_BLOCK_END: &str = "<!-- /otaq:repos -->";
+/// The same markers in the home's `.gitignore`.
+pub const REPOS_IGNORE_START: &str = "# otaq:repos";
+pub const REPOS_IGNORE_END: &str = "# /otaq:repos";
+
+/// The git identity of Otaq's own commits in a home it makes, when the user has none: `-c user.name=Otaq -c
+/// user.email=otaq@localhost`.
+pub fn git_identity_args() -> [String; 4] {
+    [
+        "-c".to_owned(),
+        format!("user.name={PRODUCT_NAME}"),
+        "-c".to_owned(),
+        format!("user.email={COMMAND_NAME}@localhost"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

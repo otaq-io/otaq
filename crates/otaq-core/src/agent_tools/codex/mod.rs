@@ -20,6 +20,7 @@ pub mod models;
 pub mod oneoff;
 pub mod permissions;
 mod plugins;
+pub mod repo_config;
 pub mod session_file;
 pub mod setup;
 pub mod usage;

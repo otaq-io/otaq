@@ -438,7 +438,11 @@ fn not_offered(project: &Project, why: &crate::repos::home::HomeOffer) -> String
         .collect();
     match why {
         HomeOffer::Offered { folder } => format!("{folder} can be the home"),
-        HomeOffer::OneRepo => format!("{} needs two repos for a home Otaq makes", project.name),
+        HomeOffer::OneRepo => format!(
+            "{} needs two repos for a home {} makes",
+            project.name,
+            crate::naming::PRODUCT_NAME
+        ),
         HomeOffer::SeparateFolders => format!(
             "{} are in separate folders, with no folder of their own to make a home from",
             and_list(&names)
@@ -449,8 +453,9 @@ fn not_offered(project: &Project, why: &crate::repos::home::HomeOffer) -> String
             format!("{folder} holds other repos too: {}", and_list(others))
         }
         HomeOffer::FilesInTheWay { folder, files } => format!(
-            "{folder} has its own {}, which Otaq doesn\u{2019}t overwrite",
-            and_list(files)
+            "{folder} has its own {}, which {} doesn\u{2019}t overwrite",
+            and_list(files),
+            crate::naming::PRODUCT_NAME
         ),
     }
 }

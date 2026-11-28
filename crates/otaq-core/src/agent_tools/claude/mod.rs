@@ -10,6 +10,7 @@ pub mod limits;
 pub mod models;
 pub mod oneoff;
 mod plugins;
+pub mod repo_config;
 pub mod statusline;
 pub mod transcript;
 pub mod trust;
@@ -1046,7 +1047,11 @@ mod tests {
         assert_eq!(plan.args[at + 2], "--plugin-dir");
         let config: serde_json::Value = serde_json::from_str(&plan.args[at + 1]).unwrap();
         let folder = |repo: &str| room.root.join(repo).display().to_string();
-        let otaq = format!("/opt/cb/bin/otaq{}", std::env::consts::EXE_SUFFIX);
+        let otaq = format!(
+            "/opt/cb/bin/{}{}",
+            naming::COMMAND_NAME,
+            std::env::consts::EXE_SUFFIX
+        );
         assert_eq!(
             config,
             serde_json::json!({"mcpServers": {
