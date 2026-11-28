@@ -262,6 +262,21 @@ pub async fn insert_in(
         .ok_or(StoreError::Database(sqlx::Error::RowNotFound))
 }
 
+/// A repo's path as it is stored: its real path ([`crate::paths::canonical`]: links resolved, `C:\Users\…` on
+/// Windows), as Add project stores its repo; the path as given when it can't be resolved.
+pub(crate) fn stored_path(path: &Path) -> String {
+    crate::paths::canonical(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+/// Whether a stored repo path and `root` (from [`stored_path`]) are the same folder: equal, or the same once the
+/// stored one is resolved too (a row stored before paths were, `C:/Users/…`).
+fn same_path(stored: &str, root: &str) -> bool {
+    stored == root || stored_path(Path::new(stored)) == root
+}
+
 /// Adds the git repository at `path` to a project (133): refused for a folder that isn't in a git repository and for a
 /// repo the project has; another project having it is fine (138). Its base branch is the remote's default, else the
 /// one checked out there (`main` on a detached HEAD). An open ticket that hasn't started yet gets a row in it, so it
@@ -278,11 +293,13 @@ pub async fn add(
     let Ok(root) = git.repo_root(path).await else {
         return Ok(AddRepo::NotAGitRepo);
     };
-    let root = root.display().to_string();
+    // Stored as Add project stores its repo: links resolved, in the platform's own form (git answers
+    // `C:/Users/…` on Windows, which no tool's trust or the UI's `~` matches).
+    let root = stored_path(&root);
     if list(store.pool(), project_id)
         .await?
         .iter()
-        .any(|r| r.path == root)
+        .any(|r| same_path(&r.path, &root))
     {
         return Ok(AddRepo::AlreadyInThisProject);
     }
@@ -290,7 +307,7 @@ pub async fn add(
     let removed = with_removed(store.pool(), project_id)
         .await?
         .into_iter()
-        .find(|r| r.path == root);
+        .find(|r| same_path(&r.path, &root));
     let mut tx = store.begin_write().await?;
     let repo = match removed {
         // Removed before: the same row comes back, last in the list and as a repo just added (its settings went with

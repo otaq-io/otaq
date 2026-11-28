@@ -73,6 +73,8 @@ impl Store {
         // The rest of migration 0130: the repos it made are named after their folders and take their projects' repo
         // settings (137). Once: until it has run, a repo's name is empty.
         crate::repos::upgrade::name_repos_and_split_settings(&store).await?;
+        // Repo paths a Windows build stored in git's form (`C:/Users/…`) take Add project's (`C:\Users\…`).
+        crate::repos::upgrade::store_repo_paths_in_windows_form(&store).await?;
         // The rest of migration 0128, first: the agents the older flows name become each stage's own model, before
         // the steps below write those flows in today's shape (UX-71). Once: it drops the agents it read.
         crate::agents::upgrade::move_agents_into_flows(&store).await?;

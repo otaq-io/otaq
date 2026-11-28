@@ -8,7 +8,7 @@
 //! adapter's (Claude Code: [`super::claude::trust`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -129,8 +129,12 @@ impl Trust {
     ) -> Option<SetupOutcome> {
         let name = adapters.get(tool).display_name();
         let mut outcomes = Vec::new();
-        for repo_path in repo_paths {
-            let (adapters, repo) = (adapters.clone(), PathBuf::from(repo_path));
+        let paths: Vec<PathBuf> = repo_paths
+            .iter()
+            .flat_map(|p| trust_paths(Path::new(p)))
+            .collect();
+        for repo in paths {
+            let adapters = adapters.clone();
             let outcome =
                 tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&repo))
                     .await
@@ -168,8 +172,13 @@ impl Trust {
         let Some(adapters) = self.inner.adapters.get() else {
             return;
         };
-        for &tool in Tool::ALL {
-            let (adapters, at) = (adapters.clone(), folder.to_path_buf());
+        let paths = trust_paths(folder);
+        let each: Vec<(Tool, PathBuf)> = Tool::ALL
+            .iter()
+            .flat_map(|&tool| paths.iter().map(move |at| (tool, at.clone())))
+            .collect();
+        for (tool, at) in each {
+            let adapters = adapters.clone();
             let outcome =
                 tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&at)).await;
             match outcome {
@@ -317,6 +326,17 @@ async fn existing_projects(
         }
     }
     Some(existing)
+}
+
+/// The paths to record a folder's trust under: its real path (links resolved, [`crate::paths::canonical`]), the one
+/// each tool asks about when a session starts there, and the path as given when it differs (`OTAQ_HOME` through a
+/// link), so the trust holds whichever one a tool is given. A folder that can't be resolved is recorded as given.
+fn trust_paths(folder: &Path) -> Vec<PathBuf> {
+    let given = folder.to_path_buf();
+    match crate::paths::canonical(folder) {
+        Ok(real) if real != given => vec![real, given],
+        _ => vec![given],
+    }
 }
 
 /// Sets the one-time note, naming `tools`, unless it was ever dismissed; true when it is set.
@@ -498,6 +518,70 @@ mod tests {
             "{copilot_config}"
         );
         assert!(trust.trusted().is_empty() && trust.failed().is_empty());
+    }
+
+    /// `OTAQ_HOME` through a link: the room's trust is recorded under its real path, the one Claude Code asks about
+    /// when a session starts there (else it waits at its trust prompt), and under the linked one too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_room_reached_through_a_link_is_trusted_at_its_real_path() {
+        use crate::agent_tools::{ToolContext, claude, codex, copilot, opencode};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let claude_file = home.join(".claude.json");
+        std::fs::write(&claude_file, "{}").unwrap();
+        let real_data = tmp.path().join("real-data");
+        std::fs::create_dir_all(real_data.join("rooms/SHOP/SHOP-1")).unwrap();
+        let linked_data = tmp.path().join("linked-data");
+        std::os::unix::fs::symlink(&real_data, &linked_data).unwrap();
+        let room = linked_data.join("rooms/SHOP/SHOP-1");
+        let data = crate::data_dir::DataDir::new(linked_data.clone());
+        let tool = ToolContext {
+            launch: None,
+            path: std::ffi::OsString::new(),
+            home: Some(home.clone()),
+            data: data.clone(),
+            own_data: false,
+        };
+        let claude_config = claude::trust::ClaudeConfig::new(&claude_file, None);
+        let adapters = Adapters::of(
+            claude::ClaudeCode::new(claude::ClaudeContext {
+                launch: None,
+                check: crate::tools::CheckEnv {
+                    path: std::ffi::OsString::new(),
+                    claude_config_dir: None,
+                    managed_settings_dir: std::path::PathBuf::new(),
+                },
+                data,
+                trust: Some(claude_config.clone()),
+            }),
+            codex::Codex::with_context(codex::CodexContext {
+                tool: tool.clone(),
+                codex_home: None,
+                held_back: false,
+            }),
+            copilot::Copilot::with_context(copilot::CopilotContext {
+                tool: tool.clone(),
+                copilot_home: None,
+            }),
+            opencode::OpenCode::new(tool),
+        );
+        let trust = Trust::default();
+        trust.set_adapters(adapters);
+        trust.record_folder(&room).await;
+
+        let real = crate::paths::canonical(&room).unwrap();
+        assert_ne!(real, room);
+        assert_eq!(
+            claude_config.is_trusted(&claude::trust::trust_key(&real)),
+            Ok(true),
+            "the real path Claude Code asks about"
+        );
+        assert_eq!(
+            claude_config.is_trusted(&claude::trust::trust_key(&room)),
+            Ok(true)
+        );
     }
 
     #[test]
