@@ -275,8 +275,8 @@ impl Stock {
         let git = self.board.project_git(&project.key).await?;
         let tip = git
             .resolve(
-                Path::new(&project.repo_path),
-                &format!("refs/heads/{}", project.base_branch),
+                Path::new(&project.one_repo().path),
+                &format!("refs/heads/{}", project.one_repo().base_branch),
             )
             .await
             .unwrap_or(None);
@@ -358,7 +358,7 @@ impl Drop for LimitPass<'_> {
 async fn is_ancestor(git: &Git, project: &Project, ancestor: &str, of: &str) -> bool {
     matches!(
         git.run_with_code(
-            Path::new(&project.repo_path),
+            Path::new(&project.one_repo().path),
             &["merge-base", "--is-ancestor", ancestor, of],
         )
         .await,
@@ -369,7 +369,7 @@ async fn is_ancestor(git: &Git, project: &Project, ancestor: &str, of: &str) -> 
 /// How many files differ between commits `from` and `to`; `None` when git can't tell (a commit it can't find).
 async fn changed_files(git: &Git, project: &Project, from: &str, to: &str) -> Option<usize> {
     git.run(
-        Path::new(&project.repo_path),
+        Path::new(&project.one_repo().path),
         &["diff", "--name-only", "-z", from, to],
     )
     .await

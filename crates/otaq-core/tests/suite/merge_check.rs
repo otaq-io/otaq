@@ -72,7 +72,7 @@ fn checkout_status(repo: &Path) -> String {
 async fn a_combination_that_fails_the_check_is_not_merged_and_goes_back_to_the_agent() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     commit(&repo, "test.sh", TEST_SH);
     set_check(&w, "sh test.sh").await;
     let (a, _) = reviewed(&w, "Accent token", "guard", "no emerald\n").await;
@@ -175,7 +175,7 @@ async fn the_restack_request_waits_behind_unsent_text_and_is_typed_once_the_line
 
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     commit(&repo, "test.sh", TEST_SH);
     set_check(&w, "sh test.sh").await;
     let (_a, _) = reviewed(&w, "Accent token", "guard", "no emerald\n").await;
@@ -293,7 +293,7 @@ async fn the_restack_request_waits_behind_a_pasted_line_after_one_backspace() {
 
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     commit(&repo, "test.sh", TEST_SH);
     set_check(&w, "sh test.sh").await;
     let (_a, _) = reviewed(&w, "Accent token", "guard", "no emerald\n").await;
@@ -405,7 +405,7 @@ async fn the_restack_request_waits_behind_a_pasted_line_after_one_backspace() {
 async fn the_check_does_not_run_when_the_target_did_not_move() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let marks = tempfile::tempdir().unwrap();
     let ran = marks.path().join("ran");
     set_check(&w, &format!("touch '{}'", ran.display())).await;
@@ -429,7 +429,7 @@ async fn the_check_does_not_run_when_the_target_did_not_move() {
 async fn no_merge_check_merges_as_today() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     commit(&repo, "test.sh", TEST_SH);
     reviewed(&w, "Accent token", "guard", "no emerald\n").await;
     reviewed(&w, "Card", "card.ts", "bg-emerald-500\n").await;
@@ -471,7 +471,7 @@ async fn on_a_disk_that_cant_clone_the_check_runs_without_a_seeded_build() {
 
 async fn sees_the_variables_and_leaves_nothing_behind(w: TestService) {
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     commit(&repo, ".gitignore", "build/\n");
     let marks = tempfile::tempdir().unwrap();
     let seen = marks.path().join("seen");
@@ -543,7 +543,7 @@ async fn sees_the_variables_and_leaves_nothing_behind(w: TestService) {
 async fn three_failures_in_a_row_stop_turquoise() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let marks = tempfile::tempdir().unwrap();
     set_check(
         &w,
@@ -594,7 +594,7 @@ async fn three_failures_in_a_row_stop_turquoise() {
 async fn a_stopped_check_merges_nothing_and_runs_again_next_time() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let marks = tempfile::tempdir().unwrap();
     let started = marks.path().join("started");
     let release = marks.path().join("release");
@@ -663,7 +663,7 @@ async fn a_stopped_check_merges_nothing_and_runs_again_next_time() {
 async fn two_merges_at_once_check_one_after_the_other() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let marks = tempfile::tempdir().unwrap();
     let dir = marks.path().display().to_string();
     let ticket = naming::ticket_env_var();

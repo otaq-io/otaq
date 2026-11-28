@@ -202,7 +202,7 @@ fn folder_error(
     }
     if code == Some(Refusal::AlreadyAdded.as_str()) {
         let found = projects.iter().enumerate().find(|(_, p)| {
-            folder.starts_with(&p.repo_path) || message.starts_with(&format!("{} ", p.name))
+            folder.starts_with(&p.one_repo().path) || message.starts_with(&format!("{} ", p.name))
         });
         if let Some((i, p)) = found {
             let switch = (i < 9)
@@ -236,8 +236,7 @@ mod tests {
             ProjectInfo {
                 key: "SHOP".into(),
                 name: "shop-web".into(),
-                repo_path: "/code/shop-web".into(),
-                base_branch: "main".into(),
+                repos: vec![otaq_core::repos::RepoInfo::at("/code/shop-web", "main")],
                 agents_working: 0,
                 needs_you: 0,
                 paused_since: None,
@@ -246,8 +245,7 @@ mod tests {
             ProjectInfo {
                 key: "BILL".into(),
                 name: "billing-api".into(),
-                repo_path: "/code/billing-api".into(),
-                base_branch: "main".into(),
+                repos: vec![otaq_core::repos::RepoInfo::at("/code/billing-api", "main")],
                 agents_working: 0,
                 needs_you: 0,
                 paused_since: None,

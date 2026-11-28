@@ -109,7 +109,7 @@ impl Review {
         let ticket_wt = worktree_of(&ticket)?;
         let host_wt = worktree_of(&host)?;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         // With the project's variables: the merge commit and the squash commit run the user's hooks (ENV-02).
         let git = board.project_git(&project.key).await?;
 
@@ -187,7 +187,11 @@ impl Review {
         }
         // The host's branch changed: the early conflict flag of the tickets in Review that merge into the same base.
         if let Err(e) = self
-            .flag_conflicts(&ticket.key.project.to_string(), &repo, ticket.base.branch())
+            .flag_conflicts(
+                &ticket.key.project.to_string(),
+                &repo,
+                ticket.base().branch(),
+            )
             .await
         {
             tracing::warn!(error = %e, "can't test-merge the tickets in Review");
@@ -240,8 +244,8 @@ impl Review {
                 && let Err(e) = self
                     .flag_conflicts(
                         &first.key.project.to_string(),
-                        &PathBuf::from(&project.repo_path),
-                        first.base.branch(),
+                        &PathBuf::from(&project.one_repo().path),
+                        first.base().branch(),
                     )
                     .await
             {
@@ -260,7 +264,7 @@ impl Review {
         let board = &inner.board;
         let branch = branch_of(ticket)?.to_owned();
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         // With the project's variables: `worktree add` runs the user's hooks (ENV-02).
         let git = board.project_git(&project.key).await?;
         let repo_name = repo
@@ -274,16 +278,24 @@ impl Review {
         crate::start::worktree::add_worktree(&git, &repo, &path, &branch)
             .await
             .map_err(|e| BoardError::refused(Refusal::NoWorktree, e.to_string()))?;
-        sqlx::query("UPDATE tickets SET worktree_path = ?, worktree_kept = FALSE WHERE id = ?")
-            .bind(path.display().to_string())
+        let repo_id = project.one_repo().id.clone();
+        let mut tx = board.store().begin_write().await?;
+        sqlx::query("UPDATE tickets SET worktree_kept = FALSE WHERE id = ?")
             .bind(&ticket.id)
-            .execute(board.store().pool())
+            .execute(&mut *tx)
             .await?;
+        crate::repos::tickets::set(
+            &mut *tx,
+            &ticket.id,
+            &repo_id,
+            crate::repos::tickets::Field::Worktree,
+            Some(&path.display().to_string()),
+        )
+        .await?;
+        tx.commit().await?;
 
         // The host's commits come off: only when the branch still stands on the host's at the squash's parent.
-        let Some(base) = board
-            .store()
-            .ticket(&ticket.id)
+        let Some(base) = crate::repos::tickets::row(board.store().pool(), &ticket.id, &repo_id)
             .await?
             .and_then(|row| row.base_sha)
         else {
@@ -337,20 +349,14 @@ impl Review {
 }
 
 fn branch_of(ticket: &Ticket) -> Result<&str, BoardError> {
-    ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.as_deref())
-        .ok_or_else(|| {
-            BoardError::refused(Refusal::NoBranch, format!("{} has no branch", ticket.key))
-        })
+    ticket.branch().ok_or_else(|| {
+        BoardError::refused(Refusal::NoBranch, format!("{} has no branch", ticket.key))
+    })
 }
 
 fn worktree_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
     ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.worktree.as_deref())
+        .worktree()
         .map(PathBuf::from)
         .filter(|w| Path::new(w).is_dir())
         .ok_or_else(|| {

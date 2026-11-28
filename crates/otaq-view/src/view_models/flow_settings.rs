@@ -488,8 +488,7 @@ mod tests {
         ProjectInfo {
             key: key.into(),
             name: name.into(),
-            repo_path: String::new(),
-            base_branch: "main".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(String::new(), "main")],
             agents_working: 0,
             needs_you: 0,
             paused_since: None,

@@ -513,7 +513,7 @@ async fn open_skill(app: &App, params: SkillParams) -> Result<(), RequestError> 
         Reply::Projects(list) => list
             .into_iter()
             .find(|p| p.key == draft.proposal.project)
-            .map(|p| std::path::PathBuf::from(p.repo_path))
+            .map(|p| std::path::PathBuf::from(p.one_repo().path.clone()))
             .ok_or_else(|| RequestError::plain(format!("No project {}", draft.proposal.project)))?,
         _ => return Err(RequestError::plain("project.list answered something else")),
     };

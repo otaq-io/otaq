@@ -156,7 +156,7 @@ async fn the_agent_in_charge_drops_a_working_piece() {
     commit(&worktree, "page.rs", "pub fn page() {}\n");
     std::fs::write(worktree.join("draft.tmp"), "half done").unwrap();
     let project = w.board.project("SHOP").await.unwrap();
-    let repo = Path::new(&project.repo_path);
+    let repo = Path::new(&project.one_repo().path);
     assert!(has_branch(repo, &page.branch));
 
     let answer = drop_piece(&w, &agent, "SHOP-1", 3, "The page moved to its own ticket.").await;

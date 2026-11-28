@@ -54,7 +54,10 @@ fn t(key: &str, place: Place, status: Status, queued_at: i64) -> Ticket {
         priority: Default::default(),
         place,
         status,
-        base: Base::Branch("main".into()),
+        repos: vec![otaq_core::board::tickets::TicketRepoInfo {
+            base: Base::Branch("main".into()),
+            ..Default::default()
+        }],
         base_locked: false,
         depends_on: Vec::new(),
         flags: Flags::default(),
@@ -429,13 +432,7 @@ async fn a_ticket_finishing_product_spec_keeps_its_slot_before_dev() {
         .sessions
         .running_of(&specced.id, SessionKind::Agent)
         .expect("Product spec's agent runs");
-    let worktree = in_product_spec
-        .work
-        .as_ref()
-        .unwrap()
-        .worktree
-        .clone()
-        .unwrap();
+    let worktree = in_product_spec.worktree().unwrap().to_owned();
     let scheduler = Scheduler::new(
         w.board.clone(),
         Arc::new(w.starter.clone()),
@@ -468,10 +465,7 @@ async fn a_ticket_finishing_product_spec_keeps_its_slot_before_dev() {
     scheduler.pass().await.unwrap();
     let in_dev = until(&w, "NOTE-1", Status::Working).await;
     assert_eq!(in_dev.place, Place::stage_of("dev"));
-    assert_eq!(
-        in_dev.work.as_ref().unwrap().worktree.as_deref(),
-        Some(worktree.as_str())
-    );
+    assert_eq!(in_dev.worktree(), Some(worktree.as_str()));
     let dev_session = w
         .sessions
         .running_of(&specced.id, SessionKind::Agent)

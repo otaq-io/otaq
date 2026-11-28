@@ -134,7 +134,7 @@ async fn submit_starts_a_validator_in_the_worktree() {
             .unwrap()
             .is_empty()
     );
-    let worktree = t.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = t.worktree().unwrap().to_owned();
     let worktree = folder_text(&std::fs::canonicalize(worktree).unwrap());
     assert!(
         out.contains(&format!("CWD={worktree}")),
@@ -190,7 +190,7 @@ async fn uncommitted_files_refuse_before_any_validator() {
     let w = world().await;
     w.add_project("shop-web").await;
     let t = working(&w, "Cart totals").await;
-    let worktree = t.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = t.worktree().unwrap().to_owned();
     std::fs::write(std::path::Path::new(&worktree).join("scratch.txt"), "x").unwrap();
     let err = submit(&w, &t).await.unwrap_err();
     assert_eq!(err.refusal(), Some(Refusal::Uncommitted));
@@ -349,7 +349,11 @@ async fn a_pass_enters_review_validated() {
     let entry = after.flags.review_entry.unwrap();
     assert_eq!(entry.to_string(), "Validated · round 1");
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.review_head_sha, head);
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.review_head_sha, head);
     assert!(row.review_entered_at.is_some());
     assert_eq!(
         outcomes(&w, &t).await,
@@ -549,7 +553,7 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 }
 
 fn worktree(t: &Ticket) -> std::path::PathBuf {
-    t.work.as_ref().unwrap().worktree.clone().unwrap().into()
+    t.worktree().unwrap().to_owned().into()
 }
 
 async fn last_outcome(w: &TestService, t: &Ticket) -> Option<String> {

@@ -456,7 +456,7 @@ impl Helpers {
             .board
             .project(ticket.key.project.as_str())
             .await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let git = self.inner.board.git()?;
         let spec = crate::git::diff::DiffSpec::since(&against, &helper.branch);
         let files = git.changed_files(&repo, &spec).await?;
@@ -697,7 +697,7 @@ impl Helpers {
             .board
             .project(ticket.key.project.as_str())
             .await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let git = self.inner.board.project_git(&project.key).await?;
         for helper in &helpers {
             let worktree = Path::new(&helper.worktree);
@@ -737,24 +737,19 @@ fn first_line(text: &str) -> &str {
 
 /// The ticket's branch, where its helpers start from and merge into.
 fn ticket_branch(ticket: &Ticket) -> Result<String, BoardError> {
-    ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.clone())
-        .ok_or_else(|| {
-            BoardError::refused(
-                Refusal::NoBranch,
-                format!("{} has no branch yet", ticket.key),
-            )
-        })
+    ticket.branch().map(str::to_owned).ok_or_else(|| {
+        BoardError::refused(
+            Refusal::NoBranch,
+            format!("{} has no branch yet", ticket.key),
+        )
+    })
 }
 
 /// The ticket's worktree, where helpers merge.
 fn ticket_worktree(ticket: &Ticket) -> Result<PathBuf, BoardError> {
     ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.worktree.clone())
+        .worktree()
+        .map(str::to_owned)
         .map(PathBuf::from)
         .filter(|w| w.is_dir())
         .ok_or_else(|| {

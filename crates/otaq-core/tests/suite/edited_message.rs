@@ -80,7 +80,7 @@ async fn proposal(w: &TestService) -> otaq_core::board::merge::MergeProposal {
 async fn an_edited_merge_message_outlives_a_refusal_and_a_restart_until_it_lands() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, _wt) = reviewed(&w).await;
     let plain = proposal(&w).await;
     assert_eq!(plain.edited, None, "nothing edited yet");

@@ -179,7 +179,7 @@ impl TrackedTimes {
 
 /// The folder name a project's worktrees and warm build go under: its repository folder's name, as in `wt/`.
 pub fn repo_name(project: &Project) -> String {
-    Path::new(&project.repo_path)
+    Path::new(&project.one_repo().path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| project.name.clone())
@@ -1234,7 +1234,7 @@ impl WarmBuilds {
         let git = self.inner.board.project_git(&project.key).await?;
         let (code, _) = git
             .run_with_code(
-                Path::new(&project.repo_path),
+                Path::new(&project.one_repo().path),
                 &["merge-base", "--is-ancestor", &old.base, &record.base],
             )
             .await

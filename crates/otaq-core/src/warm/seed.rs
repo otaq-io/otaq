@@ -254,7 +254,7 @@ impl Seeder {
         {
             Some(found) => found,
             None => {
-                let repo = PathBuf::from(&project.repo_path);
+                let repo = PathBuf::from(&project.one_repo().path);
                 let head = self
                     .seed_from_folder(git, &repo, ticket, worktree, leave_out, Some(project))
                     .await?;

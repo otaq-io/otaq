@@ -203,7 +203,9 @@ fn written_name(dir: &Path) -> Result<String, String> {
 impl Board {
     /// The project's checkout (where a written skill is saved).
     async fn checkout(&self, project: &str) -> Result<PathBuf, BoardError> {
-        Ok(PathBuf::from(self.project(project).await?.repo_path))
+        Ok(PathBuf::from(
+            self.project(project).await?.one_repo().path.clone(),
+        ))
     }
 
     /// The tool `stage` runs on (its model's; `default` is the account's default model's tool). `None` when it can't

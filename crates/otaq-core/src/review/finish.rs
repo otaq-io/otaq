@@ -137,9 +137,8 @@ impl Review {
             .await
             .map_err(|e| BoardError::refused(Refusal::SessionEnded, e.to_string()))?;
         let worktree = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
+            .worktree()
+            .map(str::to_owned)
             .map(PathBuf::from)
             .filter(|w| w.is_dir());
         // The worktree's result waits until the resources are released: a worktree that couldn't be handled

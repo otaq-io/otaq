@@ -176,14 +176,18 @@ impl Moved {
             record_kind(tx, ticket_id, stage, *kind, *result).await?;
         }
         if let Some(approval) = &self.approved {
-            sqlx::query(
-                "UPDATE tickets SET approved_sha = ?, approved_stage_id = ?, approved_at = ? WHERE id = ?",
+            sqlx::query("UPDATE tickets SET approved_stage_id = ?, approved_at = ? WHERE id = ?")
+                .bind(&approval.stage_id)
+                .bind(now_ms())
+                .bind(ticket_id)
+                .execute(&mut **tx)
+                .await?;
+            crate::repos::tickets::set_one(
+                &mut **tx,
+                ticket_id,
+                crate::repos::tickets::Field::Approved,
+                Some(&approval.sha),
             )
-            .bind(&approval.sha)
-            .bind(&approval.stage_id)
-            .bind(now_ms())
-            .bind(ticket_id)
-            .execute(&mut **tx)
             .await?;
         }
         Ok(())

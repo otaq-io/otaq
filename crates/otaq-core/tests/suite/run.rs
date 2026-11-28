@@ -140,7 +140,7 @@ async fn runs_in_the_worktree_with_the_run_port_and_stop_ends_the_process_group(
     let w = TestService::start().await;
     w.add_project("shop-web").await;
     let (t, port) = started(&w, "Price table", 23_100..=23_199).await;
-    let worktree = t.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = t.worktree().unwrap().to_owned();
     set_run_command(
         &w,
         on_platform(
@@ -381,7 +381,7 @@ async fn a_local_merge_stops_it_as_done() {
     w.add_project("shop-web").await;
     set_run_command(&w, "sleep 30").await;
     let (t, _) = started(&w, "Checkout API", 23_600..=23_699).await;
-    let worktree = t.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = t.worktree().unwrap().to_owned();
     commit(std::path::Path::new(&worktree), "api.ts", "api\n");
     w.force_status(&t, Status::WaitingForYou).await;
     let key = t.key.to_string();
@@ -409,7 +409,7 @@ async fn park_stops_the_run_and_frees_its_port() {
     .await;
     w.add_project("shop-web").await;
     let (t, port) = started(&w, "Price table", 23_700..=23_799).await;
-    let worktree = t.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = t.worktree().unwrap().to_owned();
     // A dev server that holds the Run port.
     set_run_command(
         &w,

@@ -96,13 +96,13 @@ pub async fn current_project(
         return Ok(None);
     };
     let repo_of = |p: &ProjectInfo| {
-        let repo = PathBuf::from(&p.repo_path);
+        let repo = PathBuf::from(&p.one_repo().path);
         otaq_core::paths::canonical(&repo).unwrap_or(repo)
     };
     let inside = projects
         .iter()
         .filter(|p| cwd.starts_with(repo_of(p)))
-        .max_by_key(|p| p.repo_path.len());
+        .max_by_key(|p| p.one_repo().path.len());
     // A git worktree of a project's repository elsewhere (`git worktree add ../experiment`, #43): the repository
     // whose `.git` is its common dir.
     let found = inside.or_else(|| {

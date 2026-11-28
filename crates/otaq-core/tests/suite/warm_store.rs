@@ -177,7 +177,7 @@ async fn warm_builds_are_on_by_default_on_any_disk() {
 async fn replace_keeps_the_first_and_newer_builds_and_drops_older_ones() {
     let w = world(true).await;
     let shop = w.add_project("shop-web").await;
-    let repo = Path::new(&shop.repo_path);
+    let repo = Path::new(&shop.one_repo().path);
     let first = head(repo);
     commit(repo, "a.txt", "a");
     let second = head(repo);
@@ -248,7 +248,7 @@ async fn replace_keeps_the_first_and_newer_builds_and_drops_older_ones() {
 async fn clear_waits_for_a_running_copy_then_clears() {
     let w = world(true).await;
     let shop = w.add_project("shop-web").await;
-    let base = head(Path::new(&shop.repo_path));
+    let base = head(Path::new(&shop.one_repo().path));
     keep(&w, &shop, &base, "SHOP-20", "built").await;
     let c = client(&w).await;
     let mut events = w.events.subscribe();
@@ -327,7 +327,7 @@ async fn clear_waits_for_a_running_copy_then_clears() {
 async fn turning_the_switch_off_clears_the_warm_build() {
     let w = world(true).await;
     let shop = w.add_project("shop-web").await;
-    let base = head(Path::new(&shop.repo_path));
+    let base = head(Path::new(&shop.one_repo().path));
     keep(&w, &shop, &base, "SHOP-20", "built").await;
     let c = client(&w).await;
     let mut events = w.events.subscribe();
@@ -358,7 +358,7 @@ async fn turning_the_switch_off_clears_the_warm_build() {
 async fn warm_list_shows_each_build_with_or_without_a_record() {
     let w = world(true).await;
     let shop = w.add_project("shop-web").await;
-    let base = head(Path::new(&shop.repo_path));
+    let base = head(Path::new(&shop.one_repo().path));
     keep(&w, &shop, &base, "SHOP-21", "12345").await;
     // A folder no project owns, without a record, and the store's own folders, which never list.
     let warm = w.data.warm_dir();
@@ -488,7 +488,7 @@ async fn old_warm_builds_are_thrown_away_at_start() {
         "no build left to seed from"
     );
     // The next build kept makes a stock of today's format, which the next start leaves.
-    let base = head(Path::new(&shop.repo_path));
+    let base = head(Path::new(&shop.one_repo().path));
     assert_eq!(
         keep(&w, &shop, &base, "SHOP-31", "new").await,
         Added::Kept { entry: 0 }
@@ -545,7 +545,7 @@ async fn trash_is_emptied_in_the_background_and_at_start() {
 
     // At work: every older build replaced goes the same way.
     let shop = w.add_project("shop-web").await;
-    let repo = Path::new(&shop.repo_path);
+    let repo = Path::new(&shop.one_repo().path);
     keep(&w, &shop, &head(repo), "SHOP-21", "first").await;
     commit(repo, "a.txt", "a");
     keep(&w, &shop, &head(repo), "SHOP-22", "second").await;
@@ -581,7 +581,7 @@ async fn half_made_entries_are_removed_at_start() {
 async fn two_claims_on_one_entry_get_one_winner() {
     let w = world(true).await;
     let shop = w.add_project("shop-web").await;
-    let base = head(Path::new(&shop.repo_path));
+    let base = head(Path::new(&shop.one_repo().path));
     keep(&w, &shop, &base, "SHOP-20", "built").await;
     let [entry]: [_; 1] = w.warm.entries(&shop).await.try_into().unwrap();
     assert_eq!(entry.n, 0);
@@ -622,7 +622,7 @@ async fn two_claims_on_one_entry_get_one_winner() {
     );
 
     // An entry read before a replace moved it to the trash can't be claimed after.
-    let repo = Path::new(&shop.repo_path);
+    let repo = Path::new(&shop.one_repo().path);
     commit(repo, "a.txt", "a");
     keep(&w, &shop, &head(repo), "SHOP-23", "newer").await;
     assert!(!entry.path.exists());
@@ -635,7 +635,7 @@ async fn two_claims_on_one_entry_get_one_winner() {
 async fn clear_waits_for_a_claimed_entry() {
     let w = world(true).await;
     let shop = w.add_project("shop-web").await;
-    let base = head(Path::new(&shop.repo_path));
+    let base = head(Path::new(&shop.one_repo().path));
     keep(&w, &shop, &base, "SHOP-20", "built").await;
     let c = client(&w).await;
     let mut events = w.events.subscribe();

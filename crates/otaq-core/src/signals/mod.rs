@@ -538,17 +538,47 @@ impl Signals {
 
     /// The hook's session as stored: its tool, and what the adapter may need (its tool id and working folder).
     async fn stored_session(&self, session: &str) -> Result<StoredSession, BoardError> {
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT s.tool, s.tool_session_id, COALESCE(h.worktree, t.worktree_path, p.repo_path) FROM sessions s
-             LEFT JOIN tickets t ON t.id = s.ticket_id LEFT JOIN projects p ON p.id = s.project_id
-             LEFT JOIN helpers h ON h.session_id = s.id
-             WHERE s.id = ?",
-        )
-        .bind(session)
-        .fetch_optional(self.inner.board.store().pool())
-        .await?;
-        let Some((tool, tool_id, cwd)) = row else {
+        let pool = self.inner.board.store().pool();
+        // The tool, its session id, a helper's worktree, the ticket and the project.
+        type Row = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<Row> =
+            sqlx::query_as(
+                "SELECT s.tool, s.tool_session_id, h.worktree, s.ticket_id, s.project_id FROM sessions s
+                 LEFT JOIN helpers h ON h.session_id = s.id
+                 WHERE s.id = ?",
+            )
+            .bind(session)
+            .fetch_optional(pool)
+            .await?;
+        let Some((tool, tool_id, helper, ticket, project)) = row else {
             return Ok(StoredSession::default());
+        };
+        // A helper's worktree, else its ticket's, else the project's repo.
+        let cwd = match helper {
+            Some(worktree) => Some(worktree),
+            None => {
+                let ticket_worktree = match &ticket {
+                    Some(id) => crate::repos::tickets::one_of_ticket(pool, id)
+                        .await?
+                        .and_then(|r| r.worktree_path),
+                    None => None,
+                };
+                match (ticket_worktree, &project) {
+                    (Some(worktree), _) => Some(worktree),
+                    (None, Some(project)) => crate::repos::list(pool, project)
+                        .await?
+                        .into_iter()
+                        .next()
+                        .map(|r| r.path),
+                    (None, None) => None,
+                }
+            }
         };
         Ok(StoredSession {
             tool: tool.and_then(|t| t.parse().ok()),

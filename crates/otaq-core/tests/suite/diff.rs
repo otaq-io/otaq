@@ -19,7 +19,7 @@ async fn a_branch_shows_every_kind_of_change_against_its_base_sha() {
     let base_before = git(&f.repo(), &["rev-parse", "main"]);
     // Pretend those three were already on the base: move base_sha to the branch's current head.
     let head = git(&wt, &["rev-parse", "HEAD"]);
-    sqlx::query("UPDATE tickets SET base_sha = ? WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET base_sha = ? WHERE ticket_id = ?")
         .bind(&head)
         .bind(&t.id)
         .execute(f.board.store().pool())
@@ -152,10 +152,7 @@ async fn a_branch_rebased_outside_otaq_counts_from_its_new_base() {
     assert_eq!(diff.base_sha, main);
     assert_ne!(diff.base_sha, started_on);
     let ticket = f.board.ticket("SHOP-1").await.unwrap();
-    assert_eq!(
-        ticket.work.as_ref().unwrap().base_sha.as_deref(),
-        Some(main.as_str())
-    );
+    assert_eq!(ticket.base_sha(), Some(main.as_str()));
     assert_eq!(f.board.commits_beyond_base(&ticket).await.unwrap(), 2);
     let view = f.board.pr_flow_view("SHOP-1").await.unwrap();
     assert_eq!(view.commits.len(), 2);

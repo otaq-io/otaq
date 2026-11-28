@@ -49,7 +49,7 @@ impl Review {
     /// test merge's flag is tested again; one that still conflicts goes back to its agent, a clean one loses the flag.
     pub async fn hand_back_held(&self, project: &str) -> Result<(), BoardError> {
         let board = &self.inner.board;
-        let repo = PathBuf::from(board.project(project).await?.repo_path);
+        let repo = PathBuf::from(board.project(project).await?.one_repo().path.clone());
         for ticket in board.tickets(project).await? {
             if !waits_in_review(&ticket)
                 || board

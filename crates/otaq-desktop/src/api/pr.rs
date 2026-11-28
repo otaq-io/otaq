@@ -184,7 +184,7 @@ pub async fn open(app: &App, params: OpenParams) -> Result<Answer, RequestError>
     }
     // The flow delivers either way: the dialog offers merging instead (useful while the provider isn't set up).
     if board_flow.delivery.delivers == otaq_core::flow::Delivers::Either {
-        model.merge_instead = Some(ticket.base.branch().to_owned());
+        model.merge_instead = Some(ticket.base().branch().to_owned());
     }
     let not_logged_in = matches!(model.stage, Stage::NotLoggedIn { .. });
     app.pr_dialogs

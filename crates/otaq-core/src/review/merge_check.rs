@@ -78,12 +78,12 @@ async fn run(
         .work
         .as_ref()
         .filter(|w| w.build_state == BuildState::Present)
-        .and_then(|w| w.worktree.as_deref())
+        .and_then(|_| ticket.worktree())
         .map(Path::new);
     let seeded = seeder
         .seed_scratch(board, git, project, &key, own_build, scratch)
         .await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     if let Err(e) = crate::start::setup::copy_env_files(&repo, scratch, &settings.env_files) {
         tracing::warn!(ticket = %key, error = %e, "can't copy the env files for the merge check");
     }

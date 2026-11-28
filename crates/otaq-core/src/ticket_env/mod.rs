@@ -213,15 +213,21 @@ impl TicketEnv {
             tracing::debug!(ticket = %ticket.key, state = state.as_str(), "the build was freed: nothing to keep");
         }
         let git = board.project_git(&project.key).await?;
-        crate::review::finish::remove_worktree(&git, Path::new(&project.repo_path), worktree)
+        crate::review::finish::remove_worktree(&git, Path::new(&project.one_repo().path), worktree)
             .await?;
         sqlx::query(
-            "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE, build_state = ?, build_problem = NULL
-             WHERE id = ?",
+            "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL WHERE id = ?",
         )
         .bind(BuildState::Present.as_str())
         .bind(&ticket.id)
         .execute(board.store().pool())
+        .await?;
+        crate::repos::tickets::set_all(
+            board.store().pool(),
+            &ticket.id,
+            crate::repos::tickets::Field::Worktree,
+            None,
+        )
         .await?;
         Ok(())
     }

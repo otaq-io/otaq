@@ -123,7 +123,7 @@ async fn approve_at_spec_review(w: &TestService, t: &Ticket) {
 }
 
 async fn approved_sha(w: &TestService, t: &Ticket) -> Option<String> {
-    sqlx::query_scalar("SELECT approved_sha FROM tickets WHERE id = ?")
+    sqlx::query_scalar("SELECT approved_sha FROM ticket_repos WHERE ticket_id = ?")
         .bind(&t.id)
         .fetch_one(w.board.store().pool())
         .await
@@ -215,7 +215,7 @@ async fn the_base_merged_in_after_the_approval_stays_out() {
     let w = world().await;
     let (t, wt) = spec_written(&w).await;
     approve_at_spec_review(&w, &t).await;
-    let repo = PathBuf::from(w.board.project("SHOP").await.unwrap().repo_path);
+    let repo = PathBuf::from(&w.board.project("SHOP").await.unwrap().one_repo().path);
     commit(&repo, "main.txt", "on main\n");
     git(&wt, &["merge", "--quiet", "--no-edit", "main"]);
     commit(&wt, "version.txt", "0.3\n");
@@ -242,7 +242,7 @@ async fn a_base_merge_that_conflicts_with_the_approval_starts_at_the_approved_co
     approve_at_spec_review(&w, &t).await;
     // Dev and main both write the same README: the branch merges main cleanly, the approved commit wouldn't.
     commit(&wt, "README.md", "# shop v2\n");
-    let repo = PathBuf::from(w.board.project("SHOP").await.unwrap().repo_path);
+    let repo = PathBuf::from(&w.board.project("SHOP").await.unwrap().one_repo().path);
     std::fs::write(repo.join("main.txt"), "on main\n").unwrap();
     git(&repo, &["add", "main.txt"]);
     commit(&repo, "README.md", "# shop v2\n");
@@ -380,7 +380,8 @@ async fn reopen_clears_the_approval() {
     w.force_status(&t, Status::ClosedNotMerged).await;
     w.board.reopen(&t.key.to_string(), &me()).await.unwrap();
     let row: (Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
-        "SELECT approved_sha, approved_stage_id, approved_at FROM tickets WHERE id = ?",
+        "SELECT r.approved_sha, t.approved_stage_id, t.approved_at
+         FROM tickets t JOIN ticket_repos r ON r.ticket_id = t.id WHERE t.id = ?",
     )
     .bind(&t.id)
     .fetch_one(w.board.store().pool())

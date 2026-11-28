@@ -1545,7 +1545,7 @@ async fn request(
 ) -> LaunchRequest {
     LaunchRequest {
         role,
-        cwd: std::path::PathBuf::from(&project.repo_path),
+        cwd: std::path::PathBuf::from(&project.one_repo().path),
         project: project.key.clone(),
         ticket: None,
         port: 0,

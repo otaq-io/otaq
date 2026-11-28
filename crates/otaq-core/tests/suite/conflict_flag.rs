@@ -79,7 +79,7 @@ fn state(repo: &Path) -> (String, String, Vec<String>) {
 /// SHOP-1 and SHOP-2 edit the same line of `lib/pricing.ts`; SHOP-3 another file. All three wait in Review.
 async fn three_in_review(w: &TestService) -> (Ticket, Ticket, Ticket) {
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     std::fs::create_dir_all(repo.join("lib")).unwrap();
     commit(&repo, "lib/pricing.ts", "base\n");
     let (shop1, _) = reviewed(w, "Checkout API", "lib/pricing.ts", "from SHOP-1\n").await;
@@ -190,7 +190,7 @@ async fn the_conflict_says_what_moved_on_the_target() {
     );
     // A commit made on main by hand names itself.
     let project = w.board.project("SHOP").await.unwrap();
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     commit(&repo, "lib/pricing.ts", "by hand\n");
     let by_hand = git(&repo, &["rev-parse", "--short=7", "HEAD"]);
     let conflict = w.board.conflict_details(&back).await.unwrap().unwrap();
@@ -216,7 +216,7 @@ async fn the_conflict_says_what_moved_on_the_target() {
 async fn a_ticket_whose_pr_is_open_keeps_only_the_flag() {
     let w = world().await;
     let (_, shop2, _) = three_in_review(&w).await;
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&shop2.id)
         .execute(w.board.store().pool())
         .await
@@ -297,12 +297,12 @@ async fn the_third_conflict_in_a_row_stops_it() {
 async fn the_flag_clears_when_the_next_test_merge_is_clean() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     std::fs::create_dir_all(repo.join("lib")).unwrap();
     commit(&repo, "lib/pricing.ts", "base\n");
     reviewed(&w, "Checkout API", "lib/pricing.ts", "from SHOP-1\n").await;
     let (shop2, wt2) = reviewed(&w, "Price table", "lib/pricing.ts", "from SHOP-2\n").await;
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&shop2.id)
         .execute(w.board.store().pool())
         .await
@@ -325,7 +325,7 @@ async fn the_flag_clears_when_the_next_test_merge_is_clean() {
 async fn the_test_merge_changes_no_worktree_index_branch_or_ref() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     std::fs::create_dir_all(repo.join("lib")).unwrap();
     commit(&repo, "lib/pricing.ts", "base\n");
     let (_, wt) = reviewed(&w, "Price table", "lib/pricing.ts", "ticket\n").await;

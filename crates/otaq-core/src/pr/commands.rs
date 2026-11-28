@@ -95,16 +95,18 @@ impl Board {
                 ),
             )
         })?;
+        let repo = ticket
+            .one_repo()
+            .map(|r| r.repo.clone())
+            .ok_or_else(|| BoardError::NotFound(key.to_owned()))?;
         let mut tx = self.store().begin_write().await?;
-        sqlx::query(
-            "UPDATE tickets SET pr_url = ?, pr_number = ?, branch_pushed = TRUE, updated_at = ? WHERE id = ?",
-        )
-        .bind(url)
-        .bind(i64::from(number))
-        .bind(now_ms())
-        .bind(&ticket.id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE tickets SET branch_pushed = TRUE, updated_at = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(&ticket.id)
+            .execute(&mut *tx)
+            .await?;
+        crate::repos::tickets::set_pr(&mut *tx, &ticket.id, &repo, url, Some(i64::from(number)))
+            .await?;
         record_event(
             &mut tx,
             &ticket.id,
@@ -130,7 +132,10 @@ impl Board {
         let Some(row) = self.store().ticket(&ticket.id).await? else {
             return Err(BoardError::NotFound(key.to_owned()));
         };
-        let Some(current) = row.branch_name.clone() else {
+        let Some(repo_row) = ticket.one_repo() else {
+            return Err(BoardError::NotFound(key.to_owned()));
+        };
+        let Some(current) = repo_row.branch.clone() else {
             return Err(BoardError::refused(
                 Refusal::NoBranch,
                 format!(
@@ -151,7 +156,12 @@ impl Board {
         if name == current {
             return Ok(ticket);
         }
-        let repo = self.project(ticket.key.project.as_str()).await?.repo_path;
+        let repo = self
+            .project(ticket.key.project.as_str())
+            .await?
+            .one_repo()
+            .path
+            .clone();
         let git = self.git()?;
         if git
             .resolve(Path::new(&repo), &format!("refs/heads/{name}"))
@@ -166,12 +176,19 @@ impl Board {
         git.run(Path::new(&repo), &["branch", "-m", &current, name])
             .await?;
         let mut tx = self.store().begin_write().await?;
-        sqlx::query("UPDATE tickets SET branch_name = ?, updated_at = ? WHERE id = ?")
-            .bind(name)
+        sqlx::query("UPDATE tickets SET updated_at = ? WHERE id = ?")
             .bind(now_ms())
             .bind(&ticket.id)
             .execute(&mut *tx)
             .await?;
+        crate::repos::tickets::set(
+            &mut *tx,
+            &ticket.id,
+            &repo_row.repo,
+            crate::repos::tickets::Field::Branch,
+            Some(name),
+        )
+        .await?;
         record_event(
             &mut tx,
             &ticket.id,

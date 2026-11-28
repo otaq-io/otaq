@@ -82,7 +82,7 @@ async fn in_review(w: &TestService, pr: Option<i64>) -> (Ticket, AgentShell) {
     let worktree = w.start_worktree(&t).await;
     commit(&worktree, "api.ts", "retry\n");
     if let Some(n) = pr {
-        sqlx::query("UPDATE tickets SET pr_number = ? WHERE id = ?")
+        sqlx::query("UPDATE ticket_repos SET pr_number = ? WHERE ticket_id = ?")
             .bind(n)
             .bind(&t.id)
             .execute(w.board.store().pool())

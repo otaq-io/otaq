@@ -160,14 +160,14 @@ impl Board {
         if conflict.files.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(branch) = ticket.work.as_ref().and_then(|w| w.branch.clone()) else {
+        let Some(branch) = ticket.branch().map(str::to_owned) else {
             return Ok(Vec::new());
         };
         let Some(row) = self.store.ticket(&ticket.id).await? else {
             return Ok(Vec::new());
         };
         let project = self.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&project.one_repo().path);
         let git = self.git()?;
         let base = git
             .run(repo, &["merge-base", &conflict.target, &branch])
@@ -185,13 +185,21 @@ impl Board {
         let log = git.run(repo, &args).await?;
         let mut moved: Vec<Moved> = Vec::new();
         for (sha, files) in parse_log(&log) {
-            let merged: Option<(i64,)> = sqlx::query_as(
-                "SELECT number FROM tickets WHERE project_id = ? AND merge_commit_sha = ?",
+            let merged: Option<(i64,)> = match crate::repos::tickets::ticket_with_merge_commit(
+                self.store.pool(),
+                &row.project_id,
+                &sha,
             )
-            .bind(&row.project_id)
-            .bind(&sha)
-            .fetch_optional(self.store.pool())
-            .await?;
+            .await?
+            {
+                Some(id) => {
+                    sqlx::query_as("SELECT number FROM tickets WHERE id = ?")
+                        .bind(id)
+                        .fetch_optional(self.store.pool())
+                        .await?
+                }
+                None => None,
+            };
             let by = match merged {
                 Some((number,)) => format!("{}-{number}", ticket.key.project),
                 None => sha.chars().take(7).collect(),

@@ -70,7 +70,7 @@ async fn the_project_terminal_creates_backlog_tickets_as_the_user() {
     )
     .await;
     assert_eq!(code, 0);
-    let repo = otaq_core::paths::canonical(std::path::Path::new(&project.repo_path)).unwrap();
+    let repo = otaq_core::paths::canonical(std::path::Path::new(&project.one_repo().path)).unwrap();
     assert!(out.contains(repo.to_str().unwrap()), "{out}");
     assert!(out.contains("ticket=[]"), "{out}");
 

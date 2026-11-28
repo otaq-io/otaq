@@ -681,7 +681,7 @@ impl Board {
         let stage = match &choice.to {
             DropOn::Board(DropTarget::Backlog) => {
                 return Ok(MoveWrite::Park {
-                    has_work: ticket.work.as_ref().is_some_and(|w| w.branch.is_some()),
+                    has_work: ticket.branch().is_some(),
                     removed: planned.stage_name.clone(),
                 });
             }

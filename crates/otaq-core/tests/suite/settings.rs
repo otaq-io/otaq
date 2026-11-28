@@ -186,7 +186,7 @@ async fn project_values_round_trip_with_the_projects_notes() {
 #[tokio::test]
 async fn invalid_values_are_stored_and_flagged_and_the_repo_is_untouched() {
     let f = Fixture::shop().await;
-    let repo = std::path::PathBuf::from(f.board.project("SHOP").await.unwrap().repo_path);
+    let repo = std::path::PathBuf::from(&f.board.project("SHOP").await.unwrap().one_repo().path);
     std::fs::write(repo.join(".env.local"), "A=1\n").unwrap();
     let before = (
         snapshot(&repo),

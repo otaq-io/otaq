@@ -137,6 +137,7 @@ mod quiet_turn_ends;
 mod read_gate;
 mod reconcile;
 mod reopen;
+mod repos;
 mod resume;
 mod resume_carry_on;
 mod run;

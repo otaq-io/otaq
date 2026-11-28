@@ -1296,7 +1296,7 @@ impl Board {
                 .ok()
                 .and_then(|p| p.provider)
                 .map(|p| p.name());
-            let mut found = warnings(&file.flow, &project.base_branch, provider);
+            let mut found = warnings(&file.flow, &project.one_repo().base_branch, provider);
             found.extend(model_warnings(&file, models));
             found.extend(self.skill_warnings(&project.key, &file).await);
             found

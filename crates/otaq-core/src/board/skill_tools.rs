@@ -264,14 +264,12 @@ impl Board {
     ) -> Result<(Homes, ProjectFolders), BoardError> {
         let project = self.project(project).await?;
         let homes = self.skill_homes(Some(&project.id)).await;
-        let checkout = PathBuf::from(&project.repo_path);
-        let mut base = project.base_branch.clone();
+        let checkout = PathBuf::from(&project.one_repo().path);
+        let mut base = project.one_repo().base_branch.clone();
         if let Some(key) = ticket {
             let ticket = self.ticket(key).await?;
             let worktree = ticket
-                .work
-                .as_ref()
-                .and_then(|work| work.worktree.as_deref())
+                .worktree()
                 .map(PathBuf::from)
                 .filter(|path| path.is_dir());
             if let Some(worktree) = worktree {
@@ -284,7 +282,7 @@ impl Board {
                     },
                 ));
             }
-            ticket.base.branch().clone_into(&mut base);
+            ticket.base().branch().clone_into(&mut base);
         }
         let committed = self.committed_skills(&checkout, &base).await;
         Ok((

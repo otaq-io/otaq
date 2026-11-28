@@ -124,7 +124,7 @@ pub fn readiness(ticket: &Ticket, tickets: &[Ticket]) -> ReadyState {
         return ReadyState::ParentClosed { parents: closed };
     }
     for parent in parents {
-        if parent.status == Status::Merged && parent.base == ticket.base {
+        if parent.status == Status::Merged && parent.base() == ticket.base() {
             continue;
         }
         waiting.push(WaitingParent {
@@ -178,7 +178,7 @@ pub fn project_readiness(tickets: &[Ticket]) -> Vec<Readiness> {
                 .depends_on
                 .iter()
                 .filter_map(|key| tickets.iter().find(|p| &p.key == key))
-                .filter(|p| p.status != Status::Merged || p.base != t.base)
+                .filter(|p| p.status != Status::Merged || p.base() != t.base())
                 .map(|p| WaitingParent {
                     key: p.key.clone(),
                     status: p.status,
@@ -221,7 +221,10 @@ mod tests {
             priority: Default::default(),
             place: crate::domain::Place::of(status, None, None),
             status,
-            base: Base::Branch("main".into()),
+            repos: vec![crate::board::tickets::TicketRepoInfo {
+                base: Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: false,
             depends_on: Vec::new(),
             flags: Flags::default(),
@@ -375,7 +378,7 @@ mod tests {
     #[test]
     fn a_parent_merged_into_another_base_does_not_count() {
         let mut board = chain(Status::Merged, Status::Merged);
-        board[1].base = Base::Branch("release/2.3".into());
+        board[1].repos[0].base = Base::Branch("release/2.3".into());
         assert_eq!(
             reason_of("SHOP-20", &board).unwrap(),
             "waits for SHOP-18 to merge"

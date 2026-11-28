@@ -125,15 +125,19 @@ impl Board {
                 base_branch,
             })
             .await?;
-        tracing::info!(key = %project.key, repo = %project.repo_path, "project added");
-        let trust = self.trust.record(&project.key, &project.repo_path).await;
+        tracing::info!(key = %project.key, repo = %project.one_repo().path, "project added");
+        let trust = self
+            .trust
+            .record(&project.key, &project.one_repo().path)
+            .await;
         Ok((project, trust))
     }
 
     /// The project repository's local and remote branches (read only).
     pub async fn branches(&self, key: &str) -> Result<Branches, BoardError> {
         let project = self.project(key).await?;
-        self.repo_branches(Path::new(&project.repo_path)).await
+        self.repo_branches(Path::new(&project.one_repo().path))
+            .await
     }
 
     /// A repository's local and remote-tracking branches, as they are (nothing is fetched).
@@ -185,7 +189,7 @@ impl Board {
         };
         let base_branch = match &update.base_branch {
             Some(b) => non_empty_branch(b)?,
-            None => project.base_branch.clone(),
+            None => project.one_repo().base_branch.clone(),
         };
         self.store
             .update_project(&project.id, &name, &base_branch)
@@ -198,7 +202,7 @@ impl Board {
     pub async fn remove_project(&self, key: &str) -> Result<(), BoardError> {
         let project = self.project(key).await?;
         self.store.delete_project(&project.id).await?;
-        tracing::info!(key = %project.key, repo = %project.repo_path, "project removed");
+        tracing::info!(key = %project.key, repo = %project.one_repo().path, "project removed");
         Ok(())
     }
 

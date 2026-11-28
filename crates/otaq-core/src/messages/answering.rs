@@ -94,7 +94,7 @@ impl Messages {
     async fn worktree_path(&self, ticket: &Ticket) -> Result<PathBuf, BoardError> {
         let board = &self.inner.board;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let repo_name = repo
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -271,28 +271,29 @@ impl Messages {
         let conversation = self.stored_conversation(target).await?.ok_or_else(|| {
             BoardError::refused(Refusal::SessionEnded, no_longer_available(&target.key))
         })?;
-        let row = board
-            .store()
-            .ticket(&target.id)
+        let row = crate::repos::tickets::one_of_ticket(board.store().pool(), &target.id)
             .await?
             .ok_or_else(|| BoardError::NotFound(target.key.to_string()))?;
-        let branch = row.branch_name.ok_or_else(|| {
+        let branch = row.branch_name.clone().ok_or_else(|| {
             BoardError::refused(
                 Refusal::NoBranch,
                 format!("{} has no branch to answer from", target.key),
             )
         })?;
         let project = board.project(target.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let path = self.worktree_path(target).await?;
         crate::start::worktree::add_worktree(board.git()?, &repo, &path, &branch)
             .await
             .map_err(|e| BoardError::refused(Refusal::NoWorktree, e.to_string()))?;
-        sqlx::query("UPDATE tickets SET worktree_path = ? WHERE id = ?")
-            .bind(path.display().to_string())
-            .bind(&target.id)
-            .execute(board.store().pool())
-            .await?;
+        crate::repos::tickets::set(
+            board.store().pool(),
+            &target.id,
+            &row.repo_id,
+            crate::repos::tickets::Field::Worktree,
+            Some(&path.display().to_string()),
+        )
+        .await?;
         // Answer resumes the finished session with its own stored tool, model and named agent (Q-D).
         let runs_on = RunsOn::resumed(&conversation);
         // Otaq's answer skill by its name; nothing is written into the worktree (T2).
@@ -390,16 +391,23 @@ impl Messages {
             let project = board.project(ticket.key.project.as_str()).await?;
             crate::review::finish::remove_worktree(
                 &board.project_git(&project.key).await?,
-                std::path::Path::new(&project.repo_path),
+                std::path::Path::new(&project.one_repo().path),
                 &path,
             )
             .await?;
-            sqlx::query(
-                "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE WHERE id = ?",
+            let mut tx = board.store().begin_write().await?;
+            sqlx::query("UPDATE tickets SET worktree_kept = FALSE WHERE id = ?")
+                .bind(&ticket.id)
+                .execute(&mut *tx)
+                .await?;
+            crate::repos::tickets::set_all(
+                &mut *tx,
+                &ticket.id,
+                crate::repos::tickets::Field::Worktree,
+                None,
             )
-            .bind(&ticket.id)
-            .execute(board.store().pool())
             .await?;
+            tx.commit().await?;
         } else {
             sqlx::query("UPDATE tickets SET worktree_kept = TRUE WHERE id = ?")
                 .bind(&ticket.id)

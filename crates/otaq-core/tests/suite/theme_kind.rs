@@ -65,7 +65,7 @@ async fn spawn(
             ticket,
             program,
             args,
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: [("PATH".to_owned(), path_without_build_folders())]
                 .into_iter()
                 .chain(env)
@@ -197,7 +197,7 @@ async fn an_agent_session_keeps_the_theme_its_launch_read() {
                     file.display()
                 ),
             ],
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![("PATH".to_owned(), path_without_build_folders())],
             size: TerminalSize::default(),
             tool: None,

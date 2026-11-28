@@ -202,7 +202,7 @@ async fn a_successful_start_leaves_the_ticket_working() {
     let t = s.f.ticket("SHOP-1").await;
     assert_eq!(t.status, Status::Working);
     assert_eq!(t.start_problem, None);
-    let work = t.work.clone().unwrap();
+    let work = t.one_repo().cloned().unwrap();
     let worktree = PathBuf::from(work.worktree.unwrap());
     assert_eq!(
         worktree,
@@ -218,7 +218,8 @@ async fn a_successful_start_leaves_the_ticket_working() {
         work.base_sha,
         Some(git(&repo(&s.f), &["rev-parse", "main"]))
     );
-    let (agent, run) = (work.agent_port.unwrap(), work.app_ports[0].port);
+    let ports = t.work.clone().unwrap();
+    let (agent, run) = (ports.agent_port.unwrap(), ports.app_ports[0].port);
     assert_ne!(agent, run);
 
     // Otaq's status line (USG-04) and the theme's kind (d0117 point 4): a settings file in the data folder, never
@@ -318,7 +319,7 @@ async fn a_failed_setup_is_start_interrupted_and_retry_runs_it_all_again() {
     assert!(!worktree.exists());
     assert!(!registered(&s.f, &worktree));
     assert!(!branch_exists(&s.f, "otaq/SHOP-1"));
-    assert_eq!(after.work.as_ref().and_then(|w| w.worktree.clone()), None);
+    assert_eq!(after.worktree().map(str::to_owned), None);
     assert!(s.sessions.running_of(&t.id, SessionKind::Agent).is_none());
     assert_eq!(after.work.as_ref().and_then(|w| w.agent_port), None);
     let log = std::fs::read_to_string(s.data.setup_log_path("SHOP-1").unwrap()).unwrap();
@@ -445,9 +446,12 @@ async fn a_failed_launch_keeps_the_ready_worktree_and_retry_only_launches() {
     );
     assert!(registered(&f, &worktree));
     assert!(branch_exists(&f, "otaq/SHOP-1"));
-    let row = f.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.branch_name.as_deref(), Some("otaq/SHOP-1"));
-    assert!(row.worktree_path.is_some());
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(f.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.branch_name.as_deref(), Some("otaq/SHOP-1"));
+    assert!(row_repo.worktree_path.is_some());
     assert_eq!((runs(&hooks), runs(&setups)), (1, 1));
 
     // Retry start reuses it and only launches: no post-checkout, no setup again.
@@ -524,9 +528,12 @@ async fn a_post_checkout_refusal_leaves_nothing_and_retry_runs_the_hook_again() 
         !branch_exists(&s.f, "otaq/SHOP-1"),
         "the new branch is gone"
     );
-    let row = s.f.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.worktree_path, None);
-    assert_eq!(row.branch_name, None);
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(s.f.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.worktree_path, None);
+    assert_eq!(row_repo.branch_name, None);
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
 
     s.starter.retry("SHOP-1", &me()).await.unwrap();
@@ -702,8 +709,11 @@ async fn a_hanging_post_checkout_is_stopped_and_leaves_nothing() {
         !branch_exists(&s.f, "otaq/SHOP-1"),
         "the new branch is gone"
     );
-    let row = s.f.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.worktree_path, None);
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(s.f.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.worktree_path, None);
 
     std::fs::remove_file(&hook).unwrap();
     s.starter.retry("SHOP-1", &me()).await.unwrap();
@@ -741,12 +751,14 @@ async fn a_failed_start_keeps_a_branch_it_did_not_make() {
         &["worktree", "remove", &scratch.display().to_string()],
     );
     let earlier = git(&repo(&s.f), &["rev-parse", "otaq/SHOP-1"]);
-    sqlx::query("UPDATE tickets SET branch_name = 'otaq/SHOP-1', base_sha = ? WHERE id = ?")
-        .bind(&main)
-        .bind(&t.id)
-        .execute(s.f.board.store().pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE ticket_repos SET branch_name = 'otaq/SHOP-1', base_sha = ? WHERE ticket_id = ?",
+    )
+    .bind(&main)
+    .bind(&t.id)
+    .execute(s.f.board.store().pool())
+    .await
+    .unwrap();
     let log = s.f.home.path().join("hooks.log");
     let mark = s.f.home.path().join("refused-once");
     post_checkout_failing_once(&repo(&s.f), &log, &mark);
@@ -770,8 +782,11 @@ async fn a_failed_start_keeps_a_branch_it_did_not_make() {
     assert!(!worktree.exists());
     assert!(!registered(&s.f, &worktree));
     assert_eq!(git(&repo(&s.f), &["rev-parse", "otaq/SHOP-1"]), earlier);
-    let row = s.f.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.branch_name.as_deref(), Some("otaq/SHOP-1"));
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(s.f.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.branch_name.as_deref(), Some("otaq/SHOP-1"));
 
     s.starter.retry("SHOP-1", &me()).await.unwrap();
     let outcome = s
@@ -905,13 +920,13 @@ async fn an_unreachable_remote_starts_from_the_local_base_with_a_warning() {
     assert!(matches!(outcome, StartOutcome::Started(_)), "{outcome:?}");
     let t = f.ticket("BILL-1").await;
     assert_eq!(t.status, Status::Working);
-    let work = t.work.clone().unwrap();
+    let work = t.one_repo().cloned().unwrap();
     assert_eq!(
         work.base_sha.as_deref(),
         Some(local.as_str()),
         "from the local develop"
     );
-    let warning = work.remote_warning.unwrap();
+    let warning = t.work.clone().unwrap().remote_warning.unwrap();
     assert_eq!(
         (
             warning.went_on,

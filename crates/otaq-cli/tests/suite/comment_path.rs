@@ -417,17 +417,8 @@ async fn the_example_hands_over_through_comments_and_a_report() {
     assert_eq!(with_reports, [4]);
 
     // Validate's run: saved in $OTAQ_RESOURCE_DIR, outside the worktree, copied whole as comment 4's report.
-    let worktree = std::fs::canonicalize(
-        w.board
-            .ticket(&key)
-            .await
-            .unwrap()
-            .work
-            .unwrap()
-            .worktree
-            .unwrap(),
-    )
-    .unwrap();
+    let worktree =
+        std::fs::canonicalize(w.board.ticket(&key).await.unwrap().worktree().unwrap()).unwrap();
     let resource_dir = read(state, "resource-dir").trim().to_owned();
     assert_ne!(
         resource_dir, "unset",

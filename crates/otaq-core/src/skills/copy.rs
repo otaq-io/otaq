@@ -123,7 +123,7 @@ async fn folders(board: &Board) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = match board.projects().await {
         Ok(projects) => projects
             .into_iter()
-            .map(|p| PathBuf::from(p.repo_path))
+            .map(|p| PathBuf::from(p.one_repo().path.clone()))
             .collect(),
         Err(e) => {
             tracing::warn!(error = %e, "can't list the projects to remove the skill copies left in their checkouts");

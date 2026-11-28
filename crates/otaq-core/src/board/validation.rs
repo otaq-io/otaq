@@ -776,7 +776,7 @@ impl Board {
             "UPDATE tickets SET stage_id = ?, state = ?, review_entry = ?, interrupted_from = NULL,
                                 ",
             set_queued!(),
-            ", review_head_sha = CASE WHEN ? THEN ? ELSE review_head_sha END,
+            ",
                                 review_entered_at = CASE WHEN ? THEN ? ELSE review_entered_at END,
                                 sent_back_at = CASE WHEN ? THEN NULL ELSE sent_back_at END,
                                 pr_rework = CASE WHEN ? THEN FALSE ELSE pr_rework END,
@@ -793,8 +793,6 @@ impl Board {
             WaitKind::after(ticket.status, Cause::Flow),
         )
         .bind(review)
-        .bind(round.head.as_deref())
-        .bind(review)
         .bind(now)
         .bind(review)
         .bind(review)
@@ -806,6 +804,15 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut **tx)
         .await?;
+        if review {
+            crate::repos::tickets::set_one(
+                &mut **tx,
+                &ticket.id,
+                crate::repos::tickets::Field::ReviewHead,
+                round.head.as_deref(),
+            )
+            .await?;
+        }
         // The Agent stage it went back to resumes with the findings in a comment: its agent primes again (CMT-08).
         if close.resumed {
             stage_runs::mark_handed_over(tx, &ticket.id).await?;
@@ -829,7 +836,7 @@ impl Board {
         ticket: &Ticket,
         head: &str,
     ) -> Result<bool, BoardError> {
-        let Some(worktree) = ticket.work.as_ref().and_then(|w| w.worktree.clone()) else {
+        let Some(worktree) = ticket.worktree().map(str::to_owned) else {
             return Ok(false);
         };
         let git = self.git()?;
@@ -926,7 +933,7 @@ impl Board {
         let to = Status::WaitingForYou;
         let mut tx = self.store.begin_write().await?;
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = ?, state = ?, review_head_sha = COALESCE(?, review_head_sha),
+            "UPDATE tickets SET stage_id = ?, state = ?,
                                 review_entered_at = ?, review_entry = COALESCE(?, review_entry),
                                 sent_back_at = NULL, pr_rework = FALSE, auto_merge_stop = NULL,
                                 signal_text = NULL, signal_since = NULL, updated_by = ?, updated_at = ?, ",
@@ -935,7 +942,6 @@ impl Board {
         ))
         .bind(stage)
         .bind(to.as_str())
-        .bind(head.flatten())
         .bind(now)
         .bind(entry.map(|e| e.as_str()))
         .bind(actor.to_string())
@@ -945,6 +951,15 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        if let Some(head) = head.flatten() {
+            crate::repos::tickets::set_one(
+                &mut *tx,
+                &ticket.id,
+                crate::repos::tickets::Field::ReviewHead,
+                Some(&head),
+            )
+            .await?;
+        }
         record_event(
             &mut tx,
             &ticket.id,
@@ -1737,7 +1752,10 @@ mod tests {
             priority: Default::default(),
             place: Place::stage_of(crate::flow::default::REVIEW),
             status: Status::WaitingForYou,
-            base: crate::board::tickets::Base::Branch("main".into()),
+            repos: vec![crate::board::tickets::TicketRepoInfo {
+                base: crate::board::tickets::Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: true,
             depends_on: vec![],
             flags: crate::domain::Flags::default(),

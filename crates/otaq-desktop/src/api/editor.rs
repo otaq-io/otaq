@@ -383,7 +383,7 @@ fn form_of(model: &EditorModel) -> Form {
 
 /// The editor for a new ticket in `project`.
 pub fn create_view(project: &ProjectInfo) -> View {
-    let model = EditorModel::create(&project.key, "", &project.base_branch);
+    let model = EditorModel::create(&project.key, "", &project.one_repo().base_branch);
     let shown = model.shown_priority();
     let fields = visibility(false);
     View {
@@ -452,7 +452,7 @@ pub fn edit_view(
             body_empty: ticket.body.trim().is_empty(),
             priority: priority::view(shown),
             priority_menu: priority::menu_items(shown),
-            base: ticket.base.branch().to_owned(),
+            base: ticket.base().branch().to_owned(),
             marked,
         }),
         source_mode: false,
@@ -1036,7 +1036,7 @@ async fn set_choices(
 }
 
 async fn project_base(app: &App, project: &str) -> Result<String, RequestError> {
-    Ok(self::project(app, project).await?.base_branch)
+    Ok(self::project(app, project).await?.one_repo().base_branch.clone())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1149,8 +1149,7 @@ mod tests {
         ProjectInfo {
             key: "SHOP".into(),
             name: "shop-web".into(),
-            repo_path: "/tmp/shop-web".into(),
-            base_branch: "main".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at("/tmp/shop-web", "main")],
             agents_working: 0,
             needs_you: 0,
             paused_since: None,

@@ -574,7 +574,7 @@ pub async fn shell(app: &App, params: ShellTabParams) -> Result<ShellView, Reque
     Ok(page::shell_view(
         ShellFacts {
             key: &params.key,
-            worktree: work.worktree.as_deref(),
+            worktree: t.worktree(),
             ports: &work
                 .app_ports
                 .iter()

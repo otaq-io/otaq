@@ -184,11 +184,16 @@ pub async fn before_restart(
             tool_session_id: latest,
         });
     };
-    let cwd = match ticket.work.as_ref().and_then(|w| w.worktree.clone()) {
+    let cwd = match ticket.worktree().map(str::to_owned) {
         Some(worktree) => std::path::PathBuf::from(worktree),
-        None => {
-            std::path::PathBuf::from(board.project(ticket.key.project.as_str()).await?.repo_path)
-        }
+        None => std::path::PathBuf::from(
+            board
+                .project(ticket.key.project.as_str())
+                .await?
+                .one_repo()
+                .path
+                .clone(),
+        ),
     };
     let (adapters, id) = (adapters.clone(), session_id.clone());
     let entries =
@@ -1066,14 +1071,16 @@ impl Recovery {
         if !self.inner.adapters.get(tool).checks_new_conversation() || tool_id.is_empty() {
             return Ok(true);
         }
-        let cwd = match ticket.work.as_ref().and_then(|w| w.worktree.clone()) {
+        let cwd = match ticket.worktree().map(str::to_owned) {
             Some(worktree) => std::path::PathBuf::from(worktree),
             None => std::path::PathBuf::from(
                 self.inner
                     .board
                     .project(ticket.key.project.as_str())
                     .await?
-                    .repo_path,
+                    .one_repo()
+                    .path
+                    .clone(),
             ),
         };
         let adapters = self.inner.adapters.clone();

@@ -148,19 +148,15 @@ pub struct MergeProposal {
 impl Board {
     /// Where the ticket merges: into its base branch.
     pub async fn merge_target(&self, ticket: &Ticket) -> Result<MergeTarget, BoardError> {
-        let branch = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.branch.clone())
-            .ok_or_else(|| {
-                BoardError::refused(
-                    Refusal::NoBranch,
-                    format!("{} has no branch to merge", ticket.key),
-                )
-            })?;
+        let branch = ticket.branch().map(str::to_owned).ok_or_else(|| {
+            BoardError::refused(
+                Refusal::NoBranch,
+                format!("{} has no branch to merge", ticket.key),
+            )
+        })?;
         Ok(MergeTarget {
             branch,
-            target: ticket.base.branch().to_owned(),
+            target: ticket.base().branch().to_owned(),
         })
     }
 
@@ -199,7 +195,7 @@ impl Board {
 
     /// The commits on the ticket's branch beyond its base: in its worktree, else on the branch; none without either.
     pub async fn commits_beyond_base(&self, ticket: &Ticket) -> Result<u32, BoardError> {
-        let Some(work) = &ticket.work else {
+        let Some(work) = ticket.one_repo() else {
             return Ok(0);
         };
         let Some(base) = self.current_base_sha(ticket).await? else {
@@ -211,7 +207,11 @@ impl Board {
                 (worktree.clone(), "HEAD".to_owned())
             }
             (_, Some(branch)) => (
-                self.project(ticket.key.project.as_str()).await?.repo_path,
+                self.project(ticket.key.project.as_str())
+                    .await?
+                    .one_repo()
+                    .path
+                    .clone(),
                 format!("refs/heads/{branch}"),
             ),
             _ => return Ok(0),
@@ -251,8 +251,7 @@ impl Board {
             moved.record(&mut tx, &ticket.id, None).await?;
         }
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = 'merged', merge_commit_sha = ?,
-                                base_sha = ?, sent_back_at = NULL, resume_skill = NULL, conflicts_with = NULL,
+            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = 'merged', sent_back_at = NULL, resume_skill = NULL, conflicts_with = NULL,
                                 conflict_files = NULL, conflict_reason = NULL, auto_merge_conflicts = 0,
                                 auto_merge_stop = NULL, hook_refusal = NULL, signal_text = NULL, signal_since = NULL,
                                 wakeup_at = NULL, merge_check_due = FALSE, updated_by = ?, updated_at = ?, ",
@@ -260,8 +259,6 @@ impl Board {
             " WHERE id = ?"
         ))
         .bind(to.as_str())
-        .bind(commit)
-        .bind(onto)
         .bind(actor.to_string())
         .bind(now)
         .bind(to.as_str())
@@ -269,6 +266,18 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        if let Some(repo) = ticket.one_repo() {
+            crate::repos::tickets::set_landed(&mut *tx, &ticket.id, &repo.repo, true, Some(commit))
+                .await?;
+            crate::repos::tickets::set(
+                &mut *tx,
+                &ticket.id,
+                &repo.repo,
+                crate::repos::tickets::Field::BaseSha,
+                Some(onto),
+            )
+            .await?;
+        }
         sqlx::query(
             "INSERT INTO reviews (id, ticket_id, round, action, at) VALUES (?, ?, ?, 'approve_local', ?)",
         )
@@ -329,7 +338,7 @@ impl Board {
             moved.record(&mut tx, &ticket.id, None).await?;
         }
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = ?, merge_commit_sha = NULL, nothing_to_merge = ?,
+            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = ?, nothing_to_merge = ?,
                                 sent_back_at = NULL, resume_skill = NULL, conflicts_with = NULL,
                                 conflict_files = NULL, conflict_reason = NULL, auto_merge_conflicts = 0,
                                 auto_merge_stop = NULL, hook_refusal = NULL, signal_text = NULL, signal_since = NULL,
@@ -347,6 +356,10 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        for repo in &ticket.repos {
+            crate::repos::tickets::set_landed(&mut *tx, &ticket.id, &repo.repo, false, None)
+                .await?;
+        }
         sqlx::query(
             "INSERT INTO reviews (id, ticket_id, round, action, at) VALUES (?, ?, ?, ?, ?)",
         )
@@ -757,7 +770,7 @@ impl Board {
         sqlx::query(concat!(
             "UPDATE tickets SET stage_id = ?, state = ?, auto_merge_stop = NULL, auto_merge_conflicts = 0,
                                 hook_refusal = NULL, signal_text = NULL, signal_since = NULL, review_entered_at = ?,
-                                review_head_sha = COALESCE(?, review_head_sha), sent_back_at = NULL,
+                                sent_back_at = NULL,
                                 pr_rework = FALSE, updated_by = ?, updated_at = ?, ",
             set_state_since!(),
             " WHERE id = ?"
@@ -765,7 +778,6 @@ impl Board {
         .bind(place.stage_id())
         .bind(to.as_str())
         .bind(now)
-        .bind(head.flatten())
         .bind(actor.to_string())
         .bind(now)
         .bind(to.as_str())
@@ -773,6 +785,15 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        if let Some(head) = head.flatten() {
+            crate::repos::tickets::set_one(
+                &mut *tx,
+                &ticket.id,
+                crate::repos::tickets::Field::ReviewHead,
+                Some(&head),
+            )
+            .await?;
+        }
         record_event(
             &mut tx,
             &ticket.id,

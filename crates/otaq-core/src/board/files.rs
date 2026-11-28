@@ -590,10 +590,10 @@ impl Board {
 
     pub(super) async fn files_source(&self, ticket: &Ticket) -> Result<Source, BoardError> {
         let project = self.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let git = self.git()?;
-        let work = ticket.work.clone().unwrap_or_default();
-        let base_branch = ticket.base.branch().to_owned();
+        let work = ticket.one_repo().cloned().unwrap_or_default();
+        let base_branch = ticket.base().branch().to_owned();
         let base_sha = self.current_base_sha(ticket).await?;
 
         if let (Some(branch), Some(base_sha)) = (work.branch, base_sha) {
@@ -733,7 +733,7 @@ impl Board {
                 add(path.clone(), helper.piece, TagKind::Merged);
             }
         }
-        let branch = ticket.work.as_ref().and_then(|w| w.branch.clone());
+        let branch = ticket.branch().map(str::to_owned);
         let git = self.git()?;
         for helper in helpers.iter().filter(|h| {
             !matches!(

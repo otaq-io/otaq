@@ -518,7 +518,7 @@ async fn connecting_a_tool_sets_it_up_once_and_records_its_trust() {
     // Two projects; Claude Code records their trust at Add project.
     let shop = w.add_project("shop-web").await;
     let bill = w.add_project("billing-api").await;
-    assert_eq!(tools.trusted(&shop.repo_path), Some(true));
+    assert_eq!(tools.trusted(&shop.one_repo().path), Some(true));
 
     // Checked again: still connected, so nothing runs again.
     let again = recheck(&client).await;
@@ -526,7 +526,7 @@ async fn connecting_a_tool_sets_it_up_once_and_records_its_trust() {
 
     // Codex connects later: the default model unchanged, and Claude Code's config untouched (trust for that
     // tool only).
-    tools.set_trusted(&shop.repo_path, false);
+    tools.set_trusted(&shop.one_repo().path, false);
     tools.codex();
     let with_codex = recheck(&client).await;
     assert_eq!(
@@ -537,7 +537,7 @@ async fn connecting_a_tool_sets_it_up_once_and_records_its_trust() {
         Some(SetupAction::SetUp)
     );
     assert_eq!(default_tool(&w).await, Some(Tool::Claude));
-    assert_eq!(tools.trusted(&shop.repo_path), Some(false));
+    assert_eq!(tools.trusted(&shop.one_repo().path), Some(false));
     assert!(!onboarding(&client).await.trust_note);
 
     // Claude Code hidden, then shown again: it becomes Connected again, records the trust for every existing
@@ -551,8 +551,8 @@ async fn connecting_a_tool_sets_it_up_once_and_records_its_trust() {
     };
     hide(true).await.unwrap();
     hide(false).await.unwrap();
-    assert_eq!(tools.trusted(&shop.repo_path), Some(true));
-    assert_eq!(tools.trusted(&bill.repo_path), Some(true));
+    assert_eq!(tools.trusted(&shop.one_repo().path), Some(true));
+    assert_eq!(tools.trusted(&bill.one_repo().path), Some(true));
     let state = onboarding(&client).await;
     assert!(state.trust_note);
     assert_eq!(state.trust_note_tools, [Tool::Claude]);
@@ -562,10 +562,10 @@ async fn connecting_a_tool_sets_it_up_once_and_records_its_trust() {
         client.request(Request::DismissTrustNote).await.unwrap(),
         Reply::Ok
     );
-    tools.set_trusted(&shop.repo_path, false);
+    tools.set_trusted(&shop.one_repo().path, false);
     hide(true).await.unwrap();
     hide(false).await.unwrap();
-    assert_eq!(tools.trusted(&shop.repo_path), Some(true));
+    assert_eq!(tools.trusted(&shop.one_repo().path), Some(true));
     assert!(!onboarding(&client).await.trust_note);
 
     // A restart connects nothing again (the tools that counted are stored).

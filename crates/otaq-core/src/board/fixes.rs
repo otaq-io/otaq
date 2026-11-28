@@ -70,7 +70,7 @@ pub fn edited_fields(before: &Ticket, after: &Ticket) -> Vec<Field> {
         (Field::Body, before.body != after.body),
         (Field::Plan, before.plan != after.plan),
         (Field::Priority, before.priority != after.priority),
-        (Field::BaseBranch, before.base != after.base),
+        (Field::BaseBranch, before.base() != after.base()),
     ]
     .into_iter()
     .filter_map(|(field, changed)| changed.then_some(field))

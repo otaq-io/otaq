@@ -172,7 +172,7 @@ async fn started(w: &TestService, title: &str) -> Ticket {
 }
 
 fn worktree(t: &Ticket) -> PathBuf {
-    PathBuf::from(t.work.as_ref().unwrap().worktree.clone().unwrap())
+    PathBuf::from(t.worktree().unwrap().to_owned())
 }
 
 /// The agent's `otaq stage next`.

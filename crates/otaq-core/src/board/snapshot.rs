@@ -16,8 +16,8 @@ use crate::store::projects::Project;
 pub struct ProjectInfo {
     pub key: String,
     pub name: String,
-    pub repo_path: String,
-    pub base_branch: String,
+    /// Its git repos, in order (tuq 121; tech spec several-repos, decision 9): never empty.
+    pub repos: Vec<crate::repos::RepoInfo>,
     /// Agents working right now: tickets with an agent working, once each
     /// ([`crate::session::SessionKind::works_now`]).
     pub agents_working: u32,
@@ -32,6 +32,17 @@ pub struct ProjectInfo {
     /// while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_by: Option<crate::agents::pause::PauseKind>,
+}
+
+impl ProjectInfo {
+    /// The project's repo while it has one (every project until a second repo can be added): what views of one repo
+    /// read. An empty repo for a value built without any.
+    pub fn one_repo(&self) -> &crate::repos::RepoInfo {
+        static NONE: std::sync::OnceLock<crate::repos::RepoInfo> = std::sync::OnceLock::new();
+        self.repos
+            .first()
+            .unwrap_or_else(|| NONE.get_or_init(crate::repos::RepoInfo::default))
+    }
 }
 
 /// One group of cards, in board order (SDD §7.5): the statuses of one of [`StatusSet::BOARD`].
@@ -151,8 +162,11 @@ impl Board {
         Ok(ProjectInfo {
             key: project.key.clone(),
             name: project.name.clone(),
-            repo_path: project.repo_path.clone(),
-            base_branch: project.base_branch.clone(),
+            repos: project
+                .repos
+                .iter()
+                .map(crate::repos::RepoInfo::from)
+                .collect(),
             agents_working: u32::try_from(working).unwrap_or(0),
             needs_you: u32::try_from(needs_you).unwrap_or(u32::MAX),
             paused_since: project.paused_since,

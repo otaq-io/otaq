@@ -569,7 +569,7 @@ impl Uninstall {
         let git = self.board.git()?;
         let existing: Vec<&Project> = projects
             .iter()
-            .filter(|p| Path::new(&p.repo_path).is_dir())
+            .filter(|p| Path::new(&p.one_repo().path).is_dir())
             .collect();
 
         // The worktrees git knows, by folder, with their project.
@@ -577,7 +577,7 @@ impl Uninstall {
         for &project in &existing {
             let list = git
                 .run(
-                    Path::new(&project.repo_path),
+                    Path::new(&project.one_repo().path),
                     &["worktree", "list", "--porcelain"],
                 )
                 .await
@@ -613,7 +613,7 @@ impl Uninstall {
                 path: folder.display().to_string(),
                 repo,
                 project: project.map(|p| p.key.clone()),
-                repo_path: project.map(|p| p.repo_path.clone()),
+                repo_path: project.map(|p| p.one_repo().path.clone()),
                 ticket,
                 owner: match owner {
                     WorktreeOwner::Ticket(_) => WorktreeOwnerKind::Ticket,
@@ -641,7 +641,7 @@ impl Uninstall {
                 path: folder.display().to_string(),
                 repo,
                 project: project.map(|p| p.key.clone()),
-                repo_path: project.map(|p| p.repo_path.clone()),
+                repo_path: project.map(|p| p.one_repo().path.clone()),
                 registered: known.is_some(),
                 dirty: dirty(git, &folder).await,
                 size_bytes: size(folder.clone()).await,
@@ -653,7 +653,7 @@ impl Uninstall {
         for &project in &existing {
             let refs = git
                 .run(
-                    Path::new(&project.repo_path),
+                    Path::new(&project.one_repo().path),
                     &[
                         "for-each-ref",
                         "--format=%(refname:short)",
@@ -665,7 +665,7 @@ impl Uninstall {
             branches.push(KeptBranches {
                 project: project.key.clone(),
                 repo: crate::warm::store::repo_name(project),
-                repo_path: project.repo_path.clone(),
+                repo_path: project.one_repo().path.clone(),
                 count: refs.lines().filter(|l| l.starts_with(&prefix)).count() as u32,
             });
         }
@@ -690,8 +690,8 @@ impl Uninstall {
                 .map(|p| UninstallProject {
                     key: p.key.clone(),
                     name: p.name.clone(),
-                    repo_path: p.repo_path.clone(),
-                    repo_exists: Path::new(&p.repo_path).is_dir(),
+                    repo_path: p.one_repo().path.clone(),
+                    repo_exists: Path::new(&p.one_repo().path).is_dir(),
                 })
                 .collect(),
             tickets: tickets.len() as u64,

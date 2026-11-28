@@ -542,7 +542,12 @@ impl Board {
         if !flowing && ticket.flags.pr_number.is_none() {
             return Ok(None);
         }
-        let repo = self.project(ticket.key.project.as_str()).await?.repo_path;
+        let repo = self
+            .project(ticket.key.project.as_str())
+            .await?
+            .one_repo()
+            .path
+            .clone();
         let url = crate::pr::provider::origin_url(self.git()?, std::path::Path::new(&repo)).await;
         Ok(Some(PrimePr {
             provider: url
@@ -782,7 +787,7 @@ impl Board {
         &self,
         ticket: &Ticket,
     ) -> Result<(String, Option<ApprovedEarlier>), BoardError> {
-        let Some(work) = &ticket.work else {
+        let Some(work) = ticket.one_repo() else {
             return Ok((String::new(), None));
         };
         let base = self.current_base_sha(ticket).await?;
@@ -813,13 +818,16 @@ impl Board {
         worktree: &std::path::Path,
         base: &str,
     ) -> Result<Option<(String, ApprovedEarlier)>, BoardError> {
-        let row: Option<(Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
-            "SELECT approved_sha, approved_stage_id, approved_at FROM tickets WHERE id = ?",
-        )
-        .bind(&ticket.id)
-        .fetch_optional(self.store().pool())
-        .await
-        .map_err(crate::store::StoreError::from)?;
+        let row: Option<(Option<String>, Option<i64>)> =
+            sqlx::query_as("SELECT approved_stage_id, approved_at FROM tickets WHERE id = ?")
+                .bind(&ticket.id)
+                .fetch_optional(self.store().pool())
+                .await
+                .map_err(crate::store::StoreError::from)?;
+        let approved = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
+            .await?
+            .and_then(|r| r.approved_sha);
+        let row = row.map(|(stage_id, at)| (approved, stage_id, at));
         let Some((Some(sha), stage_id, at)) = row else {
             return Ok(None);
         };
@@ -851,7 +859,7 @@ impl Board {
             return Ok(None);
         }
         let (from, _) = self
-            .reviewed_with_target(worktree, &sha, &head, ticket.base.branch())
+            .reviewed_with_target(worktree, &sha, &head, ticket.base().branch())
             .await?;
         let flow = self.effective_flow(ticket.key.project.as_str()).await?;
         let stage = stage_id
@@ -1476,11 +1484,10 @@ pub fn render(ctx: &PrimeContext) -> String {
     let t = &ctx.ticket;
     let cmd = naming::COMMAND_NAME;
     let mut out = format!("# {} · {}\n\n", t.key, t.title);
-    let base = t.base.describe();
+    let base = t.base().describe();
     let branch = t
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.clone())
+        .branch()
+        .map(str::to_owned)
         .unwrap_or_else(|| naming::branch(&t.key.to_string()));
     out.push_str(&format!(
         "You are the agent for {} ticket {}, working in its own worktree on branch `{branch}`. It merges into \

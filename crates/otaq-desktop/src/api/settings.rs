@@ -277,7 +277,7 @@ async fn branches(app: &App, p: SettingsProject) -> Result<Value, RequestError> 
         .await?
         .into_iter()
         .find(|i| i.key == p.project)
-        .map(|i| i.base_branch)
+        .map(|i| i.one_repo().base_branch.clone())
         .unwrap_or_default();
     let request = Request::ProjectBranches(ProjectParams { project: p.project });
     let Reply::Branches(branches) = app.service.send(request).await? else {

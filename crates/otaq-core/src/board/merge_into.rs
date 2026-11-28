@@ -43,7 +43,7 @@ pub fn can_take(ticket: &Ticket, host: &Ticket, flow: &Flow) -> bool {
     let back_to_review = engine::human_check_before_delivery(flow).is_some();
     host.id != ticket.id
         && host.key.project == ticket.key.project
-        && host.base.branch() == ticket.base.branch()
+        && host.base().branch() == ticket.base().branch()
         && (in_final_review(host, flow) || host.status == Status::PrOpen)
         && (back_to_review || host.status == Status::WaitingForYou)
         && !host.flags.delivering_automatically
@@ -66,7 +66,7 @@ fn in_final_review(ticket: &Ticket, flow: &Flow) -> bool {
 }
 
 fn branch_of(ticket: &Ticket) -> Option<&str> {
-    ticket.work.as_ref().and_then(|w| w.branch.as_deref())
+    ticket.branch()
 }
 
 impl Board {
@@ -120,11 +120,14 @@ impl Board {
     ) -> Result<Ticket, BoardError> {
         let now = now_ms();
         let to = Status::Merged;
-        let (outcome, commit): (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT outcome, merge_commit_sha FROM tickets WHERE id = ?")
+        let outcome: Option<String> =
+            sqlx::query_scalar("SELECT outcome FROM tickets WHERE id = ?")
                 .bind(&host.id)
                 .fetch_one(self.store().pool())
                 .await?;
+        let commit = crate::repos::tickets::one_of_ticket(self.store().pool(), &host.id)
+            .await?
+            .and_then(|r| r.merge_commit_sha);
         // The Delivery it waited in finished.
         let moved = self
             .moved(ticket, ticket.status, Move::Delivered)
@@ -135,7 +138,7 @@ impl Board {
             moved.record(&mut tx, &ticket.id, None).await?;
         }
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = ?, merge_commit_sha = ?, nothing_to_merge = NULL,
+            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = ?, nothing_to_merge = NULL,
                                 sent_back_at = NULL, resume_skill = NULL, conflicts_with = NULL, conflict_files = NULL,
                                 conflict_reason = NULL, signal_text = NULL, signal_since = NULL, wakeup_at = NULL,
                                 merge_check_due = FALSE, updated_by = ?, updated_at = ?, ",
@@ -144,7 +147,6 @@ impl Board {
         ))
         .bind(to.as_str())
         .bind(&outcome)
-        .bind(&commit)
         .bind(actor.to_string())
         .bind(now)
         .bind(to.as_str())
@@ -152,6 +154,17 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        if let Some(repo) = ticket.one_repo() {
+            let landed = outcome.as_deref() == Some(Outcome::Merged.as_str());
+            crate::repos::tickets::set_landed(
+                &mut *tx,
+                &ticket.id,
+                &repo.repo,
+                landed,
+                commit.as_deref(),
+            )
+            .await?;
+        }
         let mut payload = json!({ "from": ticket.status, "with": host.key });
         if let Some(commit) = &commit {
             payload["commit"] = json!(commit);
@@ -213,7 +226,7 @@ impl Board {
         .await?;
         back.record(&mut tx, &host.id, None).await?;
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = ?, state = ?, review_head_sha = ?, review_entered_at = ?,
+            "UPDATE tickets SET stage_id = ?, state = ?, review_entered_at = ?,
                                 conflicts_with = NULL, conflict_files = NULL, conflict_reason = NULL,
                                 auto_merge_stop = NULL, hook_refusal = NULL, updated_by = ?, updated_at = ?, ",
             set_state_since!(),
@@ -221,7 +234,6 @@ impl Board {
         ))
         .bind(back.place.stage_id())
         .bind(back.status.as_str())
-        .bind(commit)
         .bind(now)
         .bind(actor.to_string())
         .bind(now)
@@ -229,6 +241,13 @@ impl Board {
         .bind(now)
         .bind(&host.id)
         .execute(&mut *tx)
+        .await?;
+        crate::repos::tickets::set_one(
+            &mut *tx,
+            &host.id,
+            crate::repos::tickets::Field::ReviewHead,
+            Some(commit),
+        )
         .await?;
         record_event(
             &mut tx,

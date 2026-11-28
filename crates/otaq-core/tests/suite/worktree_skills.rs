@@ -110,7 +110,7 @@ async fn world() -> World {
 }
 
 fn worktree_of(t: &Ticket) -> PathBuf {
-    PathBuf::from(t.work.as_ref().unwrap().worktree.clone().unwrap())
+    PathBuf::from(t.worktree().unwrap().to_owned())
 }
 
 /// Starts `t` while waiting to begin and returns its agent session's output once it printed the skill folders.
@@ -647,7 +647,7 @@ async fn open_pr_and_push_are_typed_by_name_in_a_live_session() {
         .await
         .unwrap();
 
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&t.id)
         .execute(w.board.store().pool())
         .await
@@ -1040,7 +1040,7 @@ async fn an_agent_stage_whose_tool_lacks_its_skill_is_held_until_check_again() {
     assert!(!w.gate.check_again(&t.id).await.unwrap(), "still missing");
 
     // Committed to the project: the worktree it starts in will have it.
-    let checkout = PathBuf::from(w.board.project("SHOP").await.unwrap().repo_path);
+    let checkout = PathBuf::from(&w.board.project("SHOP").await.unwrap().one_repo().path);
     skill_in(&checkout.join(".claude/skills"), "team-dev");
     commit(
         &checkout,

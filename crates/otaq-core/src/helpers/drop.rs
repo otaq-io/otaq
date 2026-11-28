@@ -89,7 +89,7 @@ impl Helpers {
             tracing::warn!(helper = helper.id, error = %e, "can't stop a dropped helper's session");
         }
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&project.one_repo().path);
         let git = board.project_git(&project.key).await?;
         let worktree = Path::new(&helper.worktree);
         if worktree.is_dir()

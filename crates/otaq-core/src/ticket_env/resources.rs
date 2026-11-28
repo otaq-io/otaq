@@ -339,7 +339,7 @@ impl Resources {
         let ran = run_command(
             "remove command",
             command,
-            Path::new(&project.repo_path),
+            Path::new(&project.one_repo().path),
             &log,
             &project_env,
             &own,
@@ -409,7 +409,7 @@ impl Resources {
             run_command(
                 "template refresh command",
                 command,
-                Path::new(&project.repo_path),
+                Path::new(&project.one_repo().path),
                 &log,
                 &project_env,
                 &own,
@@ -476,13 +476,12 @@ mod tests {
             id: "p1".into(),
             key: "SHOP".into(),
             name: "shop-web".into(),
-            repo_path: "/code/shop-web".into(),
-            base_branch: "main".into(),
             next_ticket_number: 1,
             settings_json: "{}".into(),
             created_at: 0,
             paused_since: None,
             paused_by: None,
+            repos: vec![crate::repos::Repo::unsaved("p1", "/code/shop-web", "main")],
         }
     }
 

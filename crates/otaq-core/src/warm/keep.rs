@@ -150,7 +150,10 @@ pub(crate) async fn collect(
         .trim()
         .to_owned();
     let base = git
-        .run(worktree, &["merge-base", "HEAD", &project.base_branch])
+        .run(
+            worktree,
+            &["merge-base", "HEAD", &project.one_repo().base_branch],
+        )
         .await
         .map_err(failed)?
         .trim()

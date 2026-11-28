@@ -173,7 +173,7 @@ impl Helpers {
         let ticket_branch = ticket_branch(ticket)?;
         let ticket_worktree = ticket_worktree(ticket)?;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let repo_name = crate::warm::store::repo_name(&project);
         let name = folder_name(&ticket.key, piece);
         let path = inner

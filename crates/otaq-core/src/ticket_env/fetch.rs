@@ -85,12 +85,7 @@ async fn fetch_locked(
         return Ok(Fetched::AlreadyPresent);
     }
     let key = now.key.to_string();
-    let Some(worktree) = work
-        .worktree
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|w| w.is_dir())
-    else {
+    let Some(worktree) = now.worktree().map(PathBuf::from).filter(|w| w.is_dir()) else {
         return Err(StartError::Other(format!(
             "{key} has no worktree to bring its build back into"
         )));

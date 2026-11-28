@@ -61,7 +61,7 @@ pub struct PrimeTicket {
 
 impl PrimeTicket {
     fn of(t: &Ticket) -> Self {
-        let work = t.work.as_ref().filter(|_| t.has_started());
+        let work = t.one_repo().filter(|_| t.has_started());
         Self {
             key: t.key.clone(),
             title: t.title.clone(),
@@ -89,10 +89,11 @@ impl Board {
         let _ = conversation;
         let instructions = self.instructions(&p.key, None).await?;
         let flow = flow_stages(&self.effective_flow(&p.key).await?, None, &[]);
+        let repo_path = p.one_repo().path.clone();
         Ok(ProjectPrime {
             project: p.key,
             name: p.name,
-            repo_path: p.repo_path,
+            repo_path,
             tickets: tickets.iter().map(PrimeTicket::of).collect(),
             instructions,
             flow,

@@ -64,7 +64,7 @@ pub async fn world_with(change: impl FnOnce(ServiceConfig) -> ServiceConfig) -> 
 pub async fn shop_web(w: &TestService, change: impl FnOnce(&mut ProjectSettings)) -> Project {
     let project = w.add_project("shop-web").await;
     commit(
-        Path::new(&project.repo_path),
+        Path::new(&project.one_repo().path),
         ".gitignore",
         "out/\n*.log\n.env.local\n",
     );

@@ -60,7 +60,7 @@ pub(crate) fn to_free(ticket: &Ticket) -> Option<PathBuf> {
     if !freed_in(ticket.status) || work.build_state != BuildState::Present {
         return None;
     }
-    work.worktree.as_deref().map(PathBuf::from)
+    ticket.worktree().map(PathBuf::from)
 }
 
 /// Frees `key`'s build under its lock, after reading the ticket again.

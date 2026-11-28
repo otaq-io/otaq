@@ -76,7 +76,7 @@ pub fn switcher(
                 SwitchRow {
                     key: p.key.clone(),
                     name: p.name.clone(),
-                    path: tilde(&p.repo_path),
+                    path: tilde(&p.one_repo().path),
                     needs_you,
                     current,
                     label,
@@ -116,8 +116,10 @@ pub fn example(key: &str, name: &str, needs_you: u32) -> ProjectInfo {
     ProjectInfo {
         key: key.into(),
         name: name.into(),
-        repo_path: format!("~/code/{name}"),
-        base_branch: "main".into(),
+        repos: vec![otaq_core::repos::RepoInfo::at(
+            format!("~/code/{name}"),
+            "main",
+        )],
         agents_working: 0,
         needs_you,
         paused_since: None,

@@ -50,8 +50,12 @@ async fn no_new_commits_means_unchanged() {
     w.add_project("shop-web").await;
     let (t, wt) = submitted(&w).await;
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        row.review_head_sha.as_deref(),
+        row_repo.review_head_sha.as_deref(),
         Some(git(&wt, &["rev-parse", "HEAD"]).as_str())
     );
     assert!(row.review_entered_at.is_some());
@@ -129,7 +133,7 @@ async fn a_new_commit_needs_approve_anyway_and_shows_only_itself() {
 async fn otaqs_own_merge_of_a_moved_base_is_no_change() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, wt) = submitted(&w).await;
     commit(&repo, "other.ts", "main moved\n");
     let before = git(&wt, &["rev-parse", "HEAD"]);
@@ -156,8 +160,11 @@ async fn otaqs_own_merge_of_a_moved_base_is_no_change() {
         w.board.approve_check("SHOP-1").await.unwrap(),
         ApproveCheck::Unchanged
     );
-    let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.review_head_sha.as_deref(), Some(after.as_str()));
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.review_head_sha.as_deref(), Some(after.as_str()));
     w.stop().await;
 }
 
@@ -165,7 +172,7 @@ async fn otaqs_own_merge_of_a_moved_base_is_no_change() {
 async fn a_merge_of_main_keeps_new_commits_new() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, wt) = submitted(&w).await;
     commit(&wt, "late.ts", "late\n");
     commit(&repo, "other.ts", "main moved\n");

@@ -213,7 +213,12 @@ impl Board {
         let Some(number) = ticket.flags.pr_number else {
             return Ok(None);
         };
-        let repo = self.project(ticket.key.project.as_str()).await?.repo_path;
+        let repo = self
+            .project(ticket.key.project.as_str())
+            .await?
+            .one_repo()
+            .path
+            .clone();
         let repo = Path::new(&repo);
         let url = origin_url(self.git()?, repo).await;
         let not_fetched = |why: String| {

@@ -37,11 +37,11 @@ async fn refused_once_a_ticket_has_been_to_dev() {
             "Parked",
         ),
         (
-            "UPDATE tickets SET branch_name = 'x' WHERE id = ?",
+            "UPDATE ticket_repos SET branch_name = 'x' WHERE ticket_id = ?",
             "Branch",
         ),
         (
-            "UPDATE tickets SET worktree_path = '/tmp/x' WHERE id = ?",
+            "UPDATE ticket_repos SET worktree_path = '/tmp/x' WHERE ticket_id = ?",
             "Worktree",
         ),
     ] {

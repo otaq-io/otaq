@@ -647,7 +647,7 @@ pub fn show_text(
         text.push_str(&format!("Waiting on:  {signal}\n"));
     }
     text.push_str(&format!("Priority:    {}\n", ticket.priority));
-    text.push_str(&format!("Base:        {}\n", ticket.base.branch()));
+    text.push_str(&format!("Base:        {}\n", ticket.base().branch()));
     if !ticket.depends_on.is_empty() {
         let parents: Vec<String> = ticket
             .depends_on
@@ -656,7 +656,7 @@ pub fn show_text(
             .collect();
         text.push_str(&format!("Depends on:  {}\n", parents.join(", ")));
     }
-    if let Some(branch) = ticket.work.as_ref().and_then(|w| w.branch.as_deref()) {
+    if let Some(branch) = ticket.branch() {
         text.push_str(&format!("Branch:      {branch}\n"));
     }
     let origin = if ticket.created_by.is_agent() {
@@ -731,7 +731,10 @@ fn readiness_line(state: &Readiness) -> String {
 fn project_line(project: &ProjectInfo) -> String {
     format!(
         "{:<6} {:<20} {:<12} {}",
-        project.key, project.name, project.base_branch, project.repo_path
+        project.key,
+        project.name,
+        project.one_repo().base_branch,
+        project.one_repo().path
     )
 }
 
@@ -740,8 +743,8 @@ fn project_text(project: &ProjectInfo) -> String {
         "{} · {}\nRepository:  {}\nBase branch: {}\nAgents:      {} working, {} need you",
         project.key,
         project.name,
-        project.repo_path,
-        project.base_branch,
+        project.one_repo().path,
+        project.one_repo().base_branch,
         project.agents_working,
         project.needs_you
     )
@@ -774,7 +777,10 @@ mod tests {
             priority: Priority::default(),
             place,
             status,
-            base: Base::Branch("main".into()),
+            repos: vec![otaq_core::board::tickets::TicketRepoInfo {
+                base: Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: false,
             depends_on: Vec::new(),
             flags: Flags::default(),

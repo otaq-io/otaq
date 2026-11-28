@@ -89,11 +89,9 @@ pub fn sheet_notice(ticket: &Ticket, all: &[Ticket]) -> Option<String> {
 
 /// Where a started ticket branched from: its base and the base commit ("main", " @ 3b7d0e1").
 fn branched_from(ticket: &Ticket) -> (String, String) {
-    let base = ticket.base.branch().to_owned();
+    let base = ticket.base().branch().to_owned();
     let sha = ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.base_sha.as_deref())
+        .base_sha()
         .map(|s| format!(" @ {}", &s[..s.len().min(7)]))
         .unwrap_or_default();
     (base, sha)
@@ -252,10 +250,8 @@ mod tests {
         let before = all[3].clone();
         let mut after = before.clone();
         after.status = Status::Working;
-        after.work = Some(Work {
-            base_sha: Some("3b7d0e1c9a".into()),
-            ..Work::default()
-        });
+        after.work = Some(Work { ..Work::default() });
+        after.repos[0].base_sha = Some("3b7d0e1c9a".into());
         assert_eq!(
             start_toast(&before, &after),
             Some((

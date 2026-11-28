@@ -106,9 +106,8 @@ impl Shells {
             return Ok(running);
         }
         let worktree = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
+            .worktree()
+            .map(str::to_owned)
             .map(PathBuf::from)
             .filter(|w| w.is_dir());
         let Some(worktree) = worktree else {
@@ -183,7 +182,7 @@ impl Shells {
                 ticket: None,
                 program: self.env.shell.clone(),
                 args: self.env.shell_args.clone(),
-                cwd: PathBuf::from(&project.repo_path),
+                cwd: PathBuf::from(&project.one_repo().path),
                 env: self.env.env(&self.data, None, None),
                 size: START_SIZE,
                 tool: None,

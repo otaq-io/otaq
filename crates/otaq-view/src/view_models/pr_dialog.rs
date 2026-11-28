@@ -141,11 +141,7 @@ impl PrDialog {
         } else {
             FlowKind::Open
         };
-        let branch = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.branch.clone())
-            .unwrap_or_default();
+        let branch = ticket.branch().map(str::to_owned).unwrap_or_default();
         // A provider that isn't set up says so on top of the fields (Set up <provider>…), not instead of them.
         let stage = Stage::Preparing;
         Self {
@@ -531,9 +527,9 @@ mod tests {
     fn shop18() -> Ticket {
         let mut t = ticket("SHOP-18", "Checkout API", Status::WaitingForYou);
         t.work = Some(otaq_core::board::tickets::Work {
-            branch: Some(otaq_core::naming::branch("SHOP-18")),
             ..Default::default()
         });
+        t.repos[0].branch = Some(otaq_core::naming::branch("SHOP-18"));
         t
     }
 

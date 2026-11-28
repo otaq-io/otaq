@@ -653,7 +653,7 @@ pub fn view_of(f: &Facts) -> View {
     // Run shows once the project has a run command (or a Run is up).
     let runnable = session_tab::runnable(f.run);
     let hook_refusal = otaq_view::view_models::card::hook_refusal(ticket)
-        .map(|r| HookRefusal::from(hook_refusals::view(r, ticket.base.branch())));
+        .map(|r| HookRefusal::from(hook_refusals::view(r, ticket.base().branch())));
     let buttons: Vec<Button> = actions::all_buttons_in(ticket, f.custom_flow, f.skippable_check)
         .into_iter()
         .filter(|(a, _)| a.arrives_with().is_none() || *a == Action::Run)
@@ -685,7 +685,7 @@ pub fn view_of(f: &Facts) -> View {
             look,
         })
         .collect();
-    let has_branch = ticket.work.as_ref().is_some_and(|w| w.branch.is_some());
+    let has_branch = ticket.branch().is_some();
     let signal = ticket.flags.last_signal_at.map(|at| Signal {
         text: format!("{} ago", age_label(f.now - at)),
         stale: otaq_core::signals::is_stale(ticket.status, Some(at), f.now),
@@ -768,7 +768,7 @@ pub fn view_of(f: &Facts) -> View {
             full,
         }),
         copy_branch: "Copy branch name",
-        base: ticket.base.branch().to_owned(),
+        base: ticket.base().branch().to_owned(),
         signal,
         tokens,
         previous: sheet::neighbour(f.tickets, &ticket.key, -1).map(|k| k.to_string()),
@@ -1025,7 +1025,7 @@ fn files_count(app: &App, ticket: &Ticket, opened: bool) -> Option<u32> {
     tokio::spawn(async move {
         let key = ticket.key.to_string();
         let count = match service
-            .send(Request::FilesChanges(KeyParams { key: key.clone() }))
+            .send(Request::FilesChanges(otaq_core::protocol::KeyRepoParams { repo: None, key: key.clone() }))
             .await
         {
             Ok(Reply::FilesChanges(changes)) => sheet::files_count(&changes),
@@ -1049,7 +1049,7 @@ fn files_count(app: &App, ticket: &Ticket, opened: bool) -> Option<u32> {
 /// own words. Once it went back to its agent (it counts in a row), it also says nothing was merged and the count.
 fn conflict_strip(ticket: &Ticket, conflict: Option<&Conflict>) -> Option<ConflictStrip> {
     let check_failed = ticket.flags.merge_check == Some(otaq_core::domain::MergeCheckState::Failed);
-    let target = conflict.map_or_else(|| ticket.base.branch().to_owned(), |c| c.target.clone());
+    let target = conflict.map_or_else(|| ticket.base().branch().to_owned(), |c| c.target.clone());
     let (line, moved) = if check_failed {
         (format!("Merge check failed on {target}"), None)
     } else {
@@ -1096,7 +1096,7 @@ pub async fn view(app: &App, params: ViewParams) -> Result<Load, RequestError> {
         None
     };
     // The Run, once there is a worktree to run in (T-0232).
-    let run = if ticket.work.as_ref().is_some_and(|w| w.worktree.is_some()) {
+    let run = if ticket.worktree().is_some() {
         match app
             .service
             .send(Request::RunApps(KeyParams {
@@ -1358,8 +1358,7 @@ pub async fn action(app: &App, params: ActionParams) -> Result<(), RequestError>
         Action::OpenPrInBrowser => {
             let url = ticket(app, &key)
                 .await?
-                .and_then(|t| t.work)
-                .and_then(|w| w.pr_url)
+                .and_then(|t| t.pr_url().map(str::to_owned))
                 .ok_or_else(|| RequestError::plain(format!("{key} has no PR")))?;
             return open::that_detached(&url)
                 .map_err(|e| RequestError::plain(format!("couldn't open {url}: {e}")));
@@ -2113,16 +2112,16 @@ pub fn sheet_gallery() -> Vec<View> {
     shop_22.priority = Priority::High;
     shop_22.flags.tokens = Some(64_000);
     shop_22.work = Some(Work {
-        branch: Some(otaq_core::naming::branch("SHOP-22")),
         ..Default::default()
     });
+    shop_22.repos[0].branch = Some(otaq_core::naming::branch("SHOP-22"));
     let mut shop_18 = ticket("SHOP-18", "Checkout API", Status::WaitingForYou, Place::InStage("review".into()));
     shop_18.priority = Priority::Urgent;
     shop_18.status_since = Some(NOW - 12 * MIN);
     shop_18.work = Some(Work {
-        branch: Some(otaq_core::naming::branch("SHOP-18")),
         ..Default::default()
     });
+    shop_18.repos[0].branch = Some(otaq_core::naming::branch("SHOP-18"));
     let mut button = ticket("SHOP-24", "Wishlist button", Status::Working, Place::InStage("dev".into()));
     button.flags.tokens = Some(21_000);
     let shop_41 = ticket("SHOP-41", "Fix README typo", Status::Backlog, Place::Backlog);

@@ -71,7 +71,7 @@ impl Helpers {
             ));
         }
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&project.one_repo().path);
         let git = board.project_git(&project.key).await?;
 
         // 1. Both worktrees clean.

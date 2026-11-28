@@ -117,7 +117,7 @@ impl EditorModel {
             title: ticket.title.clone(),
             body: ticket.body.clone(),
             priority: Some(ticket.priority),
-            base_branch: Some(ticket.base.branch().to_owned()),
+            base_branch: Some(ticket.base().branch().to_owned()),
             base_locked: ticket.base_locked,
             attachments: Vec::new(),
             dep_error: None,
@@ -208,7 +208,7 @@ impl EditorModel {
             update.priority = self.priority;
         }
         if let Some(new) = &self.base_branch
-            && new != original.base.branch()
+            && new != original.base().branch()
         {
             update.base_branch = Some(new.clone());
         }

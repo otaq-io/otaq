@@ -569,7 +569,10 @@ mod tests {
         for read in [
             Request::Ping,
             Request::TicketPrime(key()),
-            Request::DiffFiles(key()),
+            Request::DiffFiles(crate::protocol::KeyRepoParams {
+                key: key().key,
+                repo: None,
+            }),
         ] {
             assert_eq!(
                 agent_activity(&read, &Action::Read),

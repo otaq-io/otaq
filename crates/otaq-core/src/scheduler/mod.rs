@@ -502,12 +502,12 @@ impl Scheduler {
                     && readiness(t, &tickets).is_ready()
             })
             .collect();
-        if let (false, Base::Branch(branch)) = (children.is_empty(), &parent.base) {
+        if let (false, Base::Branch(branch)) = (children.is_empty(), &parent.base()) {
             let project = board.project(parent.key.project.as_str()).await?;
             let synced = board
                 .project_git(&project.key)
                 .await?
-                .sync_base(Path::new(&project.repo_path), branch)
+                .sync_base(Path::new(&project.one_repo().path), branch)
                 .await;
             let problem = match synced {
                 Ok(BaseSync::Diverged { message }) => Some(message),

@@ -323,12 +323,19 @@ impl Board {
                 .await?;
         }
         // A reopened ticket starts its checks over: no earlier approval narrows them (tuq decision 116).
-        sqlx::query(
-            "UPDATE tickets SET approved_sha = NULL, approved_stage_id = NULL, approved_at = NULL WHERE id = ?",
+        let mut tx = self.store.begin_write().await?;
+        sqlx::query("UPDATE tickets SET approved_stage_id = NULL, approved_at = NULL WHERE id = ?")
+            .bind(&ticket.id)
+            .execute(&mut *tx)
+            .await?;
+        crate::repos::tickets::set_all(
+            &mut *tx,
+            &ticket.id,
+            crate::repos::tickets::Field::Approved,
+            None,
         )
-        .bind(&ticket.id)
-        .execute(self.store.pool())
         .await?;
+        tx.commit().await?;
         tracing::info!(key = %reopened.key, started, "reopened");
         self.ticket_by_id(&ticket.id).await
     }
@@ -421,8 +428,12 @@ pub(crate) async fn unqueue_in(
     } else {
         Status::Backlog
     };
-    let never_worked =
-        !row.parked && !row.reopened && row.worktree_path.is_none() && row.branch_name.is_none();
+    let never_worked = !row.parked
+        && !row.reopened
+        && !ticket
+            .repos
+            .iter()
+            .any(|r| r.worktree.is_some() || r.branch.is_some());
     sqlx::query(concat!(
         "UPDATE tickets SET stage_id = NULL, state = ?, queued_at = NULL, wait_kind = NULL, ready_since = NULL,
                             start_problem_step = NULL, start_problem_message = NULL,

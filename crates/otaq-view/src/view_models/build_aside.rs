@@ -29,7 +29,7 @@ pub struct BuildAsideLine {
 /// back while a Send back, Run or Shell fetches it; none otherwise.
 pub fn line(ticket: &Ticket) -> Option<BuildAsideLine> {
     let work = ticket.work.as_ref()?;
-    work.worktree.as_ref()?;
+    ticket.worktree()?;
     match work.build_state {
         BuildState::Freed if freed_in(ticket.status) => Some(BuildAsideLine {
             text: SET_ASIDE.to_owned(),
@@ -56,10 +56,10 @@ mod tests {
     fn with_build(status: Status, state: BuildState) -> Ticket {
         let mut t = ticket("SHOP-22", "Offline habits", status);
         t.work = Some(Work {
-            worktree: Some("/tmp/wt/shop-web/SHOP-22".into()),
             build_state: state,
             ..Default::default()
         });
+        t.repos[0].worktree = Some("/tmp/wt/shop-web/SHOP-22".into());
         t
     }
 

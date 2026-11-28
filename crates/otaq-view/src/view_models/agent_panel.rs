@@ -580,7 +580,7 @@ pub fn still_as_left(
                 Field::Plan => ticket.plan == after,
                 // History writes a priority as "P2 · High".
                 Field::Priority => ticket.priority.to_string() == after,
-                Field::BaseBranch => !ticket.base_locked && ticket.base.branch() == after,
+                Field::BaseBranch => !ticket.base_locked && ticket.base().branch() == after,
             }
         }
         WhatChanged::StageChoice {
@@ -2211,7 +2211,7 @@ mod tests {
         assert!(!still_as_left(&body, &t, None));
 
         let base = field(Field::BaseBranch, "main", "develop");
-        t.base = otaq_core::board::tickets::Base::Branch("develop".into());
+        t.repos[0].base = otaq_core::board::tickets::Base::Branch("develop".into());
         assert!(still_as_left(&base, &t, None));
         assert_eq!(update(&t, &base).base_branch.as_deref(), Some("main"));
         t.base_locked = true;

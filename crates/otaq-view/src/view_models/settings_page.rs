@@ -1584,8 +1584,7 @@ pub fn warm_switch_gallery() -> WarmSwitchGallery {
                 let info = ProjectInfo {
                     key: "SHOP".into(),
                     name: project.to_owned(),
-                    repo_path: String::new(),
-                    base_branch: "main".into(),
+                    repos: vec![otaq_core::repos::RepoInfo::at(String::new(), "main")],
                     agents_working: 0,
                     needs_you: 0,
                     paused_since: None,
@@ -2085,8 +2084,10 @@ mod tests {
         ProjectInfo {
             key: "BILL".into(),
             name: "billing-api".into(),
-            repo_path: "/code/billing-api".into(),
-            base_branch: "develop".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                "/code/billing-api",
+                "develop",
+            )],
             agents_working: 1,
             needs_you: 0,
             paused_since: None,

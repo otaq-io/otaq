@@ -238,8 +238,10 @@ mod tests {
         ProjectInfo {
             key: name.to_uppercase(),
             name: name.into(),
-            repo_path: format!("/code/{name}"),
-            base_branch: "main".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                format!("/code/{name}"),
+                "main",
+            )],
             agents_working: working,
             needs_you: 0,
             paused_since: None,

@@ -167,10 +167,10 @@ impl Board {
         new_base: &Base,
     ) -> Result<(), BoardError> {
         let tickets = self.tickets(ticket.key.project.as_str()).await?;
-        let moved = Ticket {
-            base: new_base.clone(),
-            ..ticket.clone()
-        };
+        let mut moved = ticket.clone();
+        for repo in &mut moved.repos {
+            repo.base = new_base.clone();
+        }
         for other in &tickets {
             let linked =
                 ticket.depends_on.contains(&other.key) || other.depends_on.contains(&ticket.key);
@@ -184,7 +184,7 @@ impl Board {
 
 /// Refuses a link between tickets with different bases, naming both (d0051).
 pub(crate) fn check_same_base(a: &Ticket, b: &Ticket) -> Result<(), BoardError> {
-    if a.base == b.base {
+    if a.base() == b.base() {
         return Ok(());
     }
     Err(BoardError::refused(
@@ -192,9 +192,9 @@ pub(crate) fn check_same_base(a: &Ticket, b: &Ticket) -> Result<(), BoardError> 
         format!(
             "{} merges into {}, {} into {}. Linked tickets must use the same base branch.",
             a.key,
-            a.base.describe(),
+            a.base().describe(),
             b.key,
-            b.base.describe()
+            b.base().describe()
         ),
     ))
 }

@@ -2469,7 +2469,7 @@ fn fact_parts(ticket: &Ticket, x: &CardExtras) -> Vec<Part> {
             Tone::Muted,
         ));
     }
-    if let (Base::Branch(base), Some(project)) = (&ticket.base, &x.project_base)
+    if let (Base::Branch(base), Some(project)) = (&ticket.base(), &x.project_base)
         && base != project
         && !matches!(ticket.status, Status::Merged | Status::ClosedNotMerged)
     {
@@ -2950,7 +2950,7 @@ fn action(status: Status, kept: bool, ticket: &Ticket, x: &CardExtras) -> Option
         }
         Status::ToDeliver => Some(CardAction {
             kind: CardActionKind::LocalMerge,
-            label: approve_and_merge_into(ticket.base.branch()).into(),
+            label: approve_and_merge_into(ticket.base().branch()).into(),
             icon: None,
             primary: true,
         }),
@@ -3096,7 +3096,7 @@ pub fn asked_meta(flags: &otaq_core::domain::Flags) -> Option<String> {
 /// "GitHub" / "Azure DevOps" for a ticket with a PR, from the PR's URL (no setting, REV-11).
 pub fn pr_provider_label(ticket: &Ticket) -> Option<String> {
     ticket.flags.pr_number?;
-    let url = ticket.work.as_ref()?.pr_url.as_deref()?;
+    let url = ticket.pr_url()?;
     otaq_core::pr::provider::Provider::detect(url).map(|p| p.name().to_owned())
 }
 
@@ -4927,9 +4927,9 @@ mod tests {
         let mut t = ticket("SHOP-26", "Add sitemap", Status::PrOpen);
         t.flags.pr_number = Some(481);
         t.work = Some(otaq_core::board::tickets::Work {
-            pr_url: Some("https://github.com/acme/shop-web/pull/481".into()),
             ..Default::default()
         });
+        t.repos[0].pr_url = Some("https://github.com/acme/shop-web/pull/481".into());
         let vm = card(&t);
         assert_eq!(flag_of(&vm), Some("PR #481 open"));
         assert!(vm.hover.details.contains(&"GitHub".to_owned()));

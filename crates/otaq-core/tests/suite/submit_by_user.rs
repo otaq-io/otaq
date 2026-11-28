@@ -96,9 +96,12 @@ async fn submitted_by_you_with_the_note_and_the_session_stays() {
         (note.author_label(), note.body.as_str()),
         ("You".to_owned(), "I finished the redirect by hand.")
     );
-    let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        row.review_head_sha.as_deref(),
+        row_repo.review_head_sha.as_deref(),
         Some(git(&wt, &["rev-parse", "HEAD"]).as_str())
     );
     assert!(

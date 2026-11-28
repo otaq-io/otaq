@@ -47,7 +47,7 @@ impl World {
             }),
             program: "cat".into(),
             args: vec![],
-            cwd: project.repo_path.clone().into(),
+            cwd: project.one_repo().path.clone().into(),
             env: vec![],
             size: TerminalSize::default(),
             tool: None,

@@ -390,7 +390,7 @@ pub fn push_intro(ticket: &Ticket, flow: &PrFlowView) -> Option<PushIntro> {
 /// github.com/acme/shop-web/pull/482".
 pub fn success_toast(ticket: &Ticket, kind: FlowKind, target: &str) -> Option<ToastText> {
     let n = ticket.flags.pr_number?;
-    let url = ticket.work.as_ref().and_then(|w| w.pr_url.clone());
+    let url = ticket.pr_url().map(str::to_owned);
     let on = pr_provider_label(ticket)
         .map(|p| format!(" on {p}"))
         .unwrap_or_default();
@@ -459,10 +459,9 @@ pub fn open_box(ticket: &Ticket, now_ms: i64) -> Option<OpenBox> {
         return None;
     }
     let n = ticket.flags.pr_number?;
-    let work = ticket.work.as_ref();
-    let url = work.and_then(|w| w.pr_url.clone());
-    let target = ticket.base.branch().to_owned();
-    let branch = work.and_then(|w| w.branch.clone()).unwrap_or_default();
+    let url = ticket.pr_url().map(str::to_owned);
+    let target = ticket.base().branch().to_owned();
+    let branch = ticket.branch().map(str::to_owned).unwrap_or_default();
     Some(OpenBox {
         label: url
             .as_deref()
@@ -504,9 +503,9 @@ mod tests {
     fn shop18() -> Ticket {
         let mut t = ticket("SHOP-18", "Checkout API", Status::WaitingForYou);
         t.work = Some(Work {
-            branch: Some(otaq_core::naming::branch("SHOP-18")),
             ..Default::default()
         });
+        t.repos[0].branch = Some(otaq_core::naming::branch("SHOP-18"));
         t
     }
 
@@ -793,10 +792,10 @@ mod tests {
         t.flags.pr_number = Some(481);
         t.status_since = Some(0);
         t.work = Some(Work {
-            branch: Some("feature/SHOP-26-add-sitemap".into()),
-            pr_url: Some("https://github.com/acme/shop-web/pull/481".into()),
             ..Default::default()
         });
+        t.repos[0].branch = Some("feature/SHOP-26-add-sitemap".into());
+        t.repos[0].pr_url = Some("https://github.com/acme/shop-web/pull/481".into());
         let b = open_box(&t, 2 * 3600 * 1000).unwrap();
         assert_eq!(b.label, "acme/shop-web #481");
         assert_eq!(

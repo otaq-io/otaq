@@ -363,10 +363,7 @@ pub fn files_count(changes: &FilesChanges) -> Option<u32> {
 
 /// Whether there is anything to count: a ticket that never started has no branch of its own ("Files", no git call).
 pub fn counts_files(ticket: &Ticket) -> bool {
-    ticket
-        .work
-        .as_ref()
-        .is_some_and(|w| w.branch.is_some() && w.base_sha.is_some())
+    ticket.branch().is_some() && ticket.base_sha().is_some()
 }
 
 /// The Changes tab's note: "3 files", "1 file"; none without changes.
@@ -665,9 +662,8 @@ pub fn middle_truncate(text: &str, max_chars: usize) -> String {
 pub fn branch_name(ticket: &Ticket) -> Option<String> {
     let started = ticket.has_started() || !ticket.place.is_backlog();
     ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.clone())
+        .branch()
+        .map(str::to_owned)
         .or_else(|| started.then(|| otaq_core::naming::branch(&ticket.key.to_string())))
 }
 
@@ -702,9 +698,9 @@ mod tests {
         t.priority = Priority::High;
         t.flags.tokens = Some(64_000);
         t.work = Some(otaq_core::board::tickets::Work {
-            branch: Some(otaq_core::naming::branch("SHOP-22")),
             ..Default::default()
         });
+        t.repos[0].branch = Some(otaq_core::naming::branch("SHOP-22"));
         t
     }
 
@@ -1164,10 +1160,10 @@ mod tests {
         assert!(!counts_files(&backlog));
         let mut started = shop_22();
         started.work = Some(otaq_core::board::tickets::Work {
-            branch: Some(otaq_core::naming::branch("SHOP-22")),
-            base_sha: Some("a1b2c3d4e5".into()),
             ..Default::default()
         });
+        started.repos[0].branch = Some(otaq_core::naming::branch("SHOP-22"));
+        started.repos[0].base_sha = Some("a1b2c3d4e5".into());
         assert!(counts_files(&started));
     }
 

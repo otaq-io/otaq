@@ -71,7 +71,7 @@ async fn a_written_skill_is_saved_in_the_project_for_a_claude_code_agent() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
     let key = project.key.clone();
-    let checkout = PathBuf::from(&project.repo_path);
+    let checkout = PathBuf::from(&project.one_repo().path);
     w.set_agent_model(
         "Developer",
         AgentModel::Tool {
@@ -271,7 +271,7 @@ async fn a_codex_agents_skill_goes_in_the_agents_folder() {
         .unwrap();
     assert_eq!(
         PathBuf::from(&given.folder),
-        PathBuf::from(&project.repo_path)
+        PathBuf::from(&project.one_repo().path)
             .join(".agents")
             .join("skills")
             .join("plan-ticket")
@@ -295,7 +295,7 @@ async fn a_skill_asked_for_a_new_stage_goes_to_that_stage_and_not_one_with_a_nea
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
     let key = project.key.clone();
-    let checkout = PathBuf::from(&project.repo_path);
+    let checkout = PathBuf::from(&project.one_repo().path);
     let draft = w.board.draft(&key, &models()).await.unwrap();
     let mut file = yaml::read(&draft.proposal.yaml).unwrap();
     let dev_who = file.flow.stage("dev").unwrap().who.clone();
@@ -400,7 +400,7 @@ async fn undo_deletes_an_untracked_folder_and_keeps_a_committed_one() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
     let key = project.key.clone();
-    let checkout = PathBuf::from(&project.repo_path);
+    let checkout = PathBuf::from(&project.one_repo().path);
     with_plan(&w, &key).await;
     let undo = |w: &TestService| {
         let key = key.clone();
@@ -519,7 +519,7 @@ async fn undo_and_stop_leave_no_empty_folders_the_write_made() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
     let key = project.key.clone();
-    let checkout = PathBuf::from(&project.repo_path);
+    let checkout = PathBuf::from(&project.one_repo().path);
     with_plan(&w, &key).await;
     let claude = checkout.join(".claude");
     let skills = claude.join("skills");
@@ -624,7 +624,7 @@ async fn cancel_removes_the_skills_the_agent_wrote_and_keeps_the_users() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
     let key = project.key.clone();
-    let checkout = PathBuf::from(&project.repo_path);
+    let checkout = PathBuf::from(&project.one_repo().path);
     let skills = checkout.join(".claude").join("skills");
     let mine = skills.join("mine").join("SKILL.md");
     std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
@@ -751,7 +751,7 @@ async fn a_newer_request_replaces_one_that_never_started() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
     let key = project.key.clone();
-    let checkout = PathBuf::from(&project.repo_path);
+    let checkout = PathBuf::from(&project.one_repo().path);
     with_plan(&w, &key).await;
     let ask = |stage: &str| DraftEdit::SkillWriting {
         stage: stage.into(),

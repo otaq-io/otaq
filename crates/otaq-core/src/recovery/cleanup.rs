@@ -179,7 +179,7 @@ impl Cleanup {
         let answering = self.answering();
         let with_worktree: Vec<(PathBuf, &Ticket)> = tickets
             .iter()
-            .filter_map(|t| Some((normalized(t.work.as_ref()?.worktree.as_deref()?), t)))
+            .filter_map(|t| Some((normalized(t.worktree()?), t)))
             .collect();
         let helpers: Vec<(PathBuf, crate::helpers::Helper, &Ticket)> = self
             .helper_rows(tickets)
@@ -317,7 +317,7 @@ impl Cleanup {
             let named: HashSet<&str> = tickets
                 .iter()
                 .filter(|t| t.key.project.as_str() == project.key)
-                .filter_map(|t| t.work.as_ref()?.branch.as_deref())
+                .filter_map(|t| t.branch())
                 .chain(
                     helpers
                         .iter()
@@ -329,7 +329,7 @@ impl Cleanup {
                 .collect();
             let refs = git
                 .run(
-                    Path::new(&project.repo_path),
+                    Path::new(&project.one_repo().path),
                     &[
                         "for-each-ref",
                         "--format=%(refname:short) %(committerdate:unix)",
@@ -353,7 +353,7 @@ impl Cleanup {
                     label: format!("{} · {branch}", project.name),
                     project: Some(project.key.clone()),
                     ticket: None,
-                    path: Some(project.repo_path.clone()),
+                    path: Some(project.one_repo().path.clone()),
                     size_bytes: None,
                     age_ms: at.map(|secs| (now - secs * 1000).max(0)),
                     why: "no ticket uses this branch".into(),
@@ -404,7 +404,7 @@ impl Cleanup {
             if answering.contains(&ticket.key) {
                 continue;
             }
-            let Some(path) = ticket.work.as_ref().and_then(|w| w.worktree.clone()) else {
+            let Some(path) = ticket.worktree().map(str::to_owned) else {
                 continue;
             };
             let folder = PathBuf::from(&path);
@@ -429,7 +429,7 @@ impl Cleanup {
         // Review builds that couldn't be freed (M19-c): the problem is why.
         for ticket in &tickets {
             let Some(work) = &ticket.work else { continue };
-            let (Some(problem), Some(path)) = (&work.build_problem, &work.worktree) else {
+            let (Some(problem), Some(path)) = (&work.build_problem, ticket.worktree()) else {
                 continue;
             };
             if work.build_state != BuildState::Present || !FREED_IN.contains(&ticket.status) {
@@ -442,7 +442,7 @@ impl Cleanup {
                 label: format!("{} · {}", ticket.key, ticket.title),
                 project: Some(ticket.key.project.to_string()),
                 ticket: Some(ticket.key.clone()),
-                path: Some(path.clone()),
+                path: Some(path.to_owned()),
                 size_bytes: folder.is_dir().then(|| folder_size(&folder)),
                 age_ms: ticket.status_since.map(|s| (now - s).max(0)),
                 why: problem.clone(),
@@ -551,11 +551,7 @@ impl Cleanup {
                 let mut recorded = Vec::new();
                 for project in self.board.projects().await? {
                     for t in self.board.tickets(&project.key).await? {
-                        if t.work
-                            .as_ref()
-                            .and_then(|w| w.worktree.as_deref())
-                            .is_some_and(|p| normalized(p) == at)
-                        {
+                        if t.worktree().is_some_and(|p| normalized(p) == at) {
                             recorded.push(t.id);
                         }
                     }
@@ -563,13 +559,19 @@ impl Cleanup {
                 self.remove_worktree(&folder, repos).await?;
                 for id in recorded {
                     sqlx::query(
-                        "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE, build_state = ?,
-                                            build_problem = NULL
+                        "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL
                          WHERE id = ?",
                     )
                     .bind(BuildState::Present.as_str())
                     .bind(&id)
                     .execute(self.board.store().pool())
+                    .await?;
+                    crate::repos::tickets::set_all(
+                        self.board.store().pool(),
+                        &id,
+                        crate::repos::tickets::Field::Worktree,
+                        None,
+                    )
                     .await?;
                 }
                 Ok(())
@@ -582,7 +584,7 @@ impl Cleanup {
                         format!("{branch} isn't a branch {} made", naming::PRODUCT_NAME),
                     ));
                 }
-                let repo = self.board.project(project).await?.repo_path;
+                let repo = self.board.project(project).await?.one_repo().path.clone();
                 git.run(Path::new(&repo), &["branch", "-D", branch]).await?;
                 Ok(())
             }
@@ -596,13 +598,19 @@ impl Cleanup {
                     self.remove_worktree(Path::new(path), repos).await?;
                 }
                 sqlx::query(
-                    "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE, build_state = ?,
-                                        build_problem = NULL
+                    "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL
                      WHERE id = ?",
                 )
                 .bind(BuildState::Present.as_str())
                 .bind(&item.id)
                 .execute(self.board.store().pool())
+                .await?;
+                crate::repos::tickets::set_all(
+                    self.board.store().pool(),
+                    &item.id,
+                    crate::repos::tickets::Field::Worktree,
+                    None,
+                )
                 .await?;
                 Ok(())
             }
@@ -711,7 +719,7 @@ impl Cleanup {
         let ids = self.kept_ids().await?;
         let mut kept = Vec::new();
         for ticket in tickets.iter().filter(|t| ids.contains(&t.id)) {
-            let uncommitted = match ticket.work.as_ref().and_then(|w| w.worktree.as_deref()) {
+            let uncommitted = match ticket.worktree() {
                 Some(path) if Path::new(path).is_dir() => self
                     .board
                     .git()?

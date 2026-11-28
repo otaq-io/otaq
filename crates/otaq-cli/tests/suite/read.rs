@@ -128,7 +128,14 @@ async fn list_filters_and_readiness() {
     );
 
     // Inside the repository, the project is found from the folder.
-    let repo = w.board.project("SHOP").await.unwrap().repo_path;
+    let repo = w
+        .board
+        .project("SHOP")
+        .await
+        .unwrap()
+        .one_repo()
+        .path
+        .clone();
     let out = Command::new(CB)
         .args(["list", "--silent"])
         .env(DataDir::env_var(), w.data.root())
@@ -181,7 +188,7 @@ async fn projects_and_errors() {
     assert_eq!(projects[0]["key"], "SHOP");
     assert!(stdout(&cb(&w, &["project", "list"])).starts_with("SHOP   shop-web"));
     let shop = json(&cb(&w, &["project", "show", "SHOP", "--json"]));
-    assert_eq!(shop["base_branch"], "main");
+    assert_eq!(shop["repos"][0]["base_branch"], "main");
 
     // Unknown keys: {"error": …} and a non-zero exit.
     let out = cb(&w, &["show", "SHOP-99", "--json"]);
@@ -247,7 +254,7 @@ async fn show_terminal_prints_the_screen_as_plain_text() {
                 "printf '\\033[2J\\033[H\\033[1;31mAllow\\033[0m rm -rf .next?   \\r\\n\\033[3;3H1. Yes'; exec cat"
                     .into(),
             ],
-            cwd: project.repo_path.clone().into(),
+            cwd: project.one_repo().path.clone().into(),
             env: vec![],
             size: TerminalSize { cols: 40, rows: 8 },
             tool: None,
@@ -321,7 +328,7 @@ async fn show_terminal_stage_reads_the_check_running_it() {
         }),
         program: "sh".into(),
         args: vec!["-c".into(), format!("printf '{text}'; exec cat")],
-        cwd: project.repo_path.clone().into(),
+        cwd: project.one_repo().path.clone().into(),
         env: vec![],
         size: TerminalSize { cols: 40, rows: 8 },
         tool: None,

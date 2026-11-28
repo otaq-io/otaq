@@ -125,7 +125,7 @@ async fn search_finds_names_across_the_worktree_changed_first() {
     commit(&wt, "src/lib/catalog.ts", "c\n");
     // Changed after the base moved: base_sha is the branch's head now, so only these count as changes.
     let head = git(&wt, &["rev-parse", "HEAD"]);
-    sqlx::query("UPDATE tickets SET base_sha = ? WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET base_sha = ? WHERE ticket_id = ?")
         .bind(&head)
         .bind(&t.id)
         .execute(f.board.store().pool())

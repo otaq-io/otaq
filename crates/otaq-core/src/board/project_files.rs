@@ -385,7 +385,8 @@ struct Stamp {
     updated_at: i64,
     place: Place,
     base: Base,
-    work: Work,
+    work: Option<Work>,
+    repos: Vec<super::tickets::TicketRepoInfo>,
     /// The worktree's HEAD, or the branch's tip when the worktree is gone.
     head: String,
     /// The worktree's index (staging moves it).
@@ -761,7 +762,7 @@ impl Board {
         let folder = clean_path(folder, true)?;
         let (project, source) = self.project_source(project).await?;
         let git = self.git()?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let base_ref = format!("refs/heads/{}", source.base_branch);
         let mut entries = list_folder(git, &repo, &base_ref, &folder).await?;
         let on_base: HashSet<String> = entries.keys().cloned().collect();
@@ -843,7 +844,7 @@ impl Board {
             });
         }
         let git = self.git()?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let base_ref = format!("refs/heads/{}", source.base_branch);
         let all = git
             .run(&repo, &["ls-tree", "-r", "--name-only", "-z", &base_ref])
@@ -902,7 +903,7 @@ impl Board {
         let path = clean_path(path, false)?;
         let (project, source) = self.project_source(project).await?;
         let git = self.git()?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let base_ref = format!("refs/heads/{}", source.base_branch);
         let object = format!("{base_ref}:{path}");
         let kind = git.run(&repo, &["cat-file", "-t", &object]).await;
@@ -1059,7 +1060,7 @@ impl Board {
         tickets: &[Ticket],
     ) -> Result<Vec<UserWorktree>, BoardError> {
         let git = self.git()?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&project.one_repo().path);
         let list = git.run(repo, &["worktree", "list", "--porcelain"]).await?;
         let real = |p: &Path| crate::paths::canonical(p).unwrap_or_else(|_| p.to_owned());
         let main = real(repo);
@@ -1149,7 +1150,7 @@ impl Board {
     ) -> Result<ProjectTree, BoardError> {
         let folder = clean_path(folder, true)?;
         let (project, source) = self.worktree_source(project, worktree).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let entries = list_folder(self.git()?, &repo, &source.base_sha, &folder).await?;
         if entries.is_empty() && !folder.is_empty() {
             return Err(not_a_folder(&folder, &source));
@@ -1178,7 +1179,7 @@ impl Board {
         let query = query.trim().to_owned();
         let mut ranked: Vec<(u8, usize, String, [u32; 2])> = Vec::new();
         if !query.is_empty() {
-            let repo = PathBuf::from(&project.repo_path);
+            let repo = PathBuf::from(&project.one_repo().path);
             let all = self
                 .git()?
                 .run(
@@ -1232,7 +1233,7 @@ impl Board {
         let path = clean_path(path, false)?;
         let (project, source) = self.worktree_source(project, worktree).await?;
         let git = self.git()?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let object = format!("{}:{path}", source.base_sha);
         let kind = git.run(&repo, &["cat-file", "-t", &object]).await;
         let blob = match kind.as_deref().map(str::trim) {
@@ -1267,23 +1268,24 @@ impl Board {
     async fn project_source(&self, key: &str) -> Result<(Project, ProjectSource), BoardError> {
         let project = self.project(key).await?;
         let git = self.git()?;
-        let spec = format!("refs/heads/{}^{{commit}}", project.base_branch);
+        let spec = format!("refs/heads/{}^{{commit}}", project.one_repo().base_branch);
         let sha = git
             .run(
-                Path::new(&project.repo_path),
+                Path::new(&project.one_repo().path),
                 &["rev-parse", "--verify", "--quiet", &spec],
             )
             .await
             .map_err(|_| {
                 BoardError::NotFound(format!(
                     "{}'s base branch {} isn't in its repository",
-                    project.name, project.base_branch
+                    project.name,
+                    project.one_repo().base_branch
                 ))
             })?;
         let sha = sha.trim().to_owned();
         let source = ProjectSource {
             project: project.key.clone(),
-            base_branch: project.base_branch.clone(),
+            base_branch: project.one_repo().base_branch.clone(),
             base_short: short_sha(&sha),
             base_sha: sha,
             worktree: None,
@@ -1315,7 +1317,7 @@ impl Board {
         .enumerate()
         .map(|(i, item)| (item.key, i))
         .collect();
-        let tips = Arc::new(branch_tips(git, Path::new(&project.repo_path)).await?);
+        let tips = Arc::new(branch_tips(git, Path::new(&project.one_repo().path)).await?);
 
         // Every owner's changes side by side (each is several `git` calls, and a slow one in a big repository).
         let candidates: Vec<&Ticket> = tickets.iter().filter(|t| open(t)).collect();
@@ -1475,9 +1477,7 @@ fn open(ticket: &Ticket) -> bool {
 
 fn worktree_on_disk(ticket: &Ticket) -> Option<PathBuf> {
     ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.worktree.as_deref())
+        .worktree()
         .map(PathBuf::from)
         .filter(|wt| wt.is_dir())
 }
@@ -1504,9 +1504,8 @@ async fn branch_tips(git: &Git, repo: &Path) -> Result<HashMap<String, String>, 
 /// The ticket's stamp: its fields, and its worktree's HEAD and index (one `git` call) or its branch's tip. `None`
 /// when it has nothing to read yet: no branch, no `base_sha`, or neither a worktree nor the branch.
 async fn stamp(git: &Git, ticket: &Ticket, tips: &HashMap<String, String>) -> Option<Stamp> {
-    let work = ticket.work.as_ref()?;
-    let branch = work.branch.as_deref()?;
-    work.base_sha.as_ref()?;
+    let branch = ticket.branch()?;
+    ticket.base_sha()?;
     let (head, index_mtime) = match worktree_on_disk(ticket) {
         Some(wt) => {
             let out = git
@@ -1531,8 +1530,9 @@ async fn stamp(git: &Git, ticket: &Ticket, tips: &HashMap<String, String>) -> Op
         status_since: ticket.status_since,
         updated_at: ticket.updated_at,
         place: ticket.place.clone(),
-        base: ticket.base.clone(),
-        work: work.clone(),
+        base: ticket.base(),
+        work: ticket.work.clone(),
+        repos: ticket.repos.clone(),
         head,
         index_mtime,
     })

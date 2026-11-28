@@ -186,16 +186,12 @@ impl Board {
 
     /// A submit's checks (REV-07): the ticket has a worktree with nothing uncommitted. Returns its head.
     pub(crate) async fn submit_head(&self, ticket: &Ticket) -> Result<String, BoardError> {
-        let worktree = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
-            .ok_or_else(|| {
-                BoardError::refused(
-                    Refusal::MoveRefused,
-                    format!("{} has no worktree to submit", ticket.key),
-                )
-            })?;
+        let worktree = ticket.worktree().map(str::to_owned).ok_or_else(|| {
+            BoardError::refused(
+                Refusal::MoveRefused,
+                format!("{} has no worktree to submit", ticket.key),
+            )
+        })?;
         let git = self.git()?;
         let uncommitted = git.uncommitted_files(Path::new(&worktree)).await?;
         if !uncommitted.is_empty() {
@@ -264,7 +260,6 @@ impl Board {
             .await?;
         sqlx::query(concat!(
             "UPDATE tickets SET stage_id = ?, state = ?,
-                                review_head_sha = CASE WHEN ? THEN review_head_sha ELSE ? END,
                                 review_entered_at = CASE WHEN ? THEN review_entered_at ELSE ? END,
                                 review_entry = CASE WHEN ? THEN review_entry ELSE ? END, ",
             set_queued!(),
@@ -281,8 +276,6 @@ impl Board {
         .bind(step.place.stage_id())
         .bind(status.as_str())
         .bind(waits)
-        .bind(&head)
-        .bind(waits)
         .bind(now)
         .bind(waits)
         .bind(entry.map(|e| e.as_str()))
@@ -297,6 +290,15 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        if !waits {
+            crate::repos::tickets::set_one(
+                &mut *tx,
+                &ticket.id,
+                crate::repos::tickets::Field::ReviewHead,
+                Some(&head),
+            )
+            .await?;
+        }
         record_event(&mut tx, &ticket.id, kind, actor, payload).await?;
         tx.commit().await?;
         tracing::info!(key = %ticket.key, %actor, ?kind, "stage ended");
@@ -322,7 +324,10 @@ mod tests {
             priority: Default::default(),
             place: Place::of(status, Some(stage), None),
             status,
-            base: Base::Branch("main".into()),
+            repos: vec![crate::board::tickets::TicketRepoInfo {
+                base: Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: false,
             depends_on: Vec::new(),
             flags: Flags::default(),
@@ -445,14 +450,15 @@ impl Board {
     /// change: the reviewed head is compared as if it had the same target commits merged in.
     pub async fn approve_check(&self, key: &str) -> Result<ApproveCheck, BoardError> {
         let ticket = self.ticket(key).await?;
-        let Some(row) = self.store.ticket(&ticket.id).await? else {
+        let Some(row) = crate::repos::tickets::one_of_ticket(self.store.pool(), &ticket.id).await?
+        else {
             return Ok(ApproveCheck::Unchanged);
         };
         let (Some(reviewed), Some(branch)) = (row.review_head_sha, row.branch_name) else {
             return Ok(ApproveCheck::Unchanged);
         };
         let project = self.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&project.one_repo().path);
         let git = self.git()?;
         let Some(head) = git.resolve(repo, &format!("refs/heads/{branch}")).await? else {
             return Ok(ApproveCheck::Unchanged);
@@ -566,14 +572,11 @@ impl Board {
         if old_head == new_head {
             return Ok(());
         }
-        let Some(row) = self.store.ticket(ticket_id).await? else {
+        let Some(row) = crate::repos::tickets::one_of_ticket(self.store.pool(), ticket_id).await?
+        else {
             return Ok(());
         };
-        let approved: Option<String> =
-            sqlx::query_scalar("SELECT approved_sha FROM tickets WHERE id = ?")
-                .bind(ticket_id)
-                .fetch_one(self.store.pool())
-                .await?;
+        let approved = row.approved_sha.clone();
         if row.review_head_sha.is_none() && approved.is_none() {
             return Ok(());
         }
@@ -584,26 +587,32 @@ impl Board {
         .fetch_one(self.store.pool())
         .await?;
         let project = self.project(&project_key).await?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&project.one_repo().path);
         let git = self.git()?;
         if let Some(reviewed) = row.review_head_sha
             && let Some(moved_to) = followed(git, repo, &reviewed, old_head, new_head).await?
         {
-            sqlx::query("UPDATE tickets SET review_head_sha = ? WHERE id = ?")
-                .bind(moved_to)
-                .bind(ticket_id)
-                .execute(self.store.pool())
-                .await?;
+            crate::repos::tickets::set(
+                self.store.pool(),
+                ticket_id,
+                &row.repo_id,
+                crate::repos::tickets::Field::ReviewHead,
+                Some(&moved_to),
+            )
+            .await?;
         }
         if let Some(approved) = approved
             && let Some(moved_to) = followed(git, repo, &approved, old_head, new_head).await?
         {
-            sqlx::query("UPDATE tickets SET approved_sha = ? WHERE id = ? AND approved_sha = ?")
-                .bind(moved_to)
-                .bind(ticket_id)
-                .bind(&approved)
-                .execute(self.store.pool())
-                .await?;
+            crate::repos::tickets::set_if(
+                self.store.pool(),
+                ticket_id,
+                &row.repo_id,
+                crate::repos::tickets::Field::Approved,
+                Some(&moved_to),
+                &approved,
+            )
+            .await?;
         }
         Ok(())
     }

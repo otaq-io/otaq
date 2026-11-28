@@ -584,8 +584,8 @@ impl Runs {
             return self.info_of(ticket, &app).await;
         }
         let work = ticket.work.as_ref();
-        let worktree = work
-            .and_then(|w| w.worktree.clone())
+        let worktree = ticket
+            .worktree()
             .map(PathBuf::from)
             .filter(|w| w.is_dir() && work.is_some_and(|w| w.agent_port.is_some()));
         let Some(worktree) = worktree else {

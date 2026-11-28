@@ -99,7 +99,7 @@ async fn confirmed_removal_takes_the_worktrees_and_copies_and_keeps_branches() {
     let w = TestService::start_with(sh_launch).await;
     let shop = w.add_project("shop-web").await;
     let pay = w.add_project("pay-api").await;
-    let repo = PathBuf::from(&shop.repo_path);
+    let repo = PathBuf::from(&shop.one_repo().path);
     let removed_log = w.home.path().join("removed.txt");
     w.board
         .set_project_settings(
@@ -152,7 +152,7 @@ async fn confirmed_removal_takes_the_worktrees_and_copies_and_keeps_branches() {
     std::fs::write(stray.join("todo.txt"), "x\n").unwrap();
     let pay_1 = w.create(&pay.key, "Refunds").await;
     let wt_pay = w.start_worktree(&pay_1).await;
-    std::fs::remove_dir_all(&pay.repo_path).unwrap();
+    std::fs::remove_dir_all(&pay.one_repo().path).unwrap();
     let scratch = w.data.scratch_path("shop-web").unwrap();
     git(
         &repo,
@@ -315,7 +315,7 @@ async fn confirmed_removal_takes_the_worktrees_and_copies_and_keeps_branches() {
 async fn a_clean_merge_worktree_needs_no_confirmation() {
     let w = TestService::start().await;
     let shop = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&shop.repo_path);
+    let repo = PathBuf::from(&shop.one_repo().path);
     let scratch = w.data.scratch_path("shop-web").unwrap();
     git(
         &repo,
@@ -341,7 +341,7 @@ async fn a_clean_merge_worktree_needs_no_confirmation() {
 async fn a_dirty_merge_worktree_needs_the_confirmation() {
     let w = TestService::start().await;
     let shop = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&shop.repo_path);
+    let repo = PathBuf::from(&shop.one_repo().path);
     let scratch = w.data.scratch_path("shop-web").unwrap();
     git(
         &repo,

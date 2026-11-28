@@ -1,0 +1,421 @@
+//! A ticket's git state, one row per repo of its project (`ticket_repos`): its branch, worktree, base and base
+//! commit, review and approved heads, merge commit and PR. Made with the ticket ([`insert_for_ticket_in`]).
+
+use std::path::Path;
+
+use sqlx::{FromRow, Sqlite, SqliteExecutor, Transaction};
+
+use crate::git::Git;
+use crate::store::StoreError;
+
+/// A ticket's state in one repo, with the repo's name and checkout.
+#[derive(Debug, Clone, Default, PartialEq, Eq, FromRow)]
+pub struct TicketRepo {
+    pub ticket_id: String,
+    pub repo_id: String,
+    /// The repo's name and the user's checkout (`project_repos`).
+    pub name: String,
+    pub path: String,
+    /// The branch the ticket starts from and merges into in this repo (d0051).
+    pub base_branch: Option<String>,
+    pub branch_name: Option<String>,
+    pub worktree_path: Option<String>,
+    /// Where the ticket left its base.
+    pub base_sha: Option<String>,
+    pub review_head_sha: Option<String>,
+    /// The head the user last approved (tuq 116).
+    pub approved_sha: Option<String>,
+    pub merge_commit_sha: Option<String>,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<i64>,
+    /// `open`, `merged` or `closed`; `None` without a PR.
+    pub pr_state: Option<String>,
+    /// Its work reached its target.
+    pub landed: bool,
+}
+
+/// A single git value of a ticket's row in one repo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    BaseBranch,
+    Branch,
+    Worktree,
+    BaseSha,
+    ReviewHead,
+    Approved,
+    MergeCommit,
+}
+
+impl Field {
+    fn column(self) -> &'static str {
+        match self {
+            Self::BaseBranch => "base_branch",
+            Self::Branch => "branch_name",
+            Self::Worktree => "worktree_path",
+            Self::BaseSha => "base_sha",
+            Self::ReviewHead => "review_head_sha",
+            Self::Approved => "approved_sha",
+            Self::MergeCommit => "merge_commit_sha",
+        }
+    }
+}
+
+const SELECT: &str =
+    "SELECT tr.*, r.name, r.path FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id";
+
+/// A ticket's rows, in its project's repo order.
+pub async fn of_ticket(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+) -> Result<Vec<TicketRepo>, StoreError> {
+    let sql = format!("{SELECT} WHERE tr.ticket_id = ? ORDER BY r.position, r.created_at");
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(ticket_id)
+        .fetch_all(e)
+        .await?)
+}
+
+/// Every row of a project's tickets, in repo order: for assembling a board.
+pub async fn of_project(
+    e: impl SqliteExecutor<'_>,
+    project_id: &str,
+) -> Result<Vec<TicketRepo>, StoreError> {
+    let sql =
+        format!("{SELECT} WHERE r.project_id = ? ORDER BY tr.ticket_id, r.position, r.created_at");
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_all(e)
+        .await?)
+}
+
+/// Each ticket's worktree in its one repo ([`one_of_ticket`]), by ticket id, for the tickets that have one.
+pub async fn one_worktrees(
+    e: impl SqliteExecutor<'_>,
+) -> Result<std::collections::HashMap<String, String>, StoreError> {
+    let sql = format!("{SELECT} ORDER BY tr.ticket_id, r.position, r.created_at");
+    let rows: Vec<TicketRepo> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(e)
+        .await?;
+    let mut out = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        if seen.insert(row.ticket_id.clone())
+            && let Some(worktree) = row.worktree_path
+        {
+            out.insert(row.ticket_id, worktree);
+        }
+    }
+    Ok(out)
+}
+
+/// A ticket's row in one repo.
+pub async fn row(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+) -> Result<Option<TicketRepo>, StoreError> {
+    let sql = format!("{SELECT} WHERE tr.ticket_id = ? AND tr.repo_id = ?");
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(ticket_id)
+        .bind(repo_id)
+        .fetch_optional(e)
+        .await?)
+}
+
+/// A ticket's row while its project has one repo (every project until a second repo can be added): what callers that
+/// work on one repo read, as [`crate::board::tickets::Ticket::one_repo`]. Work across repos goes over [`of_ticket`].
+pub async fn one_of_ticket(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+) -> Result<Option<TicketRepo>, StoreError> {
+    Ok(of_ticket(e, ticket_id).await?.into_iter().next())
+}
+
+/// Gives a new ticket a row in every repo of its project, at `base` (the ticket's pick) or each repo's base branch.
+pub async fn insert_for_ticket_in(
+    tx: &mut Transaction<'_, Sqlite>,
+    ticket_id: &str,
+    project_id: &str,
+    base: Option<&str>,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO ticket_repos (ticket_id, repo_id, base_branch)
+         SELECT ?, id, COALESCE(?, base_branch) FROM project_repos WHERE project_id = ?",
+    )
+    .bind(ticket_id)
+    .bind(base)
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Sets one value of a ticket's row in one repo (`None` clears it).
+pub async fn set(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+    field: Field,
+    value: Option<&str>,
+) -> Result<(), StoreError> {
+    let sql = format!(
+        "UPDATE ticket_repos SET {} = ? WHERE ticket_id = ? AND repo_id = ?",
+        field.column()
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(value)
+        .bind(ticket_id)
+        .bind(repo_id)
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Sets one value of a ticket's row in one repo only while it is `expected`: `false` when it changed meanwhile.
+pub async fn set_if(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+    field: Field,
+    value: Option<&str>,
+    expected: &str,
+) -> Result<bool, StoreError> {
+    let column = field.column();
+    let sql = format!(
+        "UPDATE ticket_repos SET {column} = ? WHERE ticket_id = ? AND repo_id = ? AND {column} = ?"
+    );
+    let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(value)
+        .bind(ticket_id)
+        .bind(repo_id)
+        .bind(expected)
+        .execute(e)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Sets one value of a ticket's row while its project has one repo ([`one_of_ticket`]): what callers that work on
+/// one repo write.
+pub async fn set_one(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    field: Field,
+    value: Option<&str>,
+) -> Result<(), StoreError> {
+    let sql = format!(
+        "UPDATE ticket_repos SET {} = ? WHERE ticket_id = ? AND repo_id = (
+             SELECT tr.repo_id FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id
+             WHERE tr.ticket_id = ? ORDER BY r.position, r.created_at LIMIT 1)",
+        field.column()
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(value)
+        .bind(ticket_id)
+        .bind(ticket_id)
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Sets one value in every row of a ticket: what concerns its whole folder (a removed room clears every worktree,
+/// a Reopen every approval, a base the ticket picks every repo's base).
+pub async fn set_all(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    field: Field,
+    value: Option<&str>,
+) -> Result<(), StoreError> {
+    let sql = format!(
+        "UPDATE ticket_repos SET {} = ? WHERE ticket_id = ?",
+        field.column()
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(value)
+        .bind(ticket_id)
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Records a ticket's start in one repo: its branch, base commit and worktree.
+pub async fn set_started(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+    branch: &str,
+    base_sha: &str,
+    worktree: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE ticket_repos SET branch_name = ?, base_sha = ?, worktree_path = ? WHERE ticket_id = ? AND repo_id = ?",
+    )
+    .bind(branch)
+    .bind(base_sha)
+    .bind(worktree)
+    .bind(ticket_id)
+    .bind(repo_id)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Forgets what a failed start made in one repo: the worktree it made, and with a branch it deleted, the branch and
+/// where it left its base.
+pub async fn forget_made(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+    worktree: bool,
+    branch_gone: bool,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE ticket_repos SET worktree_path = CASE WHEN ? THEN NULL ELSE worktree_path END,
+                                 base_sha = CASE WHEN ? THEN NULL ELSE base_sha END,
+                                 branch_name = CASE WHEN ? THEN NULL ELSE branch_name END
+         WHERE ticket_id = ? AND repo_id = ?",
+    )
+    .bind(worktree)
+    .bind(branch_gone)
+    .bind(branch_gone)
+    .bind(ticket_id)
+    .bind(repo_id)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Records the PR a delivery reported for one repo: open.
+pub async fn set_pr(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+    url: &str,
+    number: Option<i64>,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE ticket_repos SET pr_url = ?, pr_number = ?, pr_state = 'open' WHERE ticket_id = ? AND repo_id = ?",
+    )
+    .bind(url)
+    .bind(number)
+    .bind(ticket_id)
+    .bind(repo_id)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Records how a ticket's work in one repo ended: landed at `merge_commit` (or without one), or not landed.
+pub async fn set_landed(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+    landed: bool,
+    merge_commit: Option<&str>,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE ticket_repos SET landed = ?, merge_commit_sha = ?,
+                pr_state = CASE WHEN pr_state IS NULL THEN NULL WHEN ? THEN 'merged' ELSE pr_state END
+         WHERE ticket_id = ? AND repo_id = ?",
+    )
+    .bind(landed)
+    .bind(merge_commit)
+    .bind(landed)
+    .bind(ticket_id)
+    .bind(repo_id)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Records a ticket's PR in one repo as closed without a merge.
+pub async fn set_pr_closed(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE ticket_repos SET pr_state = 'closed' WHERE ticket_id = ? AND repo_id = ? AND pr_state IS NOT NULL",
+    )
+    .bind(ticket_id)
+    .bind(repo_id)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// The ticket of a project whose work in some repo landed as `merge_commit`.
+pub async fn ticket_with_merge_commit(
+    e: impl SqliteExecutor<'_>,
+    project_id: &str,
+    merge_commit: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT tr.ticket_id FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id
+         WHERE r.project_id = ? AND tr.merge_commit_sha = ? LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(merge_commit)
+    .fetch_optional(e)
+    .await?)
+}
+
+/// Whether a ticket has a branch or a worktree in any repo: it has been worked on.
+pub async fn has_work(e: impl SqliteExecutor<'_>, ticket_id: &str) -> Result<bool, StoreError> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM ticket_repos WHERE ticket_id = ? AND (branch_name IS NOT NULL OR worktree_path IS NOT NULL)
+         LIMIT 1",
+    )
+    .bind(ticket_id)
+    .fetch_optional(e)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// The repos a ticket changed so far (123): those whose worktree has commits beyond the ticket's base commit or
+/// uncommitted files, or, without a worktree any more, whose branch has commits beyond it. Asked of git every time,
+/// never stored.
+pub async fn changed(
+    e: impl SqliteExecutor<'_>,
+    git: &Git,
+    ticket_id: &str,
+) -> Result<Vec<TicketRepo>, StoreError> {
+    let mut out = Vec::new();
+    for row in of_ticket(e, ticket_id).await? {
+        if row_changed(git, &row).await {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+async fn row_changed(git: &Git, row: &TicketRepo) -> bool {
+    let Some(base) = row.base_sha.as_deref() else {
+        return false;
+    };
+    if let Some(worktree) = row.worktree_path.as_deref().map(Path::new)
+        && worktree.is_dir()
+    {
+        let ahead = git
+            .run(worktree, &["rev-list", "--count", &format!("{base}..HEAD")])
+            .await
+            .is_ok_and(|n| n.trim() != "0");
+        let dirty = git
+            .run(worktree, &["status", "--porcelain"])
+            .await
+            .is_ok_and(|s| !s.trim().is_empty());
+        return ahead || dirty;
+    }
+    let Some(branch) = row.branch_name.as_deref() else {
+        return false;
+    };
+    git.run(
+        Path::new(&row.path),
+        &[
+            "rev-list",
+            "--count",
+            &format!("{base}..refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .is_ok_and(|n| n.trim() != "0")
+}

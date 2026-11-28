@@ -611,18 +611,25 @@ impl Usage {
     /// Every session that stored a tool id, with its tool and where it ran.
     async fn sessions(&self) -> Result<Vec<StoredSession>, StoreError> {
         let rows: Vec<SessionRow> = sqlx::query_as(
-            "SELECT s.id, s.tool, s.tool_session_id, s.started_at, s.ended_at,
-                    COALESCE(h.worktree, t.worktree_path), p.repo_path
+            "SELECT s.id, s.tool, s.tool_session_id, s.started_at, s.ended_at, h.worktree, s.ticket_id, s.project_id
              FROM sessions s
              JOIN projects p ON p.id = s.project_id
-             LEFT JOIN tickets t ON t.id = s.ticket_id
              LEFT JOIN helpers h ON h.session_id = s.id
              WHERE s.tool_session_id IS NOT NULL AND s.tool_session_id <> ''",
         )
         .fetch_all(self.inner.store.pool())
         .await?;
+        let worktrees = crate::repos::tickets::one_worktrees(self.inner.store.pool()).await?;
+        let repos = crate::repos::one_paths(self.inner.store.pool()).await?;
         Ok(rows
             .into_iter()
+            .map(
+                |(id, tool, tool_id, started_at, ended_at, helper, ticket, project)| {
+                    let worktree = helper.or_else(|| worktrees.get(ticket.as_deref()?).cloned());
+                    let repo = repos.get(&project).cloned().unwrap_or_default();
+                    (id, tool, tool_id, started_at, ended_at, worktree, repo)
+                },
+            )
             .map(
                 |(id, tool, tool_id, started_at, ended_at, worktree, repo)| StoredSession {
                     span: SessionSpan {
@@ -723,13 +730,14 @@ pub async fn totals_reported(
 /// `(SUM(input), SUM(cached), SUM(output), SUM(reasoning))` of a day.
 type DayRow = (Option<i64>, Option<i64>, Option<i64>, Option<i64>);
 
-/// `(id, tool, tool_session_id, started_at, ended_at, worktree_path, repo_path)`.
+/// `(id, tool, tool_session_id, started_at, ended_at, helper worktree, ticket_id, project_id)`.
 type SessionRow = (
     String,
     Option<String>,
     String,
     i64,
     Option<i64>,
+    Option<String>,
     Option<String>,
     String,
 );

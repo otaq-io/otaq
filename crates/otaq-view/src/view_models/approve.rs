@@ -176,11 +176,7 @@ pub fn options(
             .and_then(|p| p.provider)
             .map(|p| format!(" \u{b7} {}", p.name()))
             .unwrap_or_default();
-        let branch = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.branch.clone())
-            .unwrap_or_default();
+        let branch = ticket.branch().map(str::to_owned).unwrap_or_default();
         return vec![ApproveOption {
             choice: ApproveChoice::PushToPr,
             title: format!("Push to PR #{n}"),
@@ -750,9 +746,9 @@ mod tests {
         let mut t = ticket("SHOP-26", "Add sitemap", Status::WaitingForYou);
         t.flags.pr_number = Some(481);
         t.work = Some(otaq_core::board::tickets::Work {
-            branch: Some("feature/SHOP-26-add-sitemap".into()),
             ..Default::default()
         });
+        t.repos[0].branch = Some("feature/SHOP-26-add-sitemap".into());
         let only = options(
             &t,
             "main",
@@ -814,9 +810,9 @@ mod tests {
         let with_branch = |key: &str, title: &str, status: Status| {
             let mut t = ticket(key, title, status);
             t.work = Some(otaq_core::board::tickets::Work {
-                branch: Some(format!("feature/{key}")),
                 ..Default::default()
             });
+            t.repos[0].branch = Some(format!("feature/{key}"));
             t
         };
         let shop20 = with_branch("SHOP-20", "Coupon codes", Status::WaitingForYou);
@@ -897,9 +893,9 @@ mod tests {
         let with_branch = |key: &str, status: Status| {
             let mut t = ticket(key, "Work", status);
             t.work = Some(otaq_core::board::tickets::Work {
-                branch: Some(otaq_core::naming::branch(key)),
                 ..Default::default()
             });
+            t.repos[0].branch = Some(otaq_core::naming::branch(key));
             t
         };
         let note26 = with_branch("NOTE-26", Status::WaitingForYou);

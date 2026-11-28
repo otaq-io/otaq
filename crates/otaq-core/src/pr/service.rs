@@ -1399,17 +1399,12 @@ impl Board {
 
 /// The ticket's worktree folder.
 fn worktree_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
-    ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.worktree.as_ref())
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            BoardError::refused(
-                Refusal::NoWorktree,
-                format!("{} has no worktree", ticket.key),
-            )
-        })
+    ticket.worktree().map(PathBuf::from).ok_or_else(|| {
+        BoardError::refused(
+            Refusal::NoWorktree,
+            format!("{} has no worktree", ticket.key),
+        )
+    })
 }
 
 fn other(e: impl std::fmt::Display) -> BoardError {

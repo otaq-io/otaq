@@ -91,7 +91,7 @@ async fn with_pr(url: &str) -> TestService {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
     git(
-        Path::new(&project.repo_path),
+        Path::new(&project.one_repo().path),
         &["remote", "add", "origin", url],
     );
     let t = w.create("SHOP", "Checkout totals").await;

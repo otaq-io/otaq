@@ -132,6 +132,10 @@ async fn review_submit_refuses_uncommitted_files_then_submits() {
         "{ran:?}"
     );
     let row = w.board.store().ticket(&shop19.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &shop19.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.state, "ready_for_review");
     let head = String::from_utf8(
         Process::new("git")
@@ -142,7 +146,7 @@ async fn review_submit_refuses_uncommitted_files_then_submits() {
             .stdout,
     )
     .unwrap();
-    assert_eq!(row.review_head_sha.as_deref(), Some(head.trim()));
+    assert_eq!(row_repo.review_head_sha.as_deref(), Some(head.trim()));
     assert!(row.review_entered_at.is_some());
     assert_eq!(
         w.board.review_summary(&shop19.id).await.unwrap().as_deref(),

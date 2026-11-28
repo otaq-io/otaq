@@ -69,6 +69,10 @@ impl Review {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        // Its PR merged: the repo's work landed.
+        for repo in &ticket.repos {
+            crate::repos::tickets::set_landed(&mut *tx, &ticket.id, &repo.repo, true, None).await?;
+        }
         record_event(
             &mut tx,
             &ticket.id,
@@ -98,7 +102,7 @@ impl Review {
             if let Err(e) = self
                 .flag_conflicts(
                     &ticket.key.project.to_string(),
-                    &PathBuf::from(&project.repo_path),
+                    &PathBuf::from(&project.one_repo().path),
                     &target.target,
                 )
                 .await
@@ -141,6 +145,11 @@ impl Review {
                 ),
             ));
         }
-        self.close(key, true, actor).await
+        let closed = self.close(key, true, actor).await?;
+        for repo in &ticket.repos {
+            crate::repos::tickets::set_pr_closed(board.store().pool(), &ticket.id, &repo.repo)
+                .await?;
+        }
+        Ok(closed)
     }
 }

@@ -195,9 +195,7 @@ impl Board {
     /// The PR's commits: `base_sha..branch`; for a ticket with a PR, the ones already on `origin/<branch>` are
     /// marked pushed (after a fetch of that branch).
     pub(crate) async fn pr_commits(&self, ticket: &Ticket) -> Result<PrCommits, BoardError> {
-        let row = self
-            .store()
-            .ticket(&ticket.id)
+        let row = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
             .await?
             .ok_or_else(|| BoardError::NotFound(ticket.key.to_string()))?;
         let base_sha = self.current_base_sha(ticket).await?.or(row.base_sha);
@@ -207,7 +205,13 @@ impl Board {
                 format!("{} has no branch to push", ticket.key),
             ));
         };
-        let repo = PathBuf::from(self.project(ticket.key.project.as_str()).await?.repo_path);
+        let repo = PathBuf::from(
+            &self
+                .project(ticket.key.project.as_str())
+                .await?
+                .one_repo()
+                .path,
+        );
         let git = self.git()?;
         let head = git
             .resolve(&repo, &format!("refs/heads/{branch}"))
@@ -252,8 +256,11 @@ impl Board {
             .ticket(&ticket.id)
             .await?
             .ok_or_else(|| BoardError::NotFound(key.to_owned()))?;
+        let repo_row = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
+            .await?
+            .ok_or_else(|| BoardError::NotFound(key.to_owned()))?;
         let target = self.merge_target(&ticket).await?.target;
-        let step = match row.pr_number {
+        let step = match repo_row.pr_number {
             Some(_) => crate::board::settings::WorkflowStep::Push,
             None => crate::board::settings::WorkflowStep::OpenPr,
         };
@@ -276,8 +283,8 @@ impl Board {
                     pushed: n < commits.pushed,
                 })
                 .collect(),
-            pr_number: row.pr_number.and_then(|n| u32::try_from(n).ok()),
-            pr_url: row.pr_url,
+            pr_number: repo_row.pr_number.and_then(|n| u32::try_from(n).ok()),
+            pr_url: repo_row.pr_url,
             message: self.delivery_message(&ticket.id).await?,
             asks_in: None,
             waits: ticket.flags.session_prompt.clone(),
@@ -304,11 +311,17 @@ impl Board {
         if let Some(message) = proposal::branch_name_problem(name) {
             return Ok(BranchCheck::Problem { message });
         }
-        let current = ticket.work.as_ref().and_then(|w| w.branch.clone());
+        let current = ticket.branch().map(str::to_owned);
         if current.as_deref() == Some(name) {
             return Ok(BranchCheck::Ok);
         }
-        let repo = PathBuf::from(self.project(ticket.key.project.as_str()).await?.repo_path);
+        let repo = PathBuf::from(
+            self.project(ticket.key.project.as_str())
+                .await?
+                .one_repo()
+                .path
+                .clone(),
+        );
         let git = self.git()?;
         if git
             .resolve(&repo, &format!("refs/heads/{name}"))
@@ -468,9 +481,7 @@ impl Board {
         let repo = commits.repo.as_path();
         // In the ticket's worktree, where a commit of the branch runs its hooks, with the project's variables.
         let worktree = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.as_ref())
+            .worktree()
             .map(PathBuf::from)
             .filter(|w| w.is_dir())
             .unwrap_or_else(|| commits.repo.clone());
@@ -500,11 +511,9 @@ impl Board {
                     .await?
                     .trim()
                     .to_owned(),
-                None => self
-                    .store()
-                    .ticket(&ticket.id)
-                    .await?
-                    .and_then(|r| r.base_sha)
+                None => ticket
+                    .base_sha()
+                    .map(str::to_owned)
                     .ok_or_else(|| no_commits(&ticket.key))?,
             },
             n => commits.commits[n - 1].sha.clone(),
@@ -545,14 +554,21 @@ impl Board {
         self.record_otaq_update(&ticket.id, &commits.head, &tip)
             .await?;
         let mut tx = self.store().begin_write().await?;
-        sqlx::query(
-            "UPDATE tickets SET branch_name = ?, branch_pushed = TRUE, updated_at = ? WHERE id = ?",
-        )
-        .bind(&confirmed.branch)
-        .bind(now_ms())
-        .bind(&ticket.id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE tickets SET branch_pushed = TRUE, updated_at = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(&ticket.id)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(repo) = ticket.one_repo() {
+            crate::repos::tickets::set(
+                &mut *tx,
+                &ticket.id,
+                &repo.repo,
+                crate::repos::tickets::Field::Branch,
+                Some(&confirmed.branch),
+            )
+            .await?;
+        }
         sqlx::query(
             "UPDATE pr_flows SET state = 'pushing', confirmed_json = ?, updated_at = ? WHERE ticket_id = ?",
         )

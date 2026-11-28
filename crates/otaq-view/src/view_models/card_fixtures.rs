@@ -30,7 +30,10 @@ pub fn ticket(key: &str, title: &str, status: Status) -> Ticket {
         priority: Default::default(),
         place: otaq_core::domain::Place::of(status, None, None),
         status,
-        base: Base::Branch("main".into()),
+        repos: vec![otaq_core::board::tickets::TicketRepoInfo {
+            base: Base::Branch("main".into()),
+            ..Default::default()
+        }],
         base_locked: false,
         depends_on: Vec::new(),
         flags: Flags::default(),
@@ -121,7 +124,7 @@ pub fn variants() -> Vec<Variant> {
     let mut out = Vec::new();
 
     let mut t = ticket("SHOP-31", "Hotfix: checkout crash", Status::Backlog);
-    t.base = Base::Branch("release/2.3".into());
+    t.repos[0].base = Base::Branch("release/2.3".into());
     t.priority = Priority::Urgent;
     out.push(v("Backlog · calm", t, base()));
 

@@ -680,7 +680,7 @@ impl Starter {
             .project(ticket.key.project.as_str())
             .await
             .map_err(|e| (StartStep::Base, e.into()))?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&project.one_repo().path);
         // With the project's variables, for the user's hooks (ENV-02).
         let git = &board
             .project_git(&project.key)
@@ -770,21 +770,17 @@ impl Starter {
             checked = Some((runs_on, agent));
         }
         let keep_worktree = (returning.is_some() || next_stage)
-            && ticket
-                .work
-                .as_ref()
-                .and_then(|w| w.worktree.as_deref())
-                .is_some_and(|w| Path::new(w).is_dir());
+            && ticket.worktree().is_some_and(|w| Path::new(w).is_dir());
 
         // The card follows the step git is really on and the hook that runs, until the worktree is ready.
         let running = board
             .git_steps()
-            .begin(ticket, GitOperation::Start, ticket.base.branch());
+            .begin(ticket, GitOperation::Start, ticket.base().branch());
         let git = &git.watched(running.watch());
 
         // 1. The base, and which base branch to bring up to date.
         self.mark_step(ticket, StartStep::Base).await;
-        let to_sync = match &ticket.base {
+        let to_sync = match &ticket.base() {
             _ if keep_worktree => None,
             Base::Branch(branch) if branch.is_empty() => {
                 return Err((
@@ -1287,8 +1283,9 @@ impl Starter {
         super::worktree::discard(
             board,
             &ticket.id,
+            &worktree.repo_id,
             &git,
-            Path::new(&project.repo_path),
+            Path::new(&project.one_repo().path),
             &worktree.path,
             &worktree.branch,
             &worktree.made,
@@ -1336,12 +1333,14 @@ impl Starter {
         };
         let payload = match outcome {
             UpdateOutcome::Clean => {
-                sqlx::query("UPDATE tickets SET base_sha = ? WHERE id = ?")
-                    .bind(&onto)
-                    .bind(&ticket.id)
-                    .execute(board.store().pool())
-                    .await
-                    .map_err(crate::store::StoreError::from)?;
+                crate::repos::tickets::set(
+                    board.store().pool(),
+                    &ticket.id,
+                    &worktree.repo_id,
+                    crate::repos::tickets::Field::BaseSha,
+                    Some(&onto),
+                )
+                .await?;
                 board.clear_conflict(&ticket.id).await?;
                 json!({ "onto": worktree.base_branch, "sha": onto, "how": "merge" })
             }

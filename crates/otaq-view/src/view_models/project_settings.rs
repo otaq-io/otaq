@@ -82,7 +82,7 @@ pub fn view(input: &ProjectInputs) -> View {
     View {
         key: input.info.key.clone(),
         name: input.info.name.clone(),
-        path: tilde(&input.info.repo_path),
+        path: tilde(&input.info.one_repo().path),
         nav,
         app_settings: APP_SETTINGS_LINE.to_owned(),
         page,
@@ -122,11 +122,11 @@ pub fn page(input: &ProjectInputs) -> Page {
                 "Base branch",
                 "Agents start here; work merges here.",
                 Control::Branch {
-                    value: info.base_branch.clone(),
+                    value: info.one_repo().base_branch.clone(),
                     search: crate::view_models::menu::MenuSearch::branches(),
                 },
             ),
-            delivery_row(input.delivery, &info.base_branch),
+            delivery_row(input.delivery, &info.one_repo().base_branch),
             row(
                 "",
                 PROVIDER_LABEL,
@@ -481,8 +481,7 @@ mod tests {
         ProjectInfo {
             key: "SHOP".into(),
             name: "shop-web".into(),
-            repo_path: "/code/shop-web".into(),
-            base_branch: "main".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at("/code/shop-web", "main")],
             agents_working: 0,
             needs_you: 0,
             paused_since: None,

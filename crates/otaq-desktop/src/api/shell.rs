@@ -217,14 +217,14 @@ fn header_view(
             .iter()
             .find(|p| Some(p.key.as_str()) == shown)
             .map(|p| {
-                let path = tilde(&p.repo_path);
+                let path = tilde(&p.one_repo().path);
                 Project {
                     key: p.key.clone(),
                     name: p.name.clone(),
-                    base_branch: p.base_branch.clone(),
+                    base_branch: p.one_repo().base_branch.clone(),
                     menu: project_menu::switcher(projects, shown, tilde),
                     path,
-                    repo_path: p.repo_path.clone(),
+                    repo_path: p.one_repo().path.clone(),
                 }
             }),
         search: Hint::new(search_page::PLACEHOLDER, KeyAction::FilterBoard, keys),
@@ -416,8 +416,7 @@ mod tests {
         ProjectInfo {
             key: key.into(),
             name: name.into(),
-            repo_path: format!("/code/{name}"),
-            base_branch: "main".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(format!("/code/{name}"), "main")],
             agents_working: working,
             needs_you: needs,
             paused_since: None,

@@ -408,7 +408,7 @@ async fn skills_list_answers_with_the_users_and_otaqs_skills() {
     .await;
     let project = w.add_project("shop-web").await;
     skill(
-        &Path::new(&project.repo_path).join(".claude/skills"),
+        &Path::new(&project.one_repo().path).join(".claude/skills"),
         "team-pr",
         &named("team-pr", "Ours."),
     );
@@ -707,7 +707,7 @@ async fn the_board_answers_per_tool_for_a_ticket() {
     })
     .await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     skill(
         &repo.join(".agents/skills"),
         "team-check",

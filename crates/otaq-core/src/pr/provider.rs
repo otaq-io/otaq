@@ -175,7 +175,7 @@ impl crate::board::Board {
         project: &str,
         env: &CheckEnv,
     ) -> Result<PrProvider, crate::board::BoardError> {
-        let repo = self.project(project).await?.repo_path;
+        let repo = self.project(project).await?.one_repo().path.clone();
         let skill = self.delivery_skill(project, WorkflowStep::OpenPr).await?;
         Ok(detect(self.git()?, Path::new(&repo), skill, env).await)
     }
@@ -185,7 +185,7 @@ impl crate::board::Board {
         &self,
         project: &str,
     ) -> Result<PrProvider, crate::board::BoardError> {
-        let repo = self.project(project).await?.repo_path;
+        let repo = self.project(project).await?.one_repo().path.clone();
         let skill = self.delivery_skill(project, WorkflowStep::OpenPr).await?;
         Ok(detect_from_remote(self.git()?, Path::new(&repo), skill).await)
     }

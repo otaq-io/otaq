@@ -82,15 +82,19 @@ impl Board {
         &self,
         ticket: &Ticket,
     ) -> Result<Option<PushNotLanded>, BoardError> {
-        let row = self
-            .store()
-            .ticket(&ticket.id)
+        let row = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
             .await?
             .ok_or_else(|| BoardError::NotFound(ticket.key.to_string()))?;
         let Some(branch) = row.branch_name else {
             return Ok(None);
         };
-        let repo = PathBuf::from(self.project(ticket.key.project.as_str()).await?.repo_path);
+        let repo = PathBuf::from(
+            &self
+                .project(ticket.key.project.as_str())
+                .await?
+                .one_repo()
+                .path,
+        );
         let git = self.git()?;
         let reference = format!("refs/heads/{branch}");
         let Some(expected) = git.resolve(&repo, &reference).await? else {
@@ -124,15 +128,19 @@ impl Board {
     /// it). `None` when they match or nothing can be compared (no reviewed head, or the branch isn't on origin, which
     /// is [`Self::check_delivery_push`]'s to say).
     pub async fn verify_pushed(&self, ticket: &Ticket) -> Result<Option<PushedDiff>, BoardError> {
-        let row = self
-            .store()
-            .ticket(&ticket.id)
+        let row = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
             .await?
             .ok_or_else(|| BoardError::NotFound(ticket.key.to_string()))?;
         let (Some(branch), Some(reviewed)) = (row.branch_name, row.review_head_sha) else {
             return Ok(None);
         };
-        let repo = PathBuf::from(self.project(ticket.key.project.as_str()).await?.repo_path);
+        let repo = PathBuf::from(
+            &self
+                .project(ticket.key.project.as_str())
+                .await?
+                .one_repo()
+                .path,
+        );
         let git = self.git()?;
         let tracking = format!("refs/remotes/origin/{branch}");
         let refspec = format!("+refs/heads/{branch}:{tracking}");

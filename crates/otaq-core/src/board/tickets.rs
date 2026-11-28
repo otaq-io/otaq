@@ -28,6 +28,12 @@ pub enum Base {
     Branch(String),
 }
 
+impl Default for Base {
+    fn default() -> Self {
+        Self::Branch(String::new())
+    }
+}
+
 impl Base {
     /// The branch's name: `main`.
     pub fn branch(&self) -> &str {
@@ -66,7 +72,9 @@ pub struct Ticket {
     #[serde(flatten)]
     pub place: Place,
     pub status: Status,
-    pub base: Base,
+    /// Its state in each repo of its project, in the project's order (tuq 121, 123): the base, branch, worktree
+    /// and PR. A one-repo project's ticket has one.
+    pub repos: Vec<TicketRepoInfo>,
     /// The base can't change any more (the ticket has been to Dev).
     pub base_locked: bool,
     /// Direct parents, in key order.
@@ -138,7 +146,41 @@ pub struct AgentSignal {
     pub wakeup_at: Option<i64>,
 }
 
-/// A started ticket's branch, worktree and ports.
+/// A ticket's state in one repo (tech spec several-repos, decision 9): the branch it starts from and merges into, and
+/// once started its branch, worktree, base commit and PR.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketRepoInfo {
+    /// The repo's id (`ProjectInfo.repos`).
+    pub repo: String,
+    pub name: String,
+    pub base: Base,
+    /// `otaq/SHOP-18` (the real name is chosen at the first push, M10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// Where the ticket left its base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+    /// The pull request the skill reported (`otaq pr opened`), for Open PR in browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+}
+
+impl TicketRepoInfo {
+    pub fn of(row: &crate::repos::TicketRepo) -> Self {
+        Self {
+            repo: row.repo_id.clone(),
+            name: row.name.clone(),
+            base: Base::Branch(row.base_branch.clone().unwrap_or_default()),
+            branch: row.branch_name.clone(),
+            worktree: row.worktree_path.clone(),
+            base_sha: row.base_sha.clone(),
+            pr_url: row.pr_url.clone(),
+        }
+    }
+}
+
 /// One app's Run port in a ticket (agents run the app).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppPort {
@@ -153,16 +195,9 @@ impl Work {
     }
 }
 
+/// A started ticket's ports, build and resource; its branch and worktree are per repo ([`Ticket::repos`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
-    /// `otaq/SHOP-18` (the real name is chosen at the first push, M10).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<String>,
-    /// Where the ticket left its base.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_sha: Option<String>,
     /// `$PORT` in the agent's session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_port: Option<u16>,
@@ -173,9 +208,6 @@ pub struct Work {
     /// The branch was pushed: its name can't change any more (GIT-07).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub branch_locked: bool,
-    /// The pull request the skill reported (`otaq pr opened`), for Open PR in browser.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pr_url: Option<String>,
     /// Where the build output is: in the worktree, freed into the warm stock at Review entry, or being brought
     /// back (M19-c; d0085, d0086).
     #[serde(default, skip_serializing_if = "BuildState::is_present")]
@@ -211,6 +243,38 @@ pub struct StartProblem {
 }
 
 impl Ticket {
+    /// The ticket's state in its repo while its project has one (every project until a second repo can be added):
+    /// what callers that work on one repo read. Work across repos goes over [`Self::repos`].
+    pub fn one_repo(&self) -> Option<&TicketRepoInfo> {
+        self.repos.first()
+    }
+
+    /// The branch the ticket starts from and merges into, in its one repo ([`Self::one_repo`]).
+    pub fn base(&self) -> Base {
+        self.one_repo()
+            .map_or_else(|| Base::Branch(String::new()), |r| r.base.clone())
+    }
+
+    /// The ticket's branch in its one repo ([`Self::one_repo`]).
+    pub fn branch(&self) -> Option<&str> {
+        self.one_repo().and_then(|r| r.branch.as_deref())
+    }
+
+    /// The ticket's worktree in its one repo ([`Self::one_repo`]).
+    pub fn worktree(&self) -> Option<&str> {
+        self.one_repo().and_then(|r| r.worktree.as_deref())
+    }
+
+    /// Where the ticket left its base in its one repo ([`Self::one_repo`]).
+    pub fn base_sha(&self) -> Option<&str> {
+        self.one_repo().and_then(|r| r.base_sha.as_deref())
+    }
+
+    /// The PR the skill reported in its one repo ([`Self::one_repo`]).
+    pub fn pr_url(&self) -> Option<&str> {
+        self.one_repo().and_then(|r| r.pr_url.as_deref())
+    }
+
     /// The ticket's status in words, with how a finished ticket ended: "Done · nothing to merge" or "Done · not
     /// merged" for one done without a merge (stored as Merged so its dependants start; filters and the Done column
     /// still go by that status), else its status's label ("Merged" once a merge landed). A ticket landed with its host
@@ -384,9 +448,9 @@ impl Ticket {
 /// queued and kept that mark, or has work.
 pub fn been_to_dev(ticket: &Ticket) -> bool {
     let worked = ticket
-        .work
-        .as_ref()
-        .is_some_and(|w| w.branch.is_some() || w.worktree.is_some());
+        .repos
+        .iter()
+        .any(|r| r.branch.is_some() || r.worktree.is_some());
     match &ticket.place {
         Place::InStage(_) | Place::Waiting(Some(_)) => true,
         Place::Backlog => ticket.status == Status::Parked || worked,
@@ -701,9 +765,10 @@ impl Board {
     ) -> Result<Ticket, BoardError> {
         let project = self.project(&input.project).await?;
         let title = required_title(&input.title)?;
+        // The ticket's pick, else each repo's base branch.
         let base_branch = match &input.base_branch {
-            Some(b) if !b.trim().is_empty() => b.trim().to_owned(),
-            _ => project.base_branch.clone(),
+            Some(b) if !b.trim().is_empty() => Some(b.trim().to_owned()),
+            _ => None,
         };
         let plan_by = if input.plan.trim().is_empty() {
             None
@@ -732,8 +797,8 @@ impl Board {
         let number = allocate_number(&mut tx, &project.id).await?;
         sqlx::query(
             "INSERT INTO tickets (id, project_id, number, title, body, plan, plan_by, plan_at, priority, stage_id,
-                                  state, base_branch, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                  state, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&project.id)
@@ -748,11 +813,17 @@ impl Board {
         // Backlog: no stage yet.
         .bind(None::<&str>)
         .bind(Status::Backlog.as_str())
-        .bind(&base_branch)
         .bind(actor.to_string())
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
+        .await?;
+        crate::repos::tickets::insert_for_ticket_in(
+            &mut tx,
+            &id,
+            &project.id,
+            base_branch.as_deref(),
+        )
         .await?;
         record_event(
             &mut tx,
@@ -882,7 +953,8 @@ impl Board {
             priority = new;
         }
 
-        let mut base_branch = Some(ticket.base.branch().to_owned());
+        let old_base = ticket.base();
+        let mut base_branch = Some(old_base.branch().to_owned());
         if let Some(new) = &update.base_branch {
             let new = new.trim();
             if new.is_empty() {
@@ -922,7 +994,7 @@ impl Board {
         let mut tx = self.store.begin_write().await?;
         sqlx::query(
             "UPDATE tickets SET title = ?, body = ?, plan = ?, plan_by = ?, plan_at = ?, priority = ?,
-                                base_branch = ?, updated_by = ?, updated_at = ?
+                                updated_by = ?, updated_at = ?
              WHERE id = ?",
         )
         .bind(&title)
@@ -931,12 +1003,21 @@ impl Board {
         .bind(plan_by.as_ref().map(ToString::to_string))
         .bind(plan_at)
         .bind(i64::from(priority.number()))
-        .bind(&base_branch)
         .bind(actor.to_string())
         .bind(now)
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        // The ticket's base is every repo's (a one-repo project's ticket has one).
+        if base_branch.as_deref() != Some(old_base.branch()) {
+            crate::repos::tickets::set_all(
+                &mut *tx,
+                &ticket.id,
+                crate::repos::tickets::Field::BaseBranch,
+                base_branch.as_deref(),
+            )
+            .await?;
+        }
         let mut payload = match author {
             Some(author) => json!({ "changes": changes, "author": author }),
             None => json!({ "changes": changes }),
@@ -1295,6 +1376,19 @@ impl Board {
                 .map(|m| (m.ticket_id, m.into))
                 .collect();
         // A stage held because its tool doesn't have its skill: the ticket waits in Needs you.
+        // Each ticket's state in its repos, in the project's order, and the PR number its card shows.
+        let mut ticket_repos: std::collections::HashMap<String, Vec<crate::repos::TicketRepo>> =
+            std::collections::HashMap::new();
+        for row in crate::repos::tickets::of_project(pool, project_id).await? {
+            ticket_repos
+                .entry(row.ticket_id.clone())
+                .or_default()
+                .push(row);
+        }
+        let mut ticket_pr_numbers: std::collections::HashMap<String, i64> = ticket_repos
+            .iter()
+            .filter_map(|(id, rows)| Some((id.clone(), rows.iter().find_map(|r| r.pr_number)?)))
+            .collect();
         let mut missing_skills =
             super::missing_skill::project_missing_skills(pool, project_id).await?;
 
@@ -1304,7 +1398,13 @@ impl Board {
                 let row = record.row;
                 let key = key_from_parts(&record.project_key, row.number)
                     .ok_or_else(|| BoardError::NotFound(format!("bad key in ticket {}", row.id)))?;
-                let base = Base::Branch(row.base_branch.clone().unwrap_or_default());
+                let own_repos: Vec<TicketRepoInfo> = ticket_repos
+                    .remove(&row.id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(TicketRepoInfo::of)
+                    .collect();
+                let pr_number = ticket_pr_numbers.remove(&row.id);
                 let mut depends_on: Vec<TicketKey> = deps
                     .iter()
                     .filter(|(child, _)| *child == row.id)
@@ -1367,7 +1467,7 @@ impl Board {
                     git: self.git_steps().progress(&row.id),
                     sent_back,
                     pinned_at: row.pinned_at,
-                    pr_number: row.pr_number.and_then(|n| u32::try_from(n).ok()),
+                    pr_number: pr_number.and_then(|n| u32::try_from(n).ok()),
                     pr_rework: row.pr_rework && status == Status::WaitingForYou,
                     updated_by_agent: agent_edited.contains(&row.id),
                     last_signal_at: row.last_signal_at,
@@ -1471,13 +1571,9 @@ impl Board {
                 }
                 let port = |p: Option<i64>| p.and_then(|p| u16::try_from(p).ok());
                 let work = Work {
-                    branch: row.branch_name,
-                    worktree: row.worktree_path,
-                    base_sha: row.base_sha,
                     agent_port: port(row.agent_port),
                     app_ports: app_ports.remove(&row.id).unwrap_or_default(),
                     branch_locked: row.branch_pushed,
-                    pr_url: row.pr_url.clone(),
                     build_state: row.build_state.parse().unwrap_or_default(),
                     build_problem: row.build_problem,
                     resource_name: row.resource_name,
@@ -1546,7 +1642,15 @@ impl Board {
                     interrupted_from,
                     question,
                     signal,
-                    work: (work != Work::default()).then_some(work),
+                    // Started work reads as it did when the branch and worktree were part of it.
+                    work: (work != Work::default()
+                        || own_repos.iter().any(|r| {
+                            r.branch.is_some()
+                                || r.worktree.is_some()
+                                || r.base_sha.is_some()
+                                || r.pr_url.is_some()
+                        }))
+                    .then_some(work),
                     start_problem,
                     key,
                     title: row.title,
@@ -1557,7 +1661,7 @@ impl Board {
                     priority: Priority::from_number(row.priority).unwrap_or_default(),
                     place,
                     status,
-                    base,
+                    repos: own_repos,
                     base_locked: row.branch_locked,
                     depends_on,
                     flags,

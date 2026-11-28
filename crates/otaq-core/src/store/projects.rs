@@ -9,8 +9,6 @@ pub struct Project {
     pub id: String,
     pub key: String,
     pub name: String,
-    pub repo_path: String,
-    pub base_branch: String,
     pub next_ticket_number: i64,
     pub settings_json: String,
     pub created_at: i64,
@@ -19,6 +17,19 @@ pub struct Project {
     pub paused_since: Option<i64>,
     /// How it was paused (d0112 2026-10-27), `None` while it runs.
     pub paused_by: Option<crate::agents::pause::PauseKind>,
+    /// Its git repos, in order (tuq 121): never empty. Read and written by [`crate::repos`].
+    #[sqlx(skip)]
+    pub repos: Vec<crate::repos::Repo>,
+}
+
+impl Project {
+    /// The project's repo while it has one (every project until a second repo can be added): what the callers that
+    /// work on one repo read. Work across repos goes over [`Self::repos`].
+    pub fn one_repo(&self) -> &crate::repos::Repo {
+        self.repos
+            .first()
+            .expect("a project has at least one repo (the store refuses one without)")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -34,18 +45,14 @@ impl Store {
     pub async fn insert_project(&self, new: &NewProject) -> Result<Project, StoreError> {
         let id = new_id();
         let mut tx = self.begin_write().await?;
-        sqlx::query(
-            "INSERT INTO projects (id, key, name, repo_path, base_branch, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&id)
-        .bind(&new.key)
-        .bind(&new.name)
-        .bind(&new.repo_path)
-        .bind(&new.base_branch)
-        .bind(now_ms())
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("INSERT INTO projects (id, key, name, created_at) VALUES (?, ?, ?, ?)")
+            .bind(&id)
+            .bind(&new.key)
+            .bind(&new.name)
+            .bind(now_ms())
+            .execute(&mut *tx)
+            .await?;
+        crate::repos::insert_in(&mut tx, &id, &new.repo_path, &new.base_branch).await?;
         Self::insert_flow_version_in(
             &mut tx,
             &id,
@@ -59,51 +66,84 @@ impl Store {
     }
 
     pub async fn project(&self, id: &str) -> Result<Option<Project>, StoreError> {
-        Ok(sqlx::query_as("SELECT * FROM projects WHERE id = ?")
+        let row: Option<Project> = sqlx::query_as("SELECT * FROM projects WHERE id = ?")
             .bind(id)
             .fetch_optional(self.pool())
-            .await?)
+            .await?;
+        self.with_repos(row).await
     }
 
     pub async fn project_by_key(&self, key: &str) -> Result<Option<Project>, StoreError> {
-        Ok(sqlx::query_as("SELECT * FROM projects WHERE key = ?")
+        let row: Option<Project> = sqlx::query_as("SELECT * FROM projects WHERE key = ?")
             .bind(key)
             .fetch_optional(self.pool())
-            .await?)
+            .await?;
+        self.with_repos(row).await
     }
 
+    /// The first project (oldest) that has the repo at `repo_path`.
     pub async fn project_by_repo_path(
         &self,
         repo_path: &str,
     ) -> Result<Option<Project>, StoreError> {
-        Ok(sqlx::query_as("SELECT * FROM projects WHERE repo_path = ?")
-            .bind(repo_path)
-            .fetch_optional(self.pool())
-            .await?)
+        match crate::repos::projects_with_path(self.pool(), repo_path)
+            .await?
+            .first()
+        {
+            Some(id) => self.project(id).await,
+            None => Ok(None),
+        }
     }
 
     /// Every project, oldest first.
     pub async fn projects(&self) -> Result<Vec<Project>, StoreError> {
-        Ok(
+        let mut projects: Vec<Project> =
             sqlx::query_as("SELECT * FROM projects ORDER BY created_at, key")
                 .fetch_all(self.pool())
-                .await?,
-        )
+                .await?;
+        let mut repos = crate::repos::all(self.pool()).await?;
+        for project in &mut projects {
+            let (own, rest): (Vec<_>, Vec<_>) =
+                repos.into_iter().partition(|r| r.project_id == project.id);
+            project.repos = own;
+            repos = rest;
+            if project.repos.is_empty() {
+                return Err(StoreError::Database(sqlx::Error::RowNotFound));
+            }
+        }
+        Ok(projects)
     }
 
-    /// Changes the editable fields. The key never changes (d0029).
+    /// A project row with its repos; one without any is refused (a project keeps at least one).
+    async fn with_repos(&self, row: Option<Project>) -> Result<Option<Project>, StoreError> {
+        let Some(mut project) = row else {
+            return Ok(None);
+        };
+        project.repos = crate::repos::list(self.pool(), &project.id).await?;
+        if project.repos.is_empty() {
+            return Err(StoreError::Database(sqlx::Error::RowNotFound));
+        }
+        Ok(Some(project))
+    }
+
+    /// Changes the editable fields: the name, and the base branch of its repo while it has one (Project settings).
+    /// The key never changes (d0029).
     pub async fn update_project(
         &self,
         id: &str,
         name: &str,
         base_branch: &str,
     ) -> Result<(), StoreError> {
-        sqlx::query("UPDATE projects SET name = ?, base_branch = ? WHERE id = ?")
+        let mut tx = self.begin_write().await?;
+        sqlx::query("UPDATE projects SET name = ? WHERE id = ?")
             .bind(name)
-            .bind(base_branch)
             .bind(id)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
+        if let [only] = crate::repos::list(&mut *tx, id).await?.as_slice() {
+            crate::repos::set_base_branch(&mut *tx, &only.id, base_branch).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 

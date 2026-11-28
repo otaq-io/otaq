@@ -91,6 +91,7 @@ pub async fn view(app: &App, params: ViewParams) -> Result<Load, RequestError> {
                 path: String::new(),
                 base_only,
                 worktree: params.worktree.clone(),
+                repo: None,
             }))
     };
     let (keys, working) = tokio::join!(super::keymap::labels(app), working(app, &params.project));
@@ -166,6 +167,7 @@ pub async fn tree(app: &App, params: TreeParams) -> Result<Vec<TreeRow>, Request
             path: params.path,
             base_only: false,
             worktree: params.worktree,
+            repo: None,
         }))
         .await?
     {
@@ -193,6 +195,7 @@ pub async fn search(app: &App, params: SearchParams) -> Result<SearchView, Reque
             project: params.project,
             query: params.query.clone(),
             worktree: params.worktree,
+            repo: None,
         }))
         .await?
     {
@@ -257,6 +260,7 @@ pub async fn picked(app: &App, params: PickedParams) -> Result<PickedLoad, Reque
                 path: String::new(),
                 base_only: true,
                 worktree: None,
+                repo: None,
             })),
     );
     let tab = tab?;
@@ -355,6 +359,7 @@ pub async fn file(app: &App, params: FileParams) -> Result<vm::FilePane, Request
             path: params.path,
             base_only: false,
             worktree: params.worktree,
+            repo: None,
         }))
         .await?
     {
@@ -392,6 +397,7 @@ pub async fn diff(app: &App, params: DiffParams) -> Result<diff_page::FileView, 
             project: params.project,
             path: params.path,
             ticket: params.ticket,
+            repo: None,
         }))
         .await?
     {

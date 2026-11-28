@@ -553,6 +553,9 @@ pub struct ProjectSettings {
     pub resource_remove: String,
     /// Refreshes the project's template (in the main checkout) after Done; Creates wait meanwhile.
     pub resource_template_refresh: String,
+    /// The repo ticket resources run in ("Runs in", 137): a repo's id; `None` for the first repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources_run_in: Option<String>,
     /// Globs of the files that change the schema (`db/migrations/**`), relative to the repository root (M19-e).
     pub schema_paths: Vec<String>,
     /// How the board looks in this project (SHB-05, d0113): written by the board as the user changes it, never by
@@ -633,6 +636,7 @@ impl Default for ProjectSettings {
             resource_create: String::new(),
             resource_remove: String::new(),
             resource_template_refresh: String::new(),
+            resources_run_in: None,
             schema_paths: Vec::new(),
             view: ViewPrefs::default(),
         }
@@ -908,10 +912,14 @@ impl Board {
         Ok(())
     }
 
+    /// A project's settings: its own (Notes, env vars, Let finished tickets answer, the board view, ticket
+    /// resources) with its repo's (setup command, env files, apps, merge check, warm builds; 137) while it has one.
     pub async fn project_settings(&self, project: &str) -> Result<ProjectSettings, BoardError> {
         let project = self.project(project).await?;
-        let value: Value = serde_json::from_str(&project.settings_json).unwrap_or_default();
-        let value = with_apps(value);
+        let own: Value = serde_json::from_str(&project.settings_json).unwrap_or_default();
+        let repo: Value =
+            serde_json::from_str(&project.one_repo().settings_json).unwrap_or_default();
+        let value = with_apps(crate::repos::settings::joined(own, repo));
         let view = read_or_default(value.get("view").cloned().unwrap_or_default());
         Ok(ProjectSettings {
             view,
@@ -925,14 +933,17 @@ impl Board {
         settings: &ProjectSettings,
     ) -> Result<(), BoardError> {
         let project = self.project(project).await?;
-        let json = serde_json::to_value(settings)
-            .expect("settings serialize")
-            .to_string();
+        let (own, repo) = crate::repos::settings::split(
+            serde_json::to_value(settings).expect("settings serialize"),
+        );
+        let mut tx = self.store.begin_write().await?;
         sqlx::query("UPDATE projects SET settings_json = ? WHERE id = ?")
-            .bind(json)
+            .bind(own.to_string())
             .bind(&project.id)
-            .execute(self.store.pool())
+            .execute(&mut *tx)
             .await?;
+        crate::repos::settings::write_json(&mut *tx, &project.one_repo().id, &repo).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -955,7 +966,7 @@ impl Board {
     /// Refuses an agent session about to launch in `project` while git has no name and email to sign its commits
     /// with: an agent never commits under a borrowed name. The refusal says where to give them.
     pub async fn refuse_without_identity(&self, project: &str) -> Result<(), BoardError> {
-        let repo = self.project(project).await?.repo_path;
+        let repo = self.project(project).await?.one_repo().path.clone();
         match self
             .project_git(project)
             .await?
@@ -1074,6 +1085,11 @@ impl Board {
             })
             .collect();
         let settings = ProjectSettings {
+            // The page doesn't show where ticket resources run yet: the stored repo stays.
+            resources_run_in: settings
+                .resources_run_in
+                .clone()
+                .or(stored.resources_run_in),
             view: stored.view,
             apps,
             ..settings.clone()
@@ -1197,7 +1213,7 @@ impl Board {
         project: &str,
     ) -> Result<Vec<SettingProblem>, BoardError> {
         let settings = self.project_settings(project).await?;
-        let repo = self.project(project).await?.repo_path;
+        let repo = self.project(project).await?.one_repo().path.clone();
         let mut problems = Vec::new();
         for file in &settings.env_files {
             if let Some(message) = env_file_problem(Path::new(&repo), file) {
@@ -1277,7 +1293,7 @@ pub fn effective(own: &ProjectSettings) -> EffectiveSettings {
 /// Settings stored before apps had names (agents run the app) keep one `run_command`, `open_url` and `run_command_set_by`: read
 /// them as one app named [`DEFAULT_APP`]. A stored `apps` list wins; nothing else changes. Written in the new shape at
 /// the next save.
-fn with_apps(mut value: Value) -> Value {
+pub(crate) fn with_apps(mut value: Value) -> Value {
     let Value::Object(map) = &mut value else {
         return value;
     };
@@ -1310,6 +1326,13 @@ fn with_apps(mut value: Value) -> Value {
         serde_json::to_value(vec![app]).expect("apps serialize"),
     );
     value
+}
+
+/// Reads a settings document field by field: a bad value reads as its default.
+pub(crate) fn read_settings<T: Default + serde::de::DeserializeOwned + Serialize>(
+    stored: Value,
+) -> T {
+    read_or_default(stored)
 }
 
 fn read_or_default<T: Default + serde::de::DeserializeOwned + Serialize>(stored: Value) -> T {

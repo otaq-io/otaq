@@ -105,7 +105,7 @@ pub(super) async fn planning_facts(app: &App, ticket: &Ticket) -> Option<Plannin
     let key = ticket.key.to_string();
     let (agents, files) = tokio::join!(
         super::editor::agent_facts(app, super::editor::of_ticket(&key)),
-        app.service.send(Request::FilesStages(KeyParams { key: key.clone() })),
+        app.service.send(Request::FilesStages(otaq_core::protocol::KeyRepoParams { repo: None, key: key.clone() })),
     );
     Some(Planning {
         flow,
@@ -140,6 +140,7 @@ pub async fn view(app: &App, params: Params) -> Result<Load, RequestError> {
         app.service.send(Request::FilesTree(FilesPathParams {
             key: params.key.clone(),
             path: String::new(),
+            repo: None,
         })),
         super::keymap::labels(app),
     );
@@ -186,6 +187,7 @@ pub async fn tree(app: &App, params: TreeParams) -> Result<Vec<vm::TreeRow>, Req
         .send(Request::FilesTree(FilesPathParams {
             key: params.key,
             path: params.path,
+            repo: None,
         }))
         .await?
     {
@@ -208,6 +210,7 @@ pub async fn search(app: &App, params: SearchParams) -> Result<vm::SearchView, R
         .send(Request::FilesSearch(FilesSearchParams {
             key: params.key,
             query: params.query.clone(),
+            repo: None,
         }))
         .await?
     {
@@ -225,7 +228,7 @@ pub async fn search(app: &App, params: SearchParams) -> Result<vm::SearchView, R
 pub async fn changes(app: &App, params: Params) -> Result<vm::ChangesView, RequestError> {
     let (ticket, changes) = tokio::join!(
         ticket(app, &params.key),
-        app.service.send(Request::FilesChanges(KeyParams {
+        app.service.send(Request::FilesChanges(otaq_core::protocol::KeyRepoParams { repo: None,
             key: params.key.clone(),
         })),
     );
@@ -259,6 +262,7 @@ pub async fn read(app: &App, params: FileParams) -> Result<vm::FilePage, Request
     let request = Request::FilesRead(FilesPathParams {
         key: params.key.clone(),
         path: params.path.clone(),
+        repo: None,
     });
     match app.service.send(request).await {
         Ok(Reply::FileContent(content)) => {
@@ -295,6 +299,7 @@ pub async fn read(app: &App, params: FileParams) -> Result<vm::FilePage, Request
                 .send(Request::FilesTree(FilesPathParams {
                     key: params.key,
                     path: String::new(),
+                    repo: None,
                         }))
                 .await?
             {
@@ -320,10 +325,12 @@ pub async fn diff(app: &App, params: FileParams) -> Result<page::FileView, Reque
             path: params.path,
             since: Some(since),
             until: params.until,
+            repo: None,
         }),
         None => Request::FilesDiff(FilesPathParams {
             key: params.key,
             path: params.path,
+            repo: None,
         }),
     };
     let diff = match app.service.send(request).await? {
@@ -491,7 +498,7 @@ pub async fn bar(app: &App, params: BarParams) -> Result<Option<vm::ReviewBar>, 
     if let (Some(bar), true) = (&bar, split)
         && let Ok(Reply::FilesChanges(changes)) = app
             .service
-            .send(Request::FilesChanges(KeyParams {
+            .send(Request::FilesChanges(otaq_core::protocol::KeyRepoParams { repo: None,
                 key: params.key.clone(),
             }))
             .await
@@ -513,7 +520,7 @@ async fn with_delivery(app: &App, ticket: &Ticket, bar: vm::ReviewBar, back_to: 
     };
     let (menu, changes) = tokio::join!(
         super::review::approve_menu_of(app, ticket),
-        app.service.send(Request::FilesChanges(k)),
+        app.service.send(Request::FilesChanges(otaq_core::protocol::KeyRepoParams { key: k.key, repo: None })),
     );
     let Some(menu) = menu else {
         return bar;

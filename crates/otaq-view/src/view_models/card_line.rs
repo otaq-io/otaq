@@ -364,7 +364,7 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         Status::Merged if flags.delivered_without_checks => None,
         Status::Merged if flags.done_without_merge => plain(ticket.status_words(), Palette::Done),
         Status::Merged => plain(
-            format!("Merged into {}", ticket.base.branch()),
+            format!("Merged into {}", ticket.base().branch()),
             Palette::Approved,
         ),
         Status::ClosedNotMerged if flags.nothing_to_merge.is_some() => {

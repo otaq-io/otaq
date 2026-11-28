@@ -136,7 +136,7 @@ async fn wait_for_state(w: &TestService, id: &str, state: AgentState) -> Project
 async fn opening_starts_claude_with_the_role_the_skill_and_the_message_several_at_once() {
     let w = world().await;
     let repo = folder_text(
-        &std::fs::canonicalize(w.board.project("SHOP").await.unwrap().repo_path).unwrap(),
+        &std::fs::canonicalize(&w.board.project("SHOP").await.unwrap().one_repo().path).unwrap(),
     );
     let a = open(&w, "  List the tickets that wait on NOTE-5 ").await;
     let b = open(&w, "Why is checkout slow?").await;

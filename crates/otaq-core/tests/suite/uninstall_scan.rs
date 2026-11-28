@@ -115,7 +115,7 @@ async fn scan_lists_every_worktree_with_its_ticket_and_changes_nothing() {
     let w = TestService::start_with(sh_launch(claude)).await;
     let shop = w.add_project("shop-web").await;
     let pay = w.add_project("pay-api").await;
-    let repo = PathBuf::from(&shop.repo_path);
+    let repo = PathBuf::from(&shop.one_repo().path);
     let mut tickets = Vec::new();
     for n in 1..=14 {
         tickets.push(w.create("SHOP", &format!("ticket {n}")).await);
@@ -173,7 +173,7 @@ async fn scan_lists_every_worktree_with_its_ticket_and_changes_nothing() {
     let pay_1 = w.create(&pay.key, "Refunds").await;
     w.start_worktree(&pay_1).await;
     w.force_status(&pay_1, Status::Working).await;
-    std::fs::remove_dir_all(&pay.repo_path).unwrap();
+    std::fs::remove_dir_all(&pay.one_repo().path).unwrap();
     // The merge worktree, clean.
     let scratch = w.data.scratch_path("shop-web").unwrap();
     git(
@@ -251,7 +251,7 @@ async fn scan_lists_every_worktree_with_its_ticket_and_changes_nothing() {
     );
     for wt in &s.worktrees[1..] {
         assert_eq!(wt.project.as_deref(), Some("SHOP"), "{wt:?}");
-        assert_eq!(wt.repo_path.as_deref(), Some(shop.repo_path.as_str()));
+        assert_eq!(wt.repo_path.as_deref(), Some(shop.one_repo().path.as_str()));
         assert!(wt.size_bytes > 0);
     }
     assert_eq!(s.worktrees[0].project.as_deref(), Some(pay.key.as_str()));

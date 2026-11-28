@@ -1,5 +1,5 @@
 {
-  "protocol_version": 14,
+  "protocol_version": 15,
   "root": "crate::protocol::Message",
   "types": {
     "ActiveLimit": {
@@ -2122,6 +2122,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "since": {
           "ty": "Option<String>",
           "omittable": true
@@ -3220,6 +3224,10 @@
         },
         "path": {
           "ty": "String"
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },
@@ -3254,6 +3262,10 @@
         "query": {
           "ty": "String",
           "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },
@@ -4526,6 +4538,19 @@
         "key": {
           "ty": "String",
           "required": true
+        }
+      }
+    },
+    "KeyRepoParams": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },
@@ -6852,6 +6877,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "ticket": {
           "ty": "String",
           "required": true
@@ -6872,6 +6901,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "worktree": {
           "ty": "Option<String>",
           "omittable": true
@@ -6889,6 +6922,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "worktree": {
           "ty": "Option<String>",
           "omittable": true
@@ -6900,10 +6937,6 @@
       "fields": {
         "agents_working": {
           "ty": "u32",
-          "required": true
-        },
-        "base_branch": {
-          "ty": "String",
           "required": true
         },
         "key": {
@@ -6926,8 +6959,8 @@
           "ty": "Option<i64>",
           "omittable": true
         },
-        "repo_path": {
-          "ty": "String",
+        "repos": {
+          "ty": "Vec<RepoInfo>",
           "required": true
         }
       }
@@ -7106,6 +7139,10 @@
         },
         "resource_template_refresh": {
           "ty": "String"
+        },
+        "resources_run_in": {
+          "ty": "Option<String>",
+          "omittable": true
         },
         "schema_paths": {
           "ty": "Vec<String>"
@@ -8059,6 +8096,31 @@
         }
       }
     },
+    "RepoInfo": {
+      "kind": "struct",
+      "fields": {
+        "base_branch": {
+          "ty": "String",
+          "required": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "id": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "path": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "ReportFile": {
       "kind": "struct",
       "fields": {
@@ -8192,13 +8254,13 @@
           "newtype": "DiffFileParams"
         },
         "diff.files": {
-          "newtype": "KeyParams"
+          "newtype": "KeyRepoParams"
         },
         "events.subscribe": {
           "newtype": "SubscribeParams"
         },
         "files.changes": {
-          "newtype": "KeyParams"
+          "newtype": "KeyRepoParams"
         },
         "files.diff": {
           "newtype": "FilesPathParams"
@@ -8228,7 +8290,7 @@
           "newtype": "FilesSearchParams"
         },
         "files.stages": {
-          "newtype": "KeyParams"
+          "newtype": "KeyRepoParams"
         },
         "files.tree": {
           "newtype": "FilesPathParams"
@@ -10731,10 +10793,6 @@
           "ty": "Option<AutoMergeStop>",
           "omittable": true
         },
-        "base": {
-          "ty": "Base",
-          "required": true
-        },
         "base_locked": {
           "ty": "bool",
           "required": true
@@ -10798,6 +10856,10 @@
         "ready_since": {
           "ty": "Option<i64>",
           "omittable": true
+        },
+        "repos": {
+          "ty": "Vec<TicketRepoInfo>",
+          "required": true
         },
         "signal": {
           "ty": "Option<AgentSignal>",
@@ -11074,6 +11136,39 @@
     "TicketKey": {
       "kind": "custom",
       "serde_impl": "ad2eb6a12c24f701"
+    },
+    "TicketRepoInfo": {
+      "kind": "struct",
+      "fields": {
+        "base": {
+          "ty": "Base",
+          "required": true
+        },
+        "base_sha": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "branch": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "pr_url": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "worktree": {
+          "ty": "Option<String>",
+          "omittable": true
+        }
+      }
     },
     "TicketReportParams": {
       "kind": "struct",
@@ -12334,14 +12429,6 @@
           "ty": "Vec<AppPort>",
           "omittable": true
         },
-        "base_sha": {
-          "ty": "Option<String>",
-          "omittable": true
-        },
-        "branch": {
-          "ty": "Option<String>",
-          "omittable": true
-        },
         "branch_locked": {
           "ty": "bool",
           "omittable": true
@@ -12352,10 +12439,6 @@
         },
         "build_state": {
           "ty": "BuildState",
-          "omittable": true
-        },
-        "pr_url": {
-          "ty": "Option<String>",
           "omittable": true
         },
         "remote_warning": {
@@ -12372,10 +12455,6 @@
         },
         "schema_overlap": {
           "ty": "Vec<SchemaOverlap>",
-          "omittable": true
-        },
-        "worktree": {
-          "ty": "Option<String>",
           "omittable": true
         }
       }

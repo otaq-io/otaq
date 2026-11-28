@@ -51,7 +51,7 @@ fn head(repo: &Path) -> String {
 
 /// Commits `count` more files on the base branch; the commits, oldest first.
 fn commits(shop: &Project, count: usize) -> Vec<String> {
-    let repo = Path::new(&shop.repo_path);
+    let repo = Path::new(&shop.one_repo().path);
     (0..count)
         .map(|i| {
             commit(repo, &format!("f{i}.txt"), "x");
@@ -260,7 +260,7 @@ async fn the_farthest_entry_is_evicted_when_over_the_limit() {
     let made = commits(&shop, 9);
     let (one, five, nine) = (&made[7], &made[3], {
         // Nine files from the tip: the commit before the first one.
-        &git(Path::new(&shop.repo_path), &["rev-parse", "HEAD~9"])
+        &git(Path::new(&shop.one_repo().path), &["rev-parse", "HEAD~9"])
             .trim()
             .to_owned()
     });

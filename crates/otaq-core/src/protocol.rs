@@ -76,7 +76,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 /// which of the two a change is. After any change to the messages, regenerate the snapshot with
 /// `OTAQ_UPDATE_PROTOCOL_SNAPSHOT=1 cargo nextest run -p otaq-core protocol_snapshot`; it refuses while an
 /// incompatible change keeps the same number. The [`VERSION_INDEPENDENT_METHODS`] stay readable across numbers.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// The longest frame accepted, in bytes (newline included).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -567,7 +567,7 @@ pub enum Request {
     /// The ticket's changed files since its `base_sha`. Answered with
     /// [`Reply::DiffSummary`].
     #[serde(rename = "diff.files")]
-    DiffFiles(KeyParams),
+    DiffFiles(KeyRepoParams),
     /// One file's hunks; answered with [`Reply::FileDiff`].
     #[serde(rename = "diff.file")]
     DiffFile(DiffFileParams),
@@ -586,10 +586,10 @@ pub enum Request {
     FilesDiff(FilesPathParams),
     /// Every changed file against the base, uncommitted ones included; answered with [`Reply::FilesChanges`].
     #[serde(rename = "files.changes")]
-    FilesChanges(KeyParams),
+    FilesChanges(KeyRepoParams),
     /// What each Agent stage run committed on the ticket's branch (d0129); answered with [`Reply::StageFiles`].
     #[serde(rename = "files.stages")]
-    FilesStages(KeyParams),
+    FilesStages(KeyRepoParams),
     // The project Files view (FIL-02…FIL-04, FIL-07, FIL-08, FIL-10; T-0476): the project's base branch from git with
     // every ticket's changes on top, keyed by project.
     /// One folder of the base with each file's owners; answered with [`Reply::ProjectTree`].
@@ -1357,6 +1357,9 @@ pub struct DiffFileParams {
     /// With `since`: up to this commit instead of the branch's head (a hook's changes to what landed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"key": "SHOP-22", "path": "src/middleware.ts"}`: a file or folder of the ticket's Files tab.
@@ -1365,6 +1368,9 @@ pub struct FilesPathParams {
     pub key: String,
     #[serde(default)]
     pub path: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"key": "SHOP-22", "query": "log"}`.
@@ -1372,6 +1378,9 @@ pub struct FilesPathParams {
 pub struct FilesSearchParams {
     pub key: String,
     pub query: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"project": "SHOP", "path": "src/lib"}`: a file or folder of the project Files view; `base_only` lists the base's
@@ -1386,6 +1395,9 @@ pub struct ProjectFilesPathParams {
     /// One of your own worktrees instead of the base (its folder, from `files.project_sources`; #43).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"project": "SHOP", "query": "pricing"}`.
@@ -1396,6 +1408,9 @@ pub struct ProjectFilesSearchParams {
     /// One of your own worktrees instead of the base (#43).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"project": "SHOP", "path": "src/lib/pricing.ts", "ticket": "SHOP-29"}`.
@@ -1404,6 +1419,9 @@ pub struct ProjectFilesDiffParams {
     pub project: String,
     pub path: String,
     pub ticket: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"key": "SHOP-22", "note": "…"}`.
@@ -1768,6 +1786,15 @@ pub struct HelperNoteParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyParams {
     pub key: String,
+}
+
+/// `{"key": "SHOP-22", "repo": "…"}`: a ticket's diff or changed files in one of its repos; no `repo`, its one repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRepoParams {
+    pub key: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"key": "SHOP-18", "dialog": "merge", "message": "feat: add subtraction (SHOP-18)"}`: one dialog's edit of the

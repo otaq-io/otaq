@@ -88,7 +88,7 @@ async fn folder(app: &App, session: &str) -> Result<Option<PathBuf>, RequestErro
                 Reply::Projects(list) => Ok(list
                     .into_iter()
                     .find(|p| p.key == info.project)
-                    .map(|p| PathBuf::from(p.repo_path))),
+                    .map(|p| PathBuf::from(&p.one_repo().path))),
                 other => Err(unexpected("project.list", &other)),
             }
         }
@@ -101,7 +101,7 @@ async fn folder(app: &App, session: &str) -> Result<Option<PathBuf>, RequestErro
                 }))
                 .await?
             {
-                Reply::Ticket(t) => Ok(t.work.and_then(|w| w.worktree).map(PathBuf::from)),
+                Reply::Ticket(t) => Ok(t.worktree().map(PathBuf::from)),
                 other => Err(unexpected("ticket.get", &other)),
             }
         }

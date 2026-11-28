@@ -50,6 +50,38 @@ struct DiffSource {
 }
 
 impl Board {
+    /// The repo a diff or files request of a ticket names (tech spec several-repos, decision 9): refused when the
+    /// ticket has no such repo. `None` is the ticket's one repo, which the diff and the Files tab read.
+    pub async fn check_ticket_repo(&self, key: &str, repo: Option<&str>) -> Result<(), BoardError> {
+        let Some(repo) = repo else {
+            return Ok(());
+        };
+        let ticket = self.ticket(key).await?;
+        match ticket.one_repo() {
+            Some(one) if one.repo == repo => Ok(()),
+            _ => Err(BoardError::NotFound(format!("{key} has no repo {repo}"))),
+        }
+    }
+
+    /// [`Self::check_ticket_repo`] for the project Files view: refused when the project has no such repo.
+    pub async fn check_project_repo(
+        &self,
+        project: &str,
+        repo: Option<&str>,
+    ) -> Result<(), BoardError> {
+        let Some(repo) = repo else {
+            return Ok(());
+        };
+        let found = self.project(project).await?;
+        if found.one_repo().id == repo {
+            Ok(())
+        } else {
+            Err(BoardError::NotFound(format!(
+                "{project} has no repo {repo}"
+            )))
+        }
+    }
+
     /// The changed files of a ticket's branch since its `base_sha`.
     pub async fn diff_summary(&self, key: &str) -> Result<DiffSummary, BoardError> {
         let ticket = self.ticket(key).await?;
@@ -127,7 +159,7 @@ impl Board {
         let project = self.project(ticket.key.project.as_str()).await?;
         self.git()?
             .file_diff(
-                &PathBuf::from(project.repo_path),
+                &PathBuf::from(project.one_repo().path.clone()),
                 &DiffSpec::between(from, to),
                 path,
             )
@@ -139,7 +171,7 @@ impl Board {
 
     async fn diff_source(&self, ticket: &Ticket) -> Result<DiffSource, BoardError> {
         let project = self.project(ticket.key.project.as_str()).await?;
-        let work = ticket.work.clone().unwrap_or_default();
+        let work = ticket.one_repo().cloned().unwrap_or_default();
         let base_sha = self.current_base_sha(ticket).await?;
         let (Some(branch), Some(base_sha)) = (work.branch, base_sha) else {
             return Err(BoardError::refused(
@@ -148,8 +180,8 @@ impl Board {
             ));
         };
         Ok(DiffSource {
-            repo: PathBuf::from(project.repo_path),
-            base_branch: ticket.base.branch().to_owned(),
+            repo: PathBuf::from(&project.one_repo().path),
+            base_branch: ticket.base().branch().to_owned(),
             base_sha,
             branch,
         })

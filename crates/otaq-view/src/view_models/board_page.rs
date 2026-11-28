@@ -2459,9 +2459,9 @@ mod tests {
         let mut shop_20 = with("SHOP-20", "Checkout page", s20, &["SHOP-18", "SHOP-19"]);
         if s20 == Status::Working {
             shop_20.work = Some(otaq_core::board::tickets::Work {
-                base_sha: Some("3b7d0e1c9a".into()),
                 ..Default::default()
             });
+            shop_20.repos[0].base_sha = Some("3b7d0e1c9a".into());
         }
         vec![
             with("SHOP-17", "Add Stripe client", Status::Merged, &[]),

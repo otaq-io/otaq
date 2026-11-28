@@ -290,7 +290,7 @@ async fn merging_with_the_plain_message_ends_the_writer_and_leaves_no_worktree()
     let s = setup().await;
     s.asks().await;
     assert!(s.running_keys().await.contains(&"SHOP-1".to_owned()));
-    let worktree = s.ticket.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = s.ticket.worktree().unwrap().to_owned();
 
     let plain = s.proposal().await;
     let merged =
@@ -391,14 +391,7 @@ impl Setup {
     }
 
     fn worktree(&self) -> std::path::PathBuf {
-        self.ticket
-            .work
-            .as_ref()
-            .unwrap()
-            .worktree
-            .clone()
-            .unwrap()
-            .into()
+        self.ticket.worktree().unwrap().to_owned().into()
     }
 }
 

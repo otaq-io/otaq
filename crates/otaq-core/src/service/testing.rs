@@ -239,7 +239,7 @@ impl TestService {
     /// has its skill, so a test whose stage names a skill of the user's gives it to the tool first.
     pub async fn claude_has_skill(&self, name: &str) {
         for project in self.board.store().projects().await.expect("projects") {
-            let checkout = std::path::Path::new(&project.repo_path);
+            let checkout = std::path::Path::new(&project.one_repo().path);
             let folder = checkout.join(".claude").join("skills").join(name);
             std::fs::create_dir_all(&folder).expect("the skill's folder");
             std::fs::write(
@@ -415,12 +415,14 @@ impl TestService {
     /// sequence makes. Returns its folder.
     pub async fn give_worktree(&self, ticket: &Ticket) -> PathBuf {
         let worktree = self.repos.repo(&format!("wt-{}", ticket.key), 1);
-        sqlx::query("UPDATE tickets SET worktree_path = ? WHERE id = ?")
-            .bind(worktree.display().to_string())
-            .bind(&ticket.id)
-            .execute(self.board.store().pool())
-            .await
-            .expect("worktree set");
+        crate::repos::tickets::set_one(
+            self.board.store().pool(),
+            &ticket.id,
+            crate::repos::tickets::Field::Worktree,
+            Some(&worktree.display().to_string()),
+        )
+        .await
+        .expect("worktree set");
         worktree
     }
 
@@ -433,12 +435,14 @@ impl TestService {
             .run(&worktree, &["rev-parse", "HEAD"])
             .await
             .expect("worktree head");
-        sqlx::query("UPDATE tickets SET base_sha = ? WHERE id = ?")
-            .bind(head.trim())
-            .bind(&ticket.id)
-            .execute(self.board.store().pool())
-            .await
-            .expect("base set");
+        crate::repos::tickets::set_one(
+            self.board.store().pool(),
+            &ticket.id,
+            crate::repos::tickets::Field::BaseSha,
+            Some(head.trim()),
+        )
+        .await
+        .expect("base set");
         worktree
     }
 
@@ -569,7 +573,7 @@ impl TestService {
                 }),
                 program: "sh".into(),
                 args,
-                cwd: PathBuf::from(&project.repo_path),
+                cwd: PathBuf::from(&project.one_repo().path),
                 env: vec![
                     (naming::ticket_env_var(), ticket.key.to_string()),
                     (DataDir::env_var(), self.data.root().display().to_string()),

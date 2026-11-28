@@ -601,7 +601,12 @@ async fn prime_project_prints_every_ticket_worktrees_and_the_instructions() {
     let w = world().await;
     let shop19 = w.board.ticket("SHOP-19").await.unwrap();
     let worktree = w.give_worktree(&shop19).await;
-    sqlx::query("UPDATE tickets SET started_at = 1, branch_name = 'otaq-x/SHOP-19' WHERE id = ?")
+    sqlx::query("UPDATE tickets SET started_at = 1 WHERE id = ?")
+        .bind(&shop19.id)
+        .execute(w.board.store().pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ticket_repos SET branch_name = 'otaq-x/SHOP-19' WHERE ticket_id = ?")
         .bind(&shop19.id)
         .execute(w.board.store().pool())
         .await

@@ -216,11 +216,15 @@ async fn stage_done_posts_the_reason() {
     assert!(done.flags.done_without_merge);
     assert_eq!(done.flags.nothing_to_merge.as_deref(), Some(reason));
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         row.outcome.as_deref(),
         Some(Outcome::DoneWithoutMerge.as_str())
     );
-    assert_eq!(row.merge_commit_sha, None, "no merge commit");
+    assert_eq!(row_repo.merge_commit_sha, None, "no merge commit");
     let history = w.board.history("SHOP-1").await.unwrap();
     let event = history
         .iter()

@@ -79,7 +79,7 @@ async fn until_status(w: &TestService, key: &str, want: Status) {
 async fn a_reopened_ticket_merges_main_in_and_starts_a_new_session() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, wt) = closed(&w, "coupon.ts").await;
     // A team that forbids rebasing: the update never meets it.
     let log = repo.parent().unwrap().join("hooks.log");
@@ -122,7 +122,11 @@ async fn a_reopened_ticket_merges_main_in_and_starts_a_new_session() {
     assert_eq!(git(&wt, &["rev-parse", "HEAD^2"]), main);
     assert!(!log.exists(), "pre-rebase never ran");
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.base_sha.as_deref(), Some(main.as_str()));
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.base_sha.as_deref(), Some(main.as_str()));
     assert!(!row.reopened);
     let session = w.sessions.running_of(&t.id, SessionKind::Agent).unwrap();
     let out = w.wait_for_output(&session.id, "ARGS").await;
@@ -157,7 +161,7 @@ async fn a_reopened_ticket_merges_main_in_and_starts_a_new_session() {
 async fn a_failed_start_of_a_reopened_ticket_keeps_its_worktree() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (_, wt) = closed(&w, "coupon.ts").await;
     w.board.reopen("SHOP-1", &me()).await.unwrap();
     let branch = naming::branch("SHOP-1");
@@ -196,7 +200,7 @@ async fn a_failed_start_of_a_reopened_ticket_keeps_its_worktree() {
 async fn a_hook_refusing_the_update_from_main_shows_on_the_reopened_ticket() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, _) = closed(&w, "coupon.ts").await;
     w.board.reopen("SHOP-1", &me()).await.unwrap();
     commit(&repo, "moved.ts", "main moved\n");
@@ -276,7 +280,7 @@ async fn a_hook_refusing_the_update_from_main_shows_on_the_reopened_ticket() {
 async fn a_reopened_ticket_with_uncommitted_work_starts_past_hooks_that_would_refuse_the_save() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let t = w.create("SHOP", "Coupon codes").await;
     let wt = w.start_worktree(&t).await;
     commit(&wt, "coupon.ts", "ticket\n");
@@ -348,7 +352,7 @@ async fn a_reopened_ticket_with_uncommitted_work_starts_past_hooks_that_would_re
 async fn a_conflicting_merge_is_announced_through_prime_and_the_agent_still_starts() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, wt) = closed(&w, "lib.ts").await;
     w.board.reopen("SHOP-1", &me()).await.unwrap();
     commit(&repo, "lib.ts", "main\n");
@@ -418,7 +422,7 @@ async fn a_reopened_ticket_takes_the_nearest_build_after_the_update() {
 
     let w = freed::world().await;
     let project = freed::shop_web(&w, |s| s.env_files.clear()).await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     // The agent limit is full, so the scheduler starts nothing; the tickets waiting for a slot keep the stock at two.
     w.board
         .set_global_settings(&GlobalSettings {

@@ -46,7 +46,7 @@ async fn a_start_without_a_git_identity_waits_until_the_user_saves_one() {
     }
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     git(&repo, &["config", "--unset", "user.name"]);
     git(&repo, &["config", "--unset", "user.email"]);
     git(&repo, &["config", "user.useConfigOnly", "true"]);
@@ -90,13 +90,7 @@ async fn a_start_without_a_git_identity_waits_until_the_user_saves_one() {
         (problem.step, problem.message.as_str()),
         (StartStep::GitIdentity, NEEDS_IDENTITY)
     );
-    assert!(
-        held.work
-            .as_ref()
-            .and_then(|w| w.worktree.as_ref())
-            .is_none(),
-        "nothing was created"
-    );
+    assert!(held.worktree().is_none(), "nothing was created");
     assert!(
         std::fs::read_to_string(&global).unwrap().is_empty(),
         "nothing written"
@@ -155,7 +149,7 @@ async fn a_resume_without_a_git_identity_waits_too() {
     }
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let t = w.create("SHOP", "Price table").await;
     let key = t.key.to_string();
     // An earlier start's work and conversation, interrupted by a restart.

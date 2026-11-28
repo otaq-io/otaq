@@ -62,7 +62,7 @@ fn target(items: &[CleanupItem], group: CleanupGroup, label_part: &str) -> Clean
 async fn scan_lists_leftovers_and_delete_removes_only_the_selection() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = Path::new(&project.repo_path).to_owned();
+    let repo = Path::new(&project.one_repo().path).to_owned();
     let working = w.create("SHOP", "Working on it").await; // SHOP-1: owns its worktree and branch
     let closed = w.create("SHOP", "Closed with changes").await; // SHOP-2
     let merged = w.create("SHOP", "Merged long ago").await; // SHOP-3: still holds ports
@@ -170,7 +170,11 @@ async fn scan_lists_leftovers_and_delete_removes_only_the_selection() {
     assert!(branches.contains("otaq/SHOP-1"), "a ticket's branch stays");
     assert!(!kept.exists());
     let row = w.board.store().ticket(&closed.id).await.unwrap().unwrap();
-    assert!(!row.worktree_kept && row.worktree_path.is_none());
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &closed.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!row.worktree_kept && row_repo.worktree_path.is_none());
     assert!(orphan.is_dir(), "not selected, not deleted");
     assert!(w.sessions.info(&shell.session).unwrap().is_running());
 
@@ -224,10 +228,9 @@ async fn scan_lists_leftovers_and_delete_removes_only_the_selection() {
                 .ticket("SHOP-1")
                 .await
                 .unwrap()
-                .work
+                .worktree()
                 .unwrap()
-                .worktree
-                .unwrap()
+                .to_owned()
         )
         .is_dir()
     );
@@ -263,8 +266,11 @@ async fn deleting_a_finished_tickets_worktree_drops_it_from_prime() {
     assert_eq!(outcome.deleted.len(), 1, "{outcome:?}");
     assert!(!folder.exists());
 
-    let row = w.board.store().ticket(&done.id).await.unwrap().unwrap();
-    assert!(row.worktree_path.is_none());
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &done.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row_repo.worktree_path.is_none());
     let prime = w.board.project_prime("SHOP", None).await.unwrap();
     assert_eq!(prime.tickets[0].worktree, None);
     let text = otaq_core::project_agents::prime::render(&prime);

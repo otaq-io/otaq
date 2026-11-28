@@ -95,11 +95,7 @@ pub(crate) async fn added_files(
     ticket: &Ticket,
     globs: &[String],
 ) -> Vec<(String, Vec<String>)> {
-    let Some((branch, base)) = ticket
-        .work
-        .as_ref()
-        .and_then(|w| Some((w.branch.as_deref()?, w.base_sha.as_deref()?)))
-    else {
+    let (Some(branch), Some(base)) = (ticket.branch(), ticket.base_sha()) else {
         return Vec::new();
     };
     let range = format!("{base}...{branch}");
@@ -114,7 +110,7 @@ pub(crate) async fn added_files(
         "--",
     ];
     args.extend(pathspecs.iter().map(String::as_str));
-    let out = match git.run(Path::new(&project.repo_path), &args).await {
+    let out = match git.run(Path::new(&project.one_repo().path), &args).await {
         Ok(out) => out,
         Err(e) => {
             tracing::debug!(ticket = %ticket.key, error = %e, "can't read the files the ticket adds");

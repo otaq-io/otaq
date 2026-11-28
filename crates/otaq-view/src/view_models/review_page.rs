@@ -640,11 +640,7 @@ pub fn merge_result(
             files,
             output: None,
             help: ap::conflict_help(key, target),
-            worktree: ticket
-                .work
-                .as_ref()
-                .and_then(|w| w.worktree.as_deref())
-                .map(crate::shell::tilde),
+            worktree: ticket.worktree().map(crate::shell::tilde),
             close: "Close",
         },
         // Shown as a conflict is: what failed, and that the agent fixes it with no click (d0120).
@@ -658,11 +654,7 @@ pub fn merge_result(
             files: Vec::new(),
             output: Some(output).filter(|o| !o.is_empty()),
             help: ap::check_failed_help(key, target),
-            worktree: ticket
-                .work
-                .as_ref()
-                .and_then(|w| w.worktree.as_deref())
-                .map(crate::shell::tilde),
+            worktree: ticket.worktree().map(crate::shell::tilde),
             close: "Close",
         },
         MergeView::CheckStopped { message } => MergeResult::Stopped {

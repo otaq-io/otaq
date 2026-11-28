@@ -456,7 +456,7 @@ impl Review {
         }
         let target = board.merge_target(&ticket).await?;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let repo_name = repo
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -500,11 +500,7 @@ impl Review {
             project_name: project.name.clone(),
             key: ticket.key.to_string(),
             branch: target.branch.clone(),
-            worktree: ticket
-                .work
-                .as_ref()
-                .and_then(|w| w.worktree.as_ref())
-                .map(PathBuf::from),
+            worktree: ticket.worktree().map(PathBuf::from),
             target: target.target.clone(),
             sync_target: true,
             goes_on_without_remote: board.goes_on_without_remote(&ticket).await?,

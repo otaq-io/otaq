@@ -129,14 +129,10 @@ pub struct ScratchConfirm {
 }
 
 pub fn scratch_confirm(ticket: &Ticket) -> ScratchConfirm {
-    let branch = ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.clone())
-        .map_or_else(
-            || "The branch and its commits".to_owned(),
-            |b| format!("Branch {b} and its commits"),
-        );
+    let branch = ticket.branch().map(str::to_owned).map_or_else(
+        || "The branch and its commits".to_owned(),
+        |b| format!("Branch {b} and its commits"),
+    );
     ScratchConfirm {
         title: format!("Start {} {} from scratch?", ticket.key, ticket.title),
         text: "The previous conversation can’t be restored. A new agent session starts in the same worktree and \
@@ -162,9 +158,9 @@ mod tests {
     fn ticket(status: Status) -> Ticket {
         let mut t = card_fixtures::ticket("BILL-4", "Invoice PDF export", status);
         t.work = Some(otaq_core::board::tickets::Work {
-            branch: Some(otaq_core::naming::branch("BILL-4")),
             ..Default::default()
         });
+        t.repos[0].branch = Some(otaq_core::naming::branch("BILL-4"));
         t
     }
 

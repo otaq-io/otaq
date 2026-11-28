@@ -28,6 +28,7 @@ fn me() -> Actor {
 /// `cat` as SHOP-1's agent, so whatever is typed comes back in its output.
 async fn cat_agent(w: &TestService, ticket: &Ticket) -> String {
     let project = w.board.project("SHOP").await.unwrap();
+    let repo_path = project.one_repo().path.clone();
     w.sessions
         .spawn(SpawnSpec {
             kind: SessionKind::Agent,
@@ -40,7 +41,7 @@ async fn cat_agent(w: &TestService, ticket: &Ticket) -> String {
             }),
             program: "cat".into(),
             args: vec![],
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&repo_path),
             env: vec![],
             size: TerminalSize::default(),
             tool: None,

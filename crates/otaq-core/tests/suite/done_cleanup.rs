@@ -64,7 +64,7 @@ async fn a_local_merge_cleans_up_a_clean_worktree_and_keeps_the_branch() {
     let branch = otaq_core::naming::branch("SHOP-1");
     assert_eq!(
         git(
-            std::path::Path::new(&project.repo_path),
+            std::path::Path::new(&project.one_repo().path),
             &["branch", "--list", &branch]
         )
         .trim_start_matches(['*', '+', ' ']),
@@ -72,8 +72,12 @@ async fn a_local_merge_cleans_up_a_clean_worktree_and_keeps_the_branch() {
         "branch kept"
     );
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((row.agent_port, row.run_port), (None, None), "ports freed");
-    assert_eq!(row.worktree_path, None);
+    assert_eq!(row_repo.worktree_path, None);
     assert!(!row.worktree_kept);
     assert_eq!(finished.load(Ordering::SeqCst), 1);
     // The Done ticket's diff still reads from the branch.
@@ -95,8 +99,12 @@ async fn a_dirty_worktree_is_kept_and_flagged() {
     assert_eq!(cleanup.kept_dirty, ["notes.md"]);
     assert!(wt.join("notes.md").is_file(), "never removed");
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(row.worktree_kept);
-    assert!(row.worktree_path.is_some());
+    assert!(row_repo.worktree_path.is_some());
     w.stop().await;
 }
 
@@ -186,7 +194,7 @@ async fn done_runs_remove_then_refreshes_the_template() {
     let log = w.data.resource_log_path("shop-web").unwrap();
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("remove-in-checkout"), "{log}");
-    assert!(Path::new(&project.repo_path).is_dir());
+    assert!(Path::new(&project.one_repo().path).is_dir());
     w.stop().await;
 }
 

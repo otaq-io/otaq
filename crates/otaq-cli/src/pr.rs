@@ -92,16 +92,7 @@ pub fn branch(command: BranchCommand, global: &GlobalArgs, out: &Output) -> Resu
     send(
         global,
         out,
-        |t| {
-            format!(
-                "{}'s branch is now {}.",
-                t.key,
-                t.work
-                    .as_ref()
-                    .and_then(|w| w.branch.as_deref())
-                    .unwrap_or("?")
-            )
-        },
+        |t| format!("{}'s branch is now {}.", t.key, t.branch().unwrap_or("?")),
         move |key| Request::TicketBranchRename(BranchRenameParams { key, name }),
     )
 }

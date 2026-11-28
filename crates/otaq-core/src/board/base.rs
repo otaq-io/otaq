@@ -19,10 +19,10 @@ use crate::git::Git;
 impl Board {
     /// The ticket's base now (see the module), recorded when it moved; `None` without a `base_sha`.
     pub async fn current_base_sha(&self, ticket: &Ticket) -> Result<Option<String>, BoardError> {
-        let Some(work) = &ticket.work else {
+        let Some(repo) = ticket.one_repo() else {
             return Ok(None);
         };
-        let Some(stored) = &work.base_sha else {
+        let Some(stored) = &repo.base_sha else {
             return Ok(None);
         };
         if ticket.place.is_done() {
@@ -35,7 +35,7 @@ impl Board {
             self.git()?,
             Path::new(&cwd),
             &head,
-            ticket.base.branch(),
+            ticket.base().branch(),
             stored,
         )
         .await
@@ -49,13 +49,15 @@ impl Board {
         let Some(fresh) = fresh else {
             return Ok(Some(stored.clone()));
         };
-        sqlx::query("UPDATE tickets SET base_sha = ? WHERE id = ? AND base_sha = ?")
-            .bind(&fresh)
-            .bind(&ticket.id)
-            .bind(stored)
-            .execute(self.store().pool())
-            .await
-            .map_err(crate::store::StoreError::from)?;
+        crate::repos::tickets::set_if(
+            self.store().pool(),
+            &ticket.id,
+            &repo.repo,
+            crate::repos::tickets::Field::BaseSha,
+            Some(&fresh),
+            stored,
+        )
+        .await?;
         tracing::info!(key = %ticket.key, from = %stored, to = %fresh, "the ticket's base moved");
         Ok(Some(fresh))
     }
@@ -63,17 +65,21 @@ impl Board {
     /// Where the readers count a ticket's commits: the worktree's `HEAD` when it's there, else its branch in the
     /// repository; `None` with neither. The folder to run git in, and the ref.
     async fn head_ref(&self, ticket: &Ticket) -> Result<Option<(String, String)>, BoardError> {
-        let Some(work) = &ticket.work else {
+        let Some(repo) = ticket.one_repo() else {
             return Ok(None);
         };
         Ok(
             match (
-                work.worktree.as_deref().filter(|w| Path::new(w).is_dir()),
-                &work.branch,
+                repo.worktree.as_deref().filter(|w| Path::new(w).is_dir()),
+                &repo.branch,
             ) {
                 (Some(worktree), _) => Some((worktree.to_owned(), "HEAD".to_owned())),
                 (None, Some(branch)) => Some((
-                    self.project(ticket.key.project.as_str()).await?.repo_path,
+                    self.project(ticket.key.project.as_str())
+                        .await?
+                        .one_repo()
+                        .path
+                        .clone(),
                     format!("refs/heads/{branch}"),
                 )),
                 (None, None) => None,

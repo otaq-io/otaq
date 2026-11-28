@@ -81,7 +81,7 @@ async fn quick(app: &App, method: &str, params: Value) -> Value {
 async fn a_running_merge_check_leaves_the_app_free_and_stop_merges_nothing() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let marks = tempfile::tempdir().unwrap();
     let started = marks.path().join("started");
     let release = marks.path().join("release");
@@ -194,7 +194,7 @@ fn review_then_automatic_merge(file: &mut FlowFile) {
 async fn a_click_that_starts_an_automatic_delivery_leaves_the_app_free() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     w.board
         .edit_flow_for_tests("SHOP", review_then_automatic_merge)
         .await;

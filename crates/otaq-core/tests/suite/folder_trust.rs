@@ -90,7 +90,7 @@ async fn add(client: &Client, repo: &Path) -> (String, Option<Outcome>) {
 }
 
 async fn repo_path(w: &TestService, key: &str) -> String {
-    w.board.project(key).await.unwrap().repo_path
+    w.board.project(key).await.unwrap().one_repo().path.clone()
 }
 
 /// Restarts with the config file and waits for the startup pass.
@@ -197,19 +197,19 @@ async fn the_startup_pass_records_earlier_projects_and_the_note_shows_until_dism
     claude.write(&json!({
         "numStartups": 12,
         "projects": {
-            trust_key(Path::new(&notes.repo_path)): { TRUST_FIELD: true, "allowedTools": ["Bash"] },
+            trust_key(Path::new(&notes.one_repo().path)): { TRUST_FIELD: true, "allowedTools": ["Bash"] },
             "/elsewhere": { TRUST_FIELD: false },
         },
     }));
 
     let w = restart(w, &claude).await;
-    assert_eq!(claude.trusted(&shop.repo_path), Some(true));
-    assert_eq!(claude.trusted(&bill.repo_path), Some(true));
+    assert_eq!(claude.trusted(&shop.one_repo().path), Some(true));
+    assert_eq!(claude.trusted(&bill.one_repo().path), Some(true));
     let config = claude.read();
     assert_eq!(config["numStartups"], 12);
     assert_eq!(config["projects"]["/elsewhere"][TRUST_FIELD], false);
     assert_eq!(
-        config["projects"][trust_key(Path::new(&notes.repo_path))]["allowedTools"],
+        config["projects"][trust_key(Path::new(&notes.one_repo().path))]["allowedTools"],
         json!(["Bash"])
     );
     let c = client(&w).await;
@@ -227,10 +227,10 @@ async fn the_startup_pass_records_earlier_projects_and_the_note_shows_until_dism
 
     // A later start that records again doesn't bring it back.
     let mut config = claude.read();
-    config["projects"][trust_key(Path::new(&shop.repo_path))][TRUST_FIELD] = json!(false);
+    config["projects"][trust_key(Path::new(&shop.one_repo().path))][TRUST_FIELD] = json!(false);
     claude.write(&config);
     let w = restart(w, &claude).await;
-    assert_eq!(claude.trusted(&shop.repo_path), Some(true));
+    assert_eq!(claude.trusted(&shop.one_repo().path), Some(true));
     let c = client(&w).await;
     assert!(!state(&c).await.trust_note);
     w.stop().await;
@@ -262,11 +262,11 @@ async fn a_project_whose_folder_is_gone_is_skipped() {
     let w = TestService::start().await;
     let gone = w.add_project("old-site").await;
     let kept = w.add_project("shop-web").await;
-    std::fs::remove_dir_all(&gone.repo_path).unwrap();
+    std::fs::remove_dir_all(&gone.one_repo().path).unwrap();
 
     let w = restart(w, &claude).await;
-    assert_eq!(claude.trusted(&gone.repo_path), None);
-    assert_eq!(claude.trusted(&kept.repo_path), Some(true));
+    assert_eq!(claude.trusted(&gone.one_repo().path), None);
+    assert_eq!(claude.trusted(&kept.one_repo().path), Some(true));
     let state = state(&client(&w).await).await;
     assert_eq!(state.trust_failed, Vec::new(), "skipped, not failed");
     w.stop().await;

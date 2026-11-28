@@ -455,7 +455,14 @@ async fn priorities_on_the_command_line() {
 async fn create_in_your_own_worktree_finds_the_project() {
     let w = TestService::start().await;
     w.shop_sample().await;
-    let repo = w.board.project("SHOP").await.unwrap().repo_path;
+    let repo = w
+        .board
+        .project("SHOP")
+        .await
+        .unwrap()
+        .one_repo()
+        .path
+        .clone();
     let experiment = w.home.path().join("habitat-experiment");
     otaq_core::git::testing::git(
         std::path::Path::new(&repo),

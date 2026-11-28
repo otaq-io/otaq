@@ -196,7 +196,7 @@ impl Trust {
         for project in &projects {
             for &tool in Tool::ALL {
                 let outcome = self
-                    .record_one(adapters, tool, &project.key, &project.repo_path)
+                    .record_one(adapters, tool, &project.key, &project.one_repo().path)
                     .await;
                 if outcome == Some(SetupOutcome::Recorded) && !recorded.contains(&tool) {
                     recorded.push(tool);
@@ -221,7 +221,7 @@ impl Trust {
         let mut recorded = false;
         for project in &projects {
             let outcome = self
-                .record_one(adapters, tool, &project.key, &project.repo_path)
+                .record_one(adapters, tool, &project.key, &project.one_repo().path)
                 .await;
             recorded |= outcome == Some(SetupOutcome::Recorded);
         }
@@ -241,7 +241,7 @@ async fn existing_projects(store: &Store) -> Option<Vec<crate::store::projects::
     };
     let mut existing = Vec::new();
     for project in projects {
-        let is_dir = tokio::fs::metadata(&project.repo_path)
+        let is_dir = tokio::fs::metadata(&project.one_repo().path)
             .await
             .is_ok_and(|m| m.is_dir());
         if is_dir {
@@ -249,7 +249,7 @@ async fn existing_projects(store: &Store) -> Option<Vec<crate::store::projects::
         } else {
             tracing::info!(
                 project = %project.key,
-                repo = %project.repo_path,
+                repo = %project.one_repo().path,
                 "the project's folder is gone: its folder trust not recorded"
             );
         }

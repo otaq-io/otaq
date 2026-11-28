@@ -508,7 +508,7 @@ async fn send_back_and_a_conflicts_restack_wait_for_resume() {
     use otaq_core::review::LocalMergeOutcome;
 
     let w = world().await;
-    let repo = std::path::PathBuf::from(&w.board.project("SHOP").await.unwrap().repo_path);
+    let repo = std::path::PathBuf::from(&w.board.project("SHOP").await.unwrap().one_repo().path);
     let sent = w.create("SHOP", "Search results paging").await;
     w.start_worktree(&sent).await;
     w.record_ended_agent(&sent, "0199-sent-back").await;

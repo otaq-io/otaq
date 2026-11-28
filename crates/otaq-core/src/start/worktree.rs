@@ -29,6 +29,8 @@ use crate::store::now_ms;
 /// Where a ticket works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
+    /// The repo it is a worktree of (`project_repos`).
+    pub repo_id: String,
     pub path: PathBuf,
     /// `otaq/SHOP-18`.
     pub branch: String,
@@ -66,30 +68,46 @@ pub async fn prepare_worktree(
     let project = board.project(ticket.key.project.as_str()).await?;
     // With the project's variables: `worktree add` runs the user's hooks (ENV-02). A start's card follows its steps.
     let git = &board.ticket_git(&project.key, &ticket.id).await?;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo_row = project.one_repo();
+    let repo_id = repo_row.id.clone();
+    let repo = PathBuf::from(&repo_row.path);
 
     // Step 1: the base.
-    let base_branch = ticket.base.branch().to_owned();
+    let base_branch = ticket.base().branch().to_owned();
     let base_commit = branch_commit(git, &repo, &base_branch).await?;
 
     // Step 3: the ticket's branch: the one an earlier start of it chose, else a free name, stored before it is made so
     // that a start cut short after making it finds it again as its own.
     let stored = board.store().ticket(&ticket.id).await?;
-    let stored_branch = stored.as_ref().and_then(|row| row.branch_name.clone());
+    let stored_git = crate::repos::tickets::row(board.store().pool(), &ticket.id, &repo_id).await?;
+    let stored_branch = stored_git.as_ref().and_then(|row| row.branch_name.clone());
     // A reopened ticket's branch and worktree hold earlier work: a failed start never removes them.
     let reopened = stored.as_ref().is_some_and(|row| row.reopened);
-    let stored_base_sha = stored.and_then(|row| row.base_sha);
+    let stored_base_sha = stored_git.and_then(|row| row.base_sha);
     let branch = match stored_branch {
         Some(branch) => branch,
         None => {
             let branch = free_branch(git, &repo, &ticket.key.to_string()).await?;
-            sqlx::query("UPDATE tickets SET branch_name = ?, updated_at = ? WHERE id = ?")
-                .bind(&branch)
-                .bind(now_ms())
-                .bind(&ticket.id)
-                .execute(board.store().pool())
+            let mut tx = board
+                .store()
+                .begin_write()
                 .await
                 .map_err(crate::store::StoreError::from)?;
+            sqlx::query("UPDATE tickets SET updated_at = ? WHERE id = ?")
+                .bind(now_ms())
+                .bind(&ticket.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::store::StoreError::from)?;
+            crate::repos::tickets::set(
+                &mut *tx,
+                &ticket.id,
+                &repo_id,
+                crate::repos::tickets::Field::Branch,
+                Some(&branch),
+            )
+            .await?;
+            tx.commit().await.map_err(crate::store::StoreError::from)?;
             branch
         }
     };
@@ -124,7 +142,10 @@ pub async fn prepare_worktree(
                 // git may have made the worktree before a hook refused. A worktree already there is reused, never
                 // an error, so whatever is registered at the ticket's own path now was added by this call.
                 made.worktree = is_registered(git, &repo, &path).await;
-                discard(board, &ticket.id, git, &repo, &path, &branch, &made).await;
+                discard(
+                    board, &ticket.id, &repo_id, git, &repo, &path, &branch, &made,
+                )
+                .await;
             }
             return Err(refused_worktree(e, reopened));
         }
@@ -133,21 +154,30 @@ pub async fn prepare_worktree(
         made = Made::default();
     }
 
-    sqlx::query(
-        "UPDATE tickets SET branch_name = ?, base_sha = ?, worktree_path = ?, branch_locked = TRUE,
-                            updated_at = ?
-         WHERE id = ?",
+    let mut tx = board
+        .store()
+        .begin_write()
+        .await
+        .map_err(crate::store::StoreError::from)?;
+    sqlx::query("UPDATE tickets SET branch_locked = TRUE, updated_at = ? WHERE id = ?")
+        .bind(now_ms())
+        .bind(&ticket.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::store::StoreError::from)?;
+    crate::repos::tickets::set_started(
+        &mut *tx,
+        &ticket.id,
+        &repo_id,
+        &branch,
+        &base_sha,
+        &path.display().to_string(),
     )
-    .bind(&branch)
-    .bind(&base_sha)
-    .bind(path.display().to_string())
-    .bind(now_ms())
-    .bind(&ticket.id)
-    .execute(board.store().pool())
-    .await
-    .map_err(crate::store::StoreError::from)?;
+    .await?;
+    tx.commit().await.map_err(crate::store::StoreError::from)?;
 
     Ok(Worktree {
+        repo_id,
         path,
         branch,
         base_branch,
@@ -185,9 +215,11 @@ fn refused_worktree(e: StartError, reopened: bool) -> StartError {
 /// (on Windows a file still held open can keep the folder for a moment), and a registration left behind with its
 /// folder gone is pruned, so the next start adds the worktree again. The ticket then no longer names the removed
 /// worktree, nor a deleted branch and where it left its base.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn discard(
     board: &Board,
     ticket_id: &str,
+    repo_id: &str,
     git: &Git,
     repo: &Path,
     path: &Path,
@@ -200,19 +232,23 @@ pub(crate) async fn discard(
             git.resolve(repo, &format!("refs/heads/{branch}")).await,
             Ok(None)
         );
-    let cleared = sqlx::query(
-        "UPDATE tickets SET worktree_path = CASE WHEN ? THEN NULL ELSE worktree_path END,
-                            base_sha = CASE WHEN ? THEN NULL ELSE base_sha END,
-                            branch_name = CASE WHEN ? THEN NULL ELSE branch_name END,
-                            worktree_ready = FALSE
-         WHERE id = ?",
+    let cleared = crate::repos::tickets::forget_made(
+        board.store().pool(),
+        ticket_id,
+        repo_id,
+        made.worktree,
+        branch_gone,
     )
-    .bind(made.worktree)
-    .bind(branch_gone)
-    .bind(branch_gone)
-    .bind(ticket_id)
-    .execute(board.store().pool())
     .await;
+    let cleared = match cleared {
+        Ok(()) => sqlx::query("UPDATE tickets SET worktree_ready = FALSE WHERE id = ?")
+            .bind(ticket_id)
+            .execute(board.store().pool())
+            .await
+            .map(|_| ())
+            .map_err(crate::store::StoreError::from),
+        Err(e) => Err(e),
+    };
     if let Err(e) = cleared {
         tracing::warn!(ticket = %ticket_id, error = %e, "can't forget a failed start's worktree");
     }

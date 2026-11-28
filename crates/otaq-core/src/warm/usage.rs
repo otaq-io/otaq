@@ -1017,13 +1017,16 @@ mod tests {
             id: "p1".into(),
             key: "SHOP".into(),
             name: "Shop".into(),
-            repo_path: root.join("shop").to_string_lossy().into_owned(),
-            base_branch: "main".into(),
             next_ticket_number: 1,
             settings_json: "{}".into(),
             created_at: 0,
             paused_since: None,
             paused_by: None,
+            repos: vec![crate::repos::Repo::unsaved(
+                "p1",
+                root.join("shop").to_string_lossy().into_owned(),
+                "main",
+            )],
         };
         (
             World {

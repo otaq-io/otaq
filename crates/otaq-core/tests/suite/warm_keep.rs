@@ -70,7 +70,7 @@ fn seeder(w: &TestService) -> Seeder {
 /// shop-web with a committed `.gitignore` and its env files in the checkout, listed in its settings.
 async fn shop_web(w: &TestService) -> Project {
     let project = w.add_project("shop-web").await;
-    let repo = Path::new(&project.repo_path);
+    let repo = Path::new(&project.one_repo().path);
     commit(
         repo,
         ".gitignore",
@@ -283,9 +283,9 @@ async fn done_keeps_the_gitignored_files_and_removes_the_worktree() {
         assert!(!folder.join("api.ts").exists(), "tracked files aren't kept");
         let record = WarmRecord::read(&folder).expect("a record");
         let branch = otaq_core::naming::branch(&key);
-        assert_eq!(record.built_at, rev(&project.repo_path, &branch));
+        assert_eq!(record.built_at, rev(&project.one_repo().path, &branch));
         let base = git(
-            Path::new(&project.repo_path),
+            Path::new(&project.one_repo().path),
             &["merge-base", &branch, "main"],
         );
         assert_eq!(record.base, base.trim());
@@ -326,7 +326,7 @@ async fn a_file_committed_after_the_last_build_is_newer_than_the_output_in_the_n
             Some(edited)
         );
         // main moves on after the merge.
-        commit(Path::new(&project.repo_path), "hotfix.ts", "fix\n");
+        commit(Path::new(&project.one_repo().path), "hotfix.ts", "fix\n");
 
         let t = w.create("SHOP", "Receipts").await;
         let next = w.start_worktree(&t).await;
@@ -365,10 +365,12 @@ async fn skill_copies_are_neither_kept_nor_seeded() {
         let w = world(available).await;
         let project = shop_web(&w).await;
         if tracked {
-            std::fs::create_dir_all(Path::new(&project.repo_path).join(".claude/skills/grill-me"))
-                .unwrap();
+            std::fs::create_dir_all(
+                Path::new(&project.one_repo().path).join(".claude/skills/grill-me"),
+            )
+            .unwrap();
             commit(
-                Path::new(&project.repo_path),
+                Path::new(&project.one_repo().path),
                 ".claude/skills/grill-me/SKILL.md",
                 "mine\n",
             );
@@ -486,7 +488,7 @@ async fn a_newer_base_replaces_and_an_older_one_doesnt() {
     let project = shop_web(&w).await;
     // SHOP-1 starts on an older main; SHOP-2 after a commit lands there.
     let (older, older_wt) = started(&w, "Old idea", "old.ts").await;
-    commit(Path::new(&project.repo_path), "hotfix.ts", "fix\n");
+    commit(Path::new(&project.one_repo().path), "hotfix.ts", "fix\n");
     let (first, first_wt) = started(&w, "Checkout API", "api.ts").await;
     build(&first_wt, "first");
     merge(&w, &first).await;
@@ -530,7 +532,7 @@ async fn move_mode_keeps_both_then_applies_the_limit() {
     merge(&w, &first).await;
     // main moves on: the first build is farther from its tip than the next.
     for file in ["a.ts", "b.ts", "c.ts"] {
-        commit(Path::new(&project.repo_path), file, "x\n");
+        commit(Path::new(&project.one_repo().path), file, "x\n");
     }
     let (second, second_wt) = started(&w, "Receipts", "receipt.ts").await;
     build(&second_wt, "second");

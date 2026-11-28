@@ -411,12 +411,14 @@ impl Board {
 
     /// The commit the ticket's branch points at now; `None` when it can't be read.
     pub(crate) async fn branch_head(&self, ticket: &Ticket) -> Option<String> {
-        let branch = ticket.work.as_ref()?.branch.clone()?;
+        let branch = ticket.branch()?.to_owned();
         let repo = self
             .project(ticket.key.project.as_str())
             .await
             .ok()?
-            .repo_path;
+            .one_repo()
+            .path
+            .clone();
         self.git()
             .ok()?
             .resolve(std::path::Path::new(&repo), &format!("refs/heads/{branch}"))

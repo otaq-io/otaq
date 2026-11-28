@@ -46,7 +46,7 @@ fn no_stash(repo: &Path) {
 async fn a_clean_merge_squashes_into_main_and_fast_forwards_the_clean_checkout() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, wt) = reviewed(&w, "Checkout API", "api.ts", "api\n").await;
     commit(&wt, "api.ts", "api v2\n");
     let waiting = w.create("SHOP", "Checkout page").await;
@@ -107,10 +107,14 @@ async fn a_clean_merge_squashes_into_main_and_fast_forwards_the_clean_checkout()
     );
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.outcome.as_deref(), Some("merged"));
-    assert_eq!(row.merge_commit_sha.as_deref(), Some(main.as_str()));
+    assert_eq!(row_repo.merge_commit_sha.as_deref(), Some(main.as_str()));
     assert_eq!(
-        row.base_sha.as_deref(),
+        row_repo.base_sha.as_deref(),
         Some(old_main.as_str()),
         "main merged into the branch"
     );
@@ -130,7 +134,7 @@ async fn a_clean_merge_squashes_into_main_and_fast_forwards_the_clean_checkout()
 async fn a_dirty_checkout_of_the_base_is_refused_and_left_alone() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     reviewed(&w, "Checkout API", "api.ts", "api\n").await;
     std::fs::write(repo.join("file1.txt"), "my edit\n").unwrap();
     let before = user_files(&repo);
@@ -182,7 +186,7 @@ async fn uncommitted_files_in_the_ticket_are_refused() {
 async fn a_conflict_merging_main_in_merges_nothing() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, wt) = reviewed(&w, "Pricing", "lib.ts", "ticket\n").await;
     commit(&repo, "lib.ts", "main\n");
     let main = git(&repo, &["rev-parse", "main"]);
@@ -210,8 +214,11 @@ async fn a_conflict_merging_main_in_merges_nothing() {
     assert_eq!(git(&wt, &["status", "--porcelain"]), "");
     // FLW-17: back to Dev at once, its agent fixes it with restack (no click).
     assert_eq!(w.status("SHOP-1").await, Status::MergeConflictFixing);
-    let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.merge_commit_sha, None);
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.merge_commit_sha, None);
     no_stash(&repo);
     w.stop().await;
 }
@@ -424,7 +431,7 @@ fn throwaway_global(global: &Path) -> Vec<(String, String)> {
 async fn a_merge_without_a_git_identity_asks_for_it_then_merges_once_it_is_saved() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let home = tempfile::tempdir().unwrap();
     let global = home.path().join("gitconfig");
     std::fs::write(&global, "").unwrap();
@@ -535,7 +542,7 @@ fn hook(repo: &Path, name: &str, body: &str) {
 async fn a_refusing_pre_rebase_hook_never_stops_approve_and_merge() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (_, wt) = reviewed(&w, "Checkout API", "api.ts", "api\n").await;
     commit(&repo, "other.ts", "other\n");
     let old_main = git(&repo, &["rev-parse", "main"]);
@@ -594,7 +601,7 @@ async fn a_refusing_pre_rebase_hook_never_stops_approve_and_merge() {
 async fn a_hook_refusing_the_merge_of_main_into_the_branch_changes_nothing() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (_, wt) = reviewed(&w, "Checkout API", "api.ts", "api\n").await;
     commit(&repo, "other.ts", "other\n");
     let main = git(&repo, &["rev-parse", "main"]);
@@ -649,7 +656,7 @@ async fn a_hook_refusing_the_merge_of_main_into_the_branch_changes_nothing() {
 async fn a_hook_refusing_approve_and_merge_shows_on_the_ticket() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (_, wt) = reviewed(&w, "Checkout API", "api.ts", "api\n").await;
     let main = git(&repo, &["rev-parse", "main"]);
     let head = git(&wt, &["rev-parse", "HEAD"]);
@@ -768,7 +775,7 @@ async fn a_hook_refusing_approve_and_merge_shows_on_the_ticket() {
 async fn a_hooks_changes_to_the_landing_commit_land_and_are_said() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (_, wt) = reviewed(&w, "Calc", "calc.js", "add\n").await;
     commit(&wt, "util.js", "util\n");
     hook(
@@ -840,7 +847,7 @@ done"#,
 async fn a_failing_post_merge_hook_leaves_the_ticket_merged_with_its_output_in_history() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     reviewed(&w, "Calc", "calc.js", "add\n").await;
     // It fails only in the user's folder, where main is checked out (the squash runs it in Otaq's scratch worktree).
     hook(

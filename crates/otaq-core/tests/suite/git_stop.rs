@@ -84,7 +84,7 @@ fn main_of(repo: &Path) -> String {
 async fn a_hanging_pre_commit_is_stopped_and_nothing_is_merged() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let t = w.create("SHOP", "Calc").await;
     let wt = w.start_worktree(&t).await;
     commit(&wt, "calc.js", "add\n");

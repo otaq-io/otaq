@@ -1425,9 +1425,8 @@ impl Validation {
     /// The ticket's worktree, where its checkers run.
     fn worktree_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
         ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
+            .worktree()
+            .map(str::to_owned)
             .map(PathBuf::from)
             .ok_or_else(|| {
                 BoardError::refused(

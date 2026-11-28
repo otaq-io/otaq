@@ -88,7 +88,7 @@ fn user(w: &TestService, dir: &Path, args: &[&str], stdin: Option<&str>) -> Outp
 }
 
 async fn repo_of(w: &TestService, key: &str) -> PathBuf {
-    PathBuf::from(w.board.project(key).await.unwrap().repo_path)
+    PathBuf::from(&w.board.project(key).await.unwrap().one_repo().path)
 }
 
 /// The project's flow as `flow show` prints it, without Validate.
