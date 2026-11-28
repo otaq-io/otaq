@@ -300,6 +300,10 @@ impl Helpers {
     /// branch's head in that repo and its worktree, where the repo sits in the ticket's room. Each worktree made new is
     /// seeded (d0082: the ticket's own worktree build first, else the warm build; never a rename), gets its repo's env
     /// files, and its repo's setup command runs in it, as a start does (137). One repo: today's one worktree.
+    ///
+    /// A room of several repos that fails part-way leaves nothing half-made in any repo (tuq 035): each worktree it
+    /// made goes, inside ones first, then each branch it made and the room's folder. A one-repo helper keeps its
+    /// worktree for the next start to reuse, as before.
     async fn make_room(
         &self,
         ticket: &Ticket,
@@ -308,10 +312,81 @@ impl Helpers {
         branch: &str,
         name: &str,
     ) -> Result<(), BoardError> {
+        let mut made = Made::default();
+        let result = self
+            .make_room_in(ticket, project, room, branch, name, &mut made)
+            .await;
+        if let Err(e) = &result
+            && room.several()
+        {
+            tracing::info!(ticket = %ticket.key, helper = name, error = %e, "helper start failed: removing what it made");
+            self.undo_room(project, room, branch, &made).await;
+        }
+        result
+    }
+
+    /// What a failed several-repo start removes ([`Self::make_room`]): the worktrees it made, inside ones first, the
+    /// branches it made, and the room's own folder when it was made for it (no home).
+    async fn undo_room(
+        &self,
+        project: &crate::store::projects::Project,
+        room: &HelperRoom,
+        branch: &str,
+        made: &Made,
+    ) {
+        let inner = &self.inner;
+        let Ok(git) = inner.board.project_git(&project.key).await else {
+            return;
+        };
+        for in_room in room.room.removal_order() {
+            if !made.worktrees.contains(&in_room.repo.id) {
+                continue;
+            }
+            let worktree = in_room.worktree.display().to_string();
+            if let Err(e) = git
+                .run(
+                    Path::new(&in_room.repo.path),
+                    &["worktree", "remove", "--force", &worktree],
+                )
+                .await
+            {
+                tracing::warn!(worktree, error = %e, "can't remove a failed helper start's worktree");
+            }
+        }
+        for in_repo in room
+            .repos
+            .iter()
+            .filter(|r| made.branches.contains(&r.repo.id))
+        {
+            if let Err(e) = git
+                .run(
+                    Path::new(&in_repo.repo.path),
+                    &["branch", "--quiet", "-D", branch],
+                )
+                .await
+            {
+                tracing::warn!(branch, error = %e, "can't delete a failed helper start's branch");
+            }
+        }
+        if made.root {
+            crate::repos::room::remove_room_folder(&inner.data, &room.room);
+        }
+    }
+
+    async fn make_room_in(
+        &self,
+        ticket: &Ticket,
+        project: &crate::store::projects::Project,
+        room: &HelperRoom,
+        branch: &str,
+        name: &str,
+        undo: &mut Made,
+    ) -> Result<(), BoardError> {
         let inner = &self.inner;
         let board = &inner.board;
         let git = board.project_git(&project.key).await?;
         let several = room.several();
+        undo.root = !room.root().exists();
         let mut made: Vec<&InRepo> = Vec::new();
         for in_repo in &room.repos {
             let repo = Path::new(&in_repo.repo.path);
@@ -330,12 +405,15 @@ impl Helpers {
                         },
                     )
                 })?;
-            create_branch_unless_exists(&git, repo, branch, &head).await?;
+            if create_branch_unless_exists(&git, repo, branch, &head).await? {
+                undo.branches.push(in_repo.repo.id.clone());
+            }
             let new = !in_repo.worktree.join(".git").exists();
             add_worktree(&git, repo, &in_repo.worktree, branch)
                 .await
                 .map_err(start_error)?;
             if new {
+                undo.worktrees.push(in_repo.repo.id.clone());
                 made.push(in_repo);
             }
         }
@@ -549,6 +627,15 @@ impl Helpers {
             .map_err(|e| BoardError::refused(Refusal::NotAvailableYet, e.to_string()))?;
         Ok(session)
     }
+}
+
+/// What a helper's start made in its room so far (by repo id): what a failed several-repo start removes again.
+#[derive(Debug, Default)]
+struct Made {
+    worktrees: Vec<String>,
+    branches: Vec<String>,
+    /// The room's root folder wasn't there before (a room without a home, `rooms/<PROJECT>/<KEY>.<n>`).
+    root: bool,
 }
 
 fn start_error(e: crate::start::StartError) -> BoardError {
