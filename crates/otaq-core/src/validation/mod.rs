@@ -1496,7 +1496,8 @@ impl Validation {
         // the check with no result.
         if let Some(task) = &prompt.task {
             let adapter = inner.adapters.of_session(Some(launched.tool));
-            prepared = prepared.with_task_skill(adapter.skill_prompt(task));
+            prepared =
+                prepared.with_task_skill(board.task_skill_prompt(ticket, adapter, task).await);
         }
         let session = prepared
             .spawn(SpawnSpec {

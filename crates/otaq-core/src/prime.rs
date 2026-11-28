@@ -29,6 +29,11 @@ use crate::domain::{Status, TicketKey};
 use crate::flow::engine::RunResult;
 use crate::flow::{Flow, Stage, StageKind};
 use crate::naming;
+use crate::skills::in_repos::ReposSection;
+
+mod repos;
+pub(crate) use repos::list_repos;
+pub use repos::{ReposReader, render_repos, skill_line};
 
 /// Everything `prime` prints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +59,9 @@ pub struct PrimeContext {
     /// The agent's own instructions and the project's notes (AGM-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<Instructions>,
+    /// The project's repos, their instructions and skills, when it has several (tuq 121, 135, 141); `None` for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<ReposSection>,
     /// The stage the session works in, its agent and its skill (AGM-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<CurrentStage>,
@@ -172,6 +180,10 @@ pub struct CurrentStage {
     /// (`/otaq:work-ticket`, `$otaq:work-ticket`), the user's by its own name (`/team-dev`; T4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<String>,
+    /// A repo's skill the stage names as `<repo>:<skill>` (135): its file, which the agent reads and follows
+    /// (`backend/.claude/skills/run-tests/SKILL.md`); [`Self::skill`] keeps the name as the flow gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
 }
 
 /// A stage of the flow as `prime` lists it: its name and what it is for, so every agent (and Noyan) knows what each
@@ -355,7 +367,7 @@ impl Board {
         let (mut context, _) = self
             .unnamed_prime_context(key, SessionRole::Developer)
             .await?;
-        if let Some(stage) = &mut context.stage {
+        if let Some(stage) = context.stage.as_mut().filter(|s| s.follow.is_none()) {
             stage.skill = stage.skill.take().map(|skill| tool.skill_reference(&skill));
         }
         context.commit_skill = tool.skill_reference(&commit_skill());
@@ -425,6 +437,9 @@ impl Board {
         let user_answers = self.answered_human_questions(&ticket.id).await?;
         let manual_checks = self.manual_checks(key).await?.items;
         let created_not_started = crate::board::fixes::created_not_started(&ticket.key, &tickets);
+        // Each repo's instructions and skills (135), and the file of a repo's skill the stage names.
+        let named = stage.as_ref().and_then(|s| s.skill.as_deref());
+        let (repos, follow) = self.ticket_repos(&ticket, named).await?;
         let context = PrimeContext {
             conflict,
             ticket,
@@ -434,10 +449,12 @@ impl Board {
             commit_skill: String::new(),
             restack_skill: String::new(),
             instructions,
+            repos,
             stage: stage.clone().map(|s| CurrentStage {
                 name: s.name,
                 agent: None,
                 skill: s.skill,
+                follow,
             }),
             flow: flow_stages,
             earlier,
@@ -643,6 +660,9 @@ pub struct ValidatePrime {
     pub review: Option<LineReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<Instructions>,
+    /// The project's repos, their instructions and skills, when it has several (tuq 121, 129, 135); `None` for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<ReposSection>,
     /// Tickets this one depends on, with their last comments from an Agent stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parents: Vec<Parent>,
@@ -696,7 +716,7 @@ impl Board {
         tool: &dyn AgentTool,
     ) -> Result<ValidatePrime, BoardError> {
         let mut context = self.validate_prime(key).await?;
-        if let Some(stage) = &mut context.stage {
+        if let Some(stage) = context.stage.as_mut().filter(|s| s.follow.is_none()) {
             stage.skill = stage.skill.take().map(|skill| tool.skill_reference(&skill));
         }
         Ok(context)
@@ -754,6 +774,7 @@ impl Board {
             approved,
             review,
             instructions: base.instructions,
+            repos: base.repos,
             parents: base.parents,
             children,
             ticket,
@@ -926,6 +947,9 @@ fn render_your_stage(stage: &CurrentStage) -> String {
     if let Some(skill) = &stage.skill {
         out.push_str(&format!(", with the skill `{skill}`"));
     }
+    if let Some(file) = &stage.follow {
+        out.push_str(&format!(": read {file} and follow it"));
+    }
     out.push_str(".\n");
     out
 }
@@ -953,6 +977,9 @@ pub fn render_validate(ctx: &ValidatePrime) -> String {
     out.push_str(&render_plan(&t.plan));
     if let Some(i) = &ctx.instructions {
         out.push_str(&i.render("Agent instructions"));
+    }
+    if let Some(repos) = &ctx.repos {
+        out.push_str(&render_repos(repos, ReposReader::Checker));
     }
     if let Some(stage) = &ctx.stage {
         out.push_str(&render_your_stage(stage));
@@ -1513,6 +1540,9 @@ pub fn render(ctx: &PrimeContext) -> String {
     // earlier stages.
     if let Some(instructions) = &ctx.instructions {
         out.push_str(&instructions.render("Agent instructions"));
+    }
+    if let Some(repos) = &ctx.repos {
+        out.push_str(&render_repos(repos, ReposReader::Agent));
     }
     if let Some(stage) = &ctx.stage {
         out.push_str(&render_your_stage(stage));

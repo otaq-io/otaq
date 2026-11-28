@@ -1835,6 +1835,10 @@
           "ty": "Option<String>",
           "omittable": true
         },
+        "follow": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "name": {
           "ty": "String",
           "required": true
@@ -4135,12 +4139,20 @@
           "ty": "String",
           "required": true
         },
+        "merges_into_repos": {
+          "ty": "Vec<RepoBranch>",
+          "omittable": true
+        },
         "notes": {
           "ty": "Vec<TicketComment>",
           "omittable": true
         },
         "piece": {
           "ty": "Option<Piece>",
+          "omittable": true
+        },
+        "repos": {
+          "ty": "Option<ReposSection>",
           "omittable": true
         },
         "ticket": {
@@ -6471,6 +6483,10 @@
           "ty": "Option<PrimePr>",
           "omittable": true
         },
+        "repos": {
+          "ty": "Option<ReposSection>",
+          "omittable": true
+        },
         "restack_skill": {
           "ty": "String",
           "required": true
@@ -7079,6 +7095,10 @@
         "repo_path": {
           "ty": "String",
           "required": true
+        },
+        "repos": {
+          "ty": "Option<ReposSection>",
+          "omittable": true
         },
         "tickets": {
           "ty": "Vec<PrimeTicket>",
@@ -8129,6 +8149,19 @@
         }
       }
     },
+    "RepoBranch": {
+      "kind": "struct",
+      "fields": {
+        "merges_into": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoHomeParams": {
       "kind": "struct",
       "fields": {
@@ -8188,6 +8221,23 @@
         }
       }
     },
+    "RepoSkill": {
+      "kind": "struct",
+      "fields": {
+        "description": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "file": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "ReportFile": {
       "kind": "struct",
       "fields": {
@@ -8221,6 +8271,19 @@
         },
         "text": {
           "newtype": "String"
+        }
+      }
+    },
+    "ReposSection": {
+      "kind": "struct",
+      "fields": {
+        "has_home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "repos": {
+          "ty": "Vec<SectionRepo>",
+          "required": true
         }
       }
     },
@@ -9485,6 +9548,31 @@
         "path": {
           "ty": "String",
           "required": true
+        }
+      }
+    },
+    "SectionRepo": {
+      "kind": "struct",
+      "fields": {
+        "folder": {
+          "ty": "String",
+          "omittable": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "instructions": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "skills": {
+          "ty": "Vec<RepoSkill>",
+          "omittable": true
         }
       }
     },
@@ -11940,6 +12028,10 @@
         },
         "parents": {
           "ty": "Vec<Parent>",
+          "omittable": true
+        },
+        "repos": {
+          "ty": "Option<ReposSection>",
           "omittable": true
         },
         "review": {

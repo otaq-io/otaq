@@ -2425,7 +2425,12 @@ async fn refuse_unprimed(
     };
     if let Some(named) = board.task_skill_waiting(key, session).await? {
         let adapter = shared.adapters.of_session(caller_tool(shared, caller));
-        let reference = named.map(|skill| adapter.skill_reference(&skill));
+        let project = key.rsplit_once('-').map_or(key, |(project, _)| project);
+        // A repo's skill (`backend:run-tests`, tuq 135) by its name as the flow gives it; any other in the tool's form.
+        let reference = match named {
+            Some(skill) if board.is_repo_skill(project, &skill).await => Some(skill),
+            named => named.map(|skill| adapter.skill_reference(&skill)),
+        };
         return Err(BoardError::refused(
             Refusal::MoveRefused,
             crate::board::primed::task_skill_untyped_refusal(reference.as_deref()),

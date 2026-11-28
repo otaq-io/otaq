@@ -29,9 +29,24 @@ pub struct HelperPrime {
     /// The ticket's other comments, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<TicketComment>,
+    /// The project's repos, their instructions and skills, when it has several (tuq 121, 135): the helper's room is
+    /// laid out as the ticket's, so the folders are the same. `None` for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<crate::skills::in_repos::ReposSection>,
+    /// Several repos: the ticket's branch in each, which the helper's work there merges into (it can differ per repo,
+    /// `otaq/SHOP-40-2`). Empty for one repo, which [`Self::merges_into`] names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges_into_repos: Vec<RepoBranch>,
     /// Codex sessions only: the file to pass long text through with `--stdin-file` ([`crate::prime::long_text_file`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_text_file: Option<std::path::PathBuf>,
+}
+
+/// One repo of a several-repo helper's room and the ticket's branch there, which the helper's work merges into.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBranch {
+    pub repo: String,
+    pub merges_into: String,
 }
 
 impl Helpers {
@@ -45,11 +60,39 @@ impl Helpers {
             .comments
             .into_iter()
             .partition(|c| is_note_of(c, &label));
+        // Several repos (122, 135): the helper's own room, read where its session starts, and the ticket's branch of
+        // each repo, which can differ (`otaq/SHOP-40-2`).
+        let (repos, merges_into_repos) = match self.room_of(&ticket, &helper).await {
+            Ok(room) if room.several() => {
+                let folders = room
+                    .repos
+                    .iter()
+                    .map(|r| crate::skills::in_repos::RepoFolder {
+                        name: r.repo.name.clone(),
+                        home: r.repo.home,
+                        folder: r.worktree.clone(),
+                    })
+                    .collect();
+                let section = crate::prime::list_repos(room.root().to_path_buf(), folders).await;
+                let branches = room
+                    .repos
+                    .iter()
+                    .map(|r| RepoBranch {
+                        repo: r.repo.name.clone(),
+                        merges_into: r.ticket_branch.clone(),
+                    })
+                    .collect();
+                (Some(section), branches)
+            }
+            _ => (None, Vec::new()),
+        };
         Ok(HelperPrime {
+            merges_into_repos,
             merges_into: super::ticket_branch(&ticket)?,
             piece: piece(&ticket.plan, helper.piece),
             notes,
             comments,
+            repos,
             ticket,
             helper,
             long_text_file: None,
@@ -72,11 +115,31 @@ pub fn render(p: &HelperPrime) -> String {
     let cmd = naming::COMMAND_NAME;
     let label = h.label();
     let mut out = format!("# {label} \u{b7} {}\n\n", h.title);
-    out.push_str(&format!(
-        "You are the helper for piece {} of {} ({}). Work only on this piece, in this worktree, on the branch {}. The \
-         agent in charge of {} reviews your work and merges it into {}.\n",
-        h.piece, t.key, t.title, h.branch, t.key, p.merges_into
-    ));
+    let several = !p.merges_into_repos.is_empty();
+    if several {
+        let targets: Vec<String> = p
+            .merges_into_repos
+            .iter()
+            .map(|r| format!("{} `{}`", r.repo, r.merges_into))
+            .collect();
+        out.push_str(&format!(
+            "You are the helper for piece {} of {} ({}). Work only on this piece, in this room, on the branch {} in \
+             every repo. The agent in charge of {} reviews your work and merges it into the ticket's branch of each \
+             repo you change: {}.\n",
+            h.piece,
+            t.key,
+            t.title,
+            h.branch,
+            t.key,
+            targets.join(", ")
+        ));
+    } else {
+        out.push_str(&format!(
+            "You are the helper for piece {} of {} ({}). Work only on this piece, in this worktree, on the branch {}. \
+             The agent in charge of {} reviews your work and merges it into {}.\n",
+            h.piece, t.key, t.title, h.branch, t.key, p.merges_into
+        ));
+    }
     out.push_str("\n## Your piece\n\n");
     match &p.piece {
         Some(piece) => {
@@ -123,16 +186,31 @@ pub fn render(p: &HelperPrime) -> String {
     });
     out.push('\n');
     out.push_str(&crate::prime::render_plan(&t.plan));
+    if let Some(repos) = &p.repos {
+        out.push_str(&crate::prime::render_repos(
+            repos,
+            crate::prime::ReposReader::Helper,
+        ));
+    }
     out.push_str(&crate::prime::render_comments(&t.key, &p.comments));
+    let commit = if several {
+        "- Commit your work in each repo you change; don't push unless the user asks, and never merge into the \
+         ticket's branches: the agent in charge does.\n"
+            .to_owned()
+    } else {
+        format!(
+            "- Commit your work in this worktree; don't push unless the user asks, and never merge into {}: the \
+             agent in charge does.\n",
+            p.merges_into
+        )
+    };
     out.push_str(&format!(
         "\n## Rules\n\n\
-         - Commit your work in this worktree; don't push unless the user asks, and never merge into {merges}: the \
-           agent in charge does.\n\
+         {commit}\
          - When your piece is done, hand it back with a short summary: `{cmd} helper done --stdin`. It is refused while \
            files are uncommitted. Then end your turn: the agent in charge may send it back with a note.\n\
          - You never move the ticket: `{cmd} stage next`, `{cmd} stage done`, `{cmd} check` and `{cmd} helper start` \
-           are the agent in charge's.\n",
-        merges = p.merges_into
+           are the agent in charge's.\n"
     ));
     out.push_str(&crate::prime::render_long_text_file(
         p.long_text_file.as_deref(),

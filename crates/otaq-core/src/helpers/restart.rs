@@ -184,7 +184,12 @@ impl Helpers {
                     ticket,
                     format!(
                         "{} {prompt}",
-                        super::first_prompt(&ticket.key, helper.piece, &helper.title)
+                        super::first_prompt_in(
+                            &ticket.key,
+                            helper.piece,
+                            &helper.title,
+                            room.several()
+                        )
                     ),
                 )
                 .await?

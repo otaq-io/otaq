@@ -21,6 +21,36 @@ use crate::board::settings::same_env_name;
 use crate::skills::found::{self, FoundSkill, Homes, PROJECT, ProjectFolders};
 use crate::tools::Os;
 
+/// A repo's skill (`backend:run-tests`, tuq 135) as the finder lists one: every tool has it, since each is told to
+/// read its file ([`crate::skills::in_repos::follow_prompt`]); its place is its folder in the repo.
+fn repo_skill_found(
+    name: &str,
+    skill: crate::skills::in_repos::RepoSkill,
+    start: &Path,
+) -> FoundSkill {
+    let file = start.join(&skill.file);
+    let path = file
+        .parent()
+        .map_or_else(|| file.clone(), Path::to_path_buf);
+    let folder = path
+        .parent()
+        .map_or_else(|| path.clone(), Path::to_path_buf);
+    FoundSkill {
+        name: name.to_owned(),
+        description: skill.description,
+        otaq: false,
+        places: vec![found::SkillPlace {
+            scope: found::SkillScope::Project,
+            folder,
+            path,
+            real: None,
+            tools: Tool::ALL.to_vec(),
+        }],
+        tools: Tool::ALL.to_vec(),
+        skipped: Vec::new(),
+    }
+}
+
 /// The History note of tuq installed or updated for a ticket ([`crate::tuq::Updated`]).
 const TUQ_UPDATED: &str = "tuq_updated";
 /// The History note of tuq's installer leaving a ticket's stage without its skill ([`crate::tuq::Missing`]).
@@ -70,6 +100,10 @@ impl Board {
         ticket: Option<&str>,
         name: &str,
     ) -> Option<FoundSkill> {
+        // A repo's skill named `<repo>:<skill>` (tuq 135): every tool has it, by reading its file where it is.
+        if let Some((_, skill, start)) = self.repo_skill(project, ticket, name).await {
+            return Some(repo_skill_found(name, skill, &start));
+        }
         let (homes, folders) = match self.skill_folders(project, ticket).await {
             Ok(found) => found,
             Err(e) => {

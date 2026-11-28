@@ -31,6 +31,7 @@
 pub mod copy;
 pub mod folder;
 pub mod found;
+pub mod in_repos;
 pub mod prefixed;
 pub mod testing;
 

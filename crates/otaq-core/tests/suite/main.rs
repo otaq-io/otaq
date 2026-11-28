@@ -125,6 +125,7 @@ mod pr_provider;
 mod preset_walks;
 mod presets;
 mod prime;
+mod prime_repos;
 mod priority;
 mod project_agent_scope;
 mod project_agents;

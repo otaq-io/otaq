@@ -1267,7 +1267,20 @@ impl Starter {
             tracing::warn!(ticket = %ticket.key, task, "no deliveries: the stage's task skill can't be typed");
             return;
         };
-        let text = deliveries.skill_text(&session.id, task, None);
+        // A repo's skill (`backend:run-tests`, tuq 135) is typed as its file to follow, in every tool.
+        let text = match self
+            .inner
+            .board
+            .repo_skill(
+                ticket.key.project.as_str(),
+                Some(&ticket.key.to_string()),
+                task,
+            )
+            .await
+        {
+            Some((repo, skill, _)) => crate::skills::in_repos::follow_prompt(&repo, &skill),
+            None => deliveries.skill_text(&session.id, task, None),
+        };
         if let Err(e) = deliveries.queue_task_skill(&session.id, &text).await {
             tracing::warn!(ticket = %ticket.key, task, error = %e, "can't queue the stage's task skill");
         }
