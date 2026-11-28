@@ -121,6 +121,17 @@ pub fn merge_check_failed(command: &str, target: &str, exit: Option<i32>) -> Str
     )
 }
 
+/// [`merge_check_failed`] for one repo of a ticket with several (tuq 137): "frontend's merge check `npm test` failed
+/// on the result with develop merged in, beside the other repos' latest (exit 1). Fix it in frontend, then submit
+/// again."
+pub fn merge_check_failed_in(repo: &str, command: &str, target: &str, exit: Option<i32>) -> String {
+    let exit = exit.map_or_else(|| "killed by a signal".to_owned(), |c| format!("exit {c}"));
+    format!(
+        "{repo}\u{2019}s merge check `{command}` failed on the result with {target} merged in, beside the other repos\u{2019} \
+         latest ({exit}). Fix it in {repo}, then submit again."
+    )
+}
+
 /// What a live agent session is typed after `restack` when the Merge check failed (CMT-05: the hand-over named, never
 /// its text): "SHOP-19's merge check failed on the result with `main` merged in; the comment has its output. Run `otaq
 /// prime`."
@@ -275,16 +286,33 @@ stored_enum! {
         /// the ticket ([`crate::domain::Flags::hook_refusal`]). The ticket stays where it was
         /// ([`AutoMergeStop::keeps_place`]); the way on is to edit the message and retry.
         HookRefused = "hook_refused",
+        /// Rare (tuq 136): a ticket with several repos prepared every one, but a target moved before its repo landed
+        /// while others had landed already: "frontend didn't land: develop moved between preparing and landing".
+        /// The landed repos stay landed (`ticket_repos.landed`); the ticket stays where it was
+        /// ([`AutoMergeStop::keeps_place`]) and Retry prepares and lands only what is left.
+        PartlyLanded = "partly_landed",
     }
 }
 
 impl AutoMergeStop {
-    /// A hook's refusal and a push that didn't land keep the ticket where the Delivery started: in the user's check
-    /// (Review) or waiting To deliver, with the stop on it, because neither is the agent's work going wrong. Every
-    /// other stop is the Delivery stopped, in the Agent stage whose session would fix it.
+    /// A hook's refusal, a push that didn't land and a partly landed merge keep the ticket where the Delivery
+    /// started: in the user's check (Review) or waiting To deliver, with the stop on it, because none is the agent's
+    /// work going wrong. Every other stop is the Delivery stopped, in the Agent stage whose session would fix it.
     pub fn keeps_place(self) -> bool {
-        matches!(self, Self::HookRefused | Self::PushNotLanded)
+        matches!(
+            self,
+            Self::HookRefused | Self::PushNotLanded | Self::PartlyLanded
+        )
     }
+}
+
+/// "frontend didn't land: develop moved between preparing and landing. Retry lands what's left." (tuq 136): the stop
+/// of a merge that landed some repos and not `left`, `why` being what kept them.
+pub fn partly_landed(left: &[String], why: &str) -> String {
+    format!(
+        "{} didn\u{2019}t land: {why}. Retry lands what\u{2019}s left.",
+        left.join(", ")
+    )
 }
 
 stored_enum! {

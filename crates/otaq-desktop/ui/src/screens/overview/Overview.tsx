@@ -217,6 +217,9 @@ export function OverviewTab({ ticket }: TicketProps) {
   const editing = form === ticket && editor?.key === ticket;
   // In your check Overview reads as a review: what the agent did, the checker, its decisions, then the ticket.
   const inReview = overview?.key === ticket ? overview.in_review : null;
+  // A repo row's Retry after a partly landed merge is the sheet's own Retry (tuq 136).
+  const retryButton = sheet?.view.buttons.find((b) => b.action === "retry_landing");
+  const retryLanding = retryButton && sheet ? () => sheet.actions.press(retryButton) : undefined;
   return (
     // The paste of a file outside a text field is Overview's own (RPT-02); every other key stays with the page.
     <div ref={root} className="overview" data-in-review={inReview !== null || undefined} onPaste={onPaste}>
@@ -260,7 +263,7 @@ export function OverviewTab({ ticket }: TicketProps) {
           </div>
         )}
         {/* A several-repo ticket: the repos it changed, above what the agent did (D1-A, D3-A). */}
-        {overview?.key === ticket && <Repos view={overview.repos} />}
+        {overview?.key === ticket && <Repos view={overview.repos} onRetry={retryLanding} />}
         {/* In Review without a home: what it left outside every repo (tuq 141, frame R-2). */}
         {overview?.key === ticket && <Outside view={overview.outside} />}
         {inReview !== null && (

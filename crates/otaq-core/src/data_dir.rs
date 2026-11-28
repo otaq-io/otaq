@@ -198,6 +198,15 @@ impl DataDir {
         Ok(self.root.join("scratch").join(repo))
     }
 
+    /// The scratch room of a project with several repos (tuq 136, 137; tech spec several-repos, decision 7):
+    /// `scratch/rooms/<PROJECT>`, holding a scratch worktree of every repo laid out as the ticket's room is. Kept out
+    /// of `scratch/<repo-name>`, so it never meets a one-repo scratch worktree (a repo folder `shop` beside the key
+    /// `SHOP` on a disk that ignores case).
+    pub fn scratch_room_path(&self, project_key: &str) -> Result<PathBuf, DataDirError> {
+        let project = path_component(project_key)?;
+        Ok(self.root.join("scratch").join("rooms").join(project))
+    }
+
     /// The folders an older Otaq kept skills in: `skills/` (its copies of imported skills) and `skill-writes/` (where
     /// the Project agent wrote a stage's skill). Otaq keeps no skills any more; the service deletes both once at its
     /// start.

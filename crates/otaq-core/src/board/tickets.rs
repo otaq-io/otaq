@@ -170,12 +170,22 @@ pub struct TicketRepoInfo {
     /// everywhere else, where `files.repos` says which repos changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
+    /// Its work reached its target (`ticket_repos.landed`): merged, or its PR marked merged. With several repos a
+    /// Local merge lands all of them at once, so it shows apart only after the rare partial landing (tuq 136).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landed: bool,
+    /// Approve & merge is preparing this repo now, with the ticket's other changed repos, before any lands (tuq 136):
+    /// the Merging dialog's and the card's "preparing backend, frontend".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preparing: bool,
 }
 
 impl TicketRepoInfo {
     pub fn of(row: &crate::repos::TicketRepo) -> Self {
         Self {
             changed: false,
+            landed: row.landed,
+            preparing: false,
             repo: row.repo_id.clone(),
             name: row.name.clone(),
             base: Base::Branch(row.base_branch.clone().unwrap_or_default()),
@@ -1424,11 +1434,15 @@ impl Board {
                 let row = record.row;
                 let key = key_from_parts(&record.project_key, row.number)
                     .ok_or_else(|| BoardError::NotFound(format!("bad key in ticket {}", row.id)))?;
+                let preparing = self.git_steps().preparing(&row.id);
                 let own_repos: Vec<TicketRepoInfo> = ticket_repos
                     .remove(&row.id)
                     .unwrap_or_default()
                     .iter()
-                    .map(TicketRepoInfo::of)
+                    .map(|r| TicketRepoInfo {
+                        preparing: preparing.contains(&r.repo_id),
+                        ..TicketRepoInfo::of(r)
+                    })
                     .collect();
                 let pr_number = ticket_pr_numbers.remove(&row.id);
                 let mut depends_on: Vec<TicketKey> = deps

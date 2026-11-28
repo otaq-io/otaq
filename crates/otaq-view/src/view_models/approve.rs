@@ -583,8 +583,16 @@ pub fn view(key: &TicketKey, outcome: &LocalMergeOutcome) -> MergeView {
         LocalMergeOutcome::RefusedDirtyCheckout { message } => MergeView::DirtyCheckout {
             message: message.clone(),
         },
-        LocalMergeOutcome::RefusedDiverged { message } => MergeView::Diverged {
+        // A target that moved while it merged, nothing landed: Retry, as after a base that diverged.
+        LocalMergeOutcome::RefusedDiverged { message }
+        | LocalMergeOutcome::TargetMoved { message } => MergeView::Diverged {
             message: message.clone(),
+        },
+        // Rare, several repos: some landed. It is on the ticket (Needs you, Retry), as a hook's refusal is, so the
+        // dialog closes and the toast points there (tuq 136).
+        LocalMergeOutcome::PartlyLanded { left, message, .. } => MergeView::HookRefused {
+            title: format!("{key}: {} didn\u{2019}t land", left.join(", ")),
+            text: message.clone(),
         },
         LocalMergeOutcome::RefusedUncommitted { files, message } => MergeView::Uncommitted {
             message: message.clone(),

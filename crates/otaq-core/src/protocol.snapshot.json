@@ -845,6 +845,7 @@
         "hook_refused",
         "keeps_conflicting",
         "keeps_failing_merge_check",
+        "partly_landed",
         "push_not_landed"
       ]
     },
@@ -4958,6 +4959,22 @@
             }
           }
         },
+        "partly_landed": {
+          "fields": {
+            "landed": {
+              "ty": "Vec<String>",
+              "required": true
+            },
+            "left": {
+              "ty": "Vec<String>",
+              "required": true
+            },
+            "message": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
         "refused_dirty_checkout": {
           "fields": {
             "message": {
@@ -4989,6 +5006,14 @@
         "stopped": {
           "fields": {
             "target": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "target_moved": {
+          "fields": {
+            "message": {
               "ty": "String",
               "required": true
             }
@@ -11724,12 +11749,20 @@
           "ty": "bool",
           "omittable": true
         },
+        "landed": {
+          "ty": "bool",
+          "omittable": true
+        },
         "name": {
           "ty": "String",
           "required": true
         },
         "pr_url": {
           "ty": "Option<String>",
+          "omittable": true
+        },
+        "preparing": {
+          "ty": "bool",
           "omittable": true
         },
         "repo": {

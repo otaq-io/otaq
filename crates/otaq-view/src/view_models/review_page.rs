@@ -348,13 +348,34 @@ fn merging_view(f: &ApproveFacts) -> MergingView {
             .filter(|g| g.step.is_none_or(otaq_core::git::GitStep::stoppable))
             .map(|_| crate::view_models::card::STOP),
         label: "Merging\u{2026}",
-        // Its last step moves the target in the user's folder (and runs their post-merge hook there).
-        note: format!(
+        note: merging_note(f),
+        close: "Close",
+    }
+}
+
+/// The Merging dialog's note. One repo: its last step moves the target in the user's folder (and runs their
+/// post-merge hook there). Several (tuq 136, E4-A): "Preparing backend, frontend. Nothing lands until every repo is
+/// ready, then all land at once."
+fn merging_note(f: &ApproveFacts) -> String {
+    let ticket = f.ticket;
+    let several = crate::view_models::ticket_repos::several(ticket);
+    match crate::view_models::git_progress::repos_words(ticket) {
+        Some(words) if several => {
+            let mut words = words;
+            if let Some(first) = words.get(..1) {
+                words.replace_range(..1, &first.to_uppercase());
+            }
+            format!("{words}. Nothing lands until every repo is ready, then all land at once.")
+        }
+        _ if several => {
+            "Prepares every changed repo first. Nothing lands until every repo is ready, then all land at once."
+                .to_owned()
+        }
+        _ => format!(
             "Works in {}\u{2019}s own scratch worktree; only the last step moves {} in your folder.",
             otaq_core::naming::PRODUCT_NAME,
             f.target
         ),
-        close: "Close",
     }
 }
 
@@ -995,6 +1016,40 @@ mod tests {
         assert!(view.changed.is_none());
         assert!(!view.push_to_pr);
         assert_eq!(view.menu.items[0].title, "Approve & merge into main");
+    }
+
+    /// Several repos (tuq 136, E4-A): the Merging dialog names the repos it prepares, and that nothing lands until all
+    /// are ready.
+    #[test]
+    fn the_merging_dialog_of_several_repos_prepares_them_all_first() {
+        use otaq_core::board::tickets::TicketRepoInfo;
+        let mut t = review_ticket();
+        let repo = |name: &str| TicketRepoInfo {
+            repo: name.into(),
+            name: name.into(),
+            preparing: true,
+            ..Default::default()
+        };
+        t.repos = vec![repo("backend"), repo("frontend")];
+        let all = vec![t.clone()];
+        let before = approve_view(facts(&t, &all, "main", &ApproveCheck::Unchanged));
+        assert_eq!(
+            before.merging.note,
+            "Prepares every changed repo first. Nothing lands until every repo is ready, then all land at once."
+        );
+        t.flags.git = Some(otaq_core::domain::GitProgress {
+            operation: otaq_core::domain::GitOperation::Merge,
+            target: "main".into(),
+            step: Some(otaq_core::git::GitStep::Squash),
+            earlier: Vec::new(),
+            hook: None,
+        });
+        let all = vec![t.clone()];
+        let running = approve_view(facts(&t, &all, "main", &ApproveCheck::Unchanged));
+        assert_eq!(
+            running.merging.note,
+            "Preparing backend, frontend. Nothing lands until every repo is ready, then all land at once."
+        );
     }
 
     /// d0120: without a Merge check the dialog says so once and links to the row; with one it names the command and

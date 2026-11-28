@@ -14,6 +14,9 @@
 //! | --- | --- |
 //! | Working, in any stage | `backend · 5 files · +158 −3` |
 //! | Review | `backend · 5 files · into main` |
+//! | Approve & merge preparing every repo (piece 10, E4-A) | `backend · 5 files · preparing…`, then `landing…` |
+//! | Landed, all at once | `backend · 5 files · merged into main` |
+//! | Rare: some landed, not all (136) | `frontend · 3 files · not landed` with **Retry** |
 //!
 //! **Extending the rows** (pieces 10–13): a later phase is a new [`Phase`] variant, picked in [`phase`] from the
 //! ticket, with its status words in [`status`] ("ready", "merged into main", "PR #12 merged"); per-row facts that
@@ -63,15 +66,32 @@ pub enum Phase {
     Working,
     /// Waiting in your check: where each repo will merge.
     Review,
+    /// Approve & merge prepares every changed repo before any lands (tuq 136), then lands them all.
+    Preparing,
+    /// Merged: every changed repo landed at once; or, rare, some did and the others wait for Retry (136).
+    Delivered,
 }
 
 pub fn phase(ticket: &Ticket) -> Phase {
-    if files_tab::waits_for_you(ticket) {
+    if crate::view_models::git_progress::repos_words(ticket).is_some() {
+        Phase::Preparing
+    } else if crate::view_models::card::not_landed(ticket).is_some()
+        || (ticket.status == otaq_core::domain::Status::Merged
+            && ticket.repos.iter().any(|r| r.landed))
+    {
+        Phase::Delivered
+    } else if files_tab::waits_for_you(ticket) {
         Phase::Review
     } else {
         Phase::Working
     }
 }
+
+/// Retry on a repo a partly landed merge left (E4-A5): Approve & merge again, which lands only what is left.
+pub const RETRY: &str = "Retry";
+pub const PREPARING: &str = "preparing\u{2026}";
+pub const LANDING: &str = "landing\u{2026}";
+pub const NOT_LANDED: &str = "not landed";
 
 /// What the rows are built from: the repos the ticket changed (`files.repos`). Later pieces add what git doesn't say
 /// (PRs, landed) here.
@@ -102,47 +122,99 @@ pub struct RepoRow {
     pub home: Option<String>,
     /// "5 files", "1 file".
     pub files: String,
-    /// The one plain status: "+158 −3" while it works, "into main" in Review.
+    /// The one plain status: "+158 −3" while it works, "into main" in Review, "merged into main" once landed.
     pub status: String,
+    /// "Retry" on a repo a partly landed merge left (tuq 136, E4-A5): the sheet's Retry, which lands what is left.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<String>,
 }
 
 /// The section, or `None`: a one-repo ticket (today's Overview), or one that changed no repo yet.
 pub fn section(ticket: &Ticket, facts: &Facts<'_>) -> Option<ReposSection> {
     let changed = &facts.changed.repos;
-    if !several(ticket) || changed.is_empty() {
+    let phase = phase(ticket);
+    // Once landed, the rows stay though the branches went with the Done cleanup (D1-A4).
+    let landed_gone: Vec<&TicketRepoInfo> = match phase {
+        Phase::Delivered => ticket
+            .repos
+            .iter()
+            .filter(|r| r.landed && !changed.iter().any(|c| c.repo == r.repo))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !several(ticket) || (changed.is_empty() && landed_gone.is_empty()) {
         return None;
     }
-    let phase = phase(ticket);
-    let noun = if changed.len() == 1 { REPO } else { REPOS };
+    let noun = if changed.len() + landed_gone.len() == 1 {
+        REPO
+    } else {
+        REPOS
+    };
     let (heading, hint) = match phase {
         Phase::Working => (
             format!("{noun} \u{b7} {CHANGED_SO_FAR}"),
             Some(ONLY_READ.to_owned()),
         ),
-        Phase::Review => (noun.to_owned(), None),
+        Phase::Review | Phase::Preparing | Phase::Delivered => (noun.to_owned(), None),
     };
+    let mut rows: Vec<RepoRow> = changed.iter().map(|r| row(ticket, r, phase)).collect();
+    rows.extend(landed_gone.into_iter().map(|r| RepoRow {
+        repo: r.repo.clone(),
+        name: r.name.clone(),
+        home: None,
+        files: String::new(),
+        status: merged_into(r.base.branch()),
+        retry: None,
+    }));
     Some(ReposSection {
         heading,
         hint,
-        rows: changed.iter().map(|r| row(r, phase)).collect(),
+        rows,
     })
 }
 
-fn row(repo: &RepoChanges, phase: Phase) -> RepoRow {
+fn row(ticket: &Ticket, repo: &RepoChanges, phase: Phase) -> RepoRow {
+    let info = ticket.repos.iter().find(|r| r.repo == repo.repo);
+    let landed = info.is_some_and(|r| r.landed);
+    let base = &repo.changes.source.base_branch;
+    let (status, retry) = match phase {
+        Phase::Preparing if info.is_some_and(|r| r.preparing) => {
+            let landing = ticket
+                .flags
+                .git
+                .as_ref()
+                .is_some_and(|g| g.step == Some(otaq_core::git::GitStep::MoveTarget));
+            let words = if landing { LANDING } else { PREPARING };
+            (words.to_owned(), None)
+        }
+        Phase::Preparing | Phase::Delivered if landed => (merged_into(base), None),
+        // Retry only while the merge waits for it; while preparing, a repo not landed just isn't being prepared.
+        Phase::Delivered => (NOT_LANDED.to_owned(), Some(RETRY.to_owned())),
+        Phase::Preparing => (NOT_LANDED.to_owned(), None),
+        Phase::Working | Phase::Review => (status(repo, phase), None),
+    };
     RepoRow {
         repo: repo.repo.clone(),
         name: repo.name.clone(),
         home: repo.home.then(|| HOME.to_owned()),
         files: files_label(repo.changes.files.len()),
-        status: status(repo, phase),
+        status,
+        retry,
     }
+}
+
+/// "merged into main".
+fn merged_into(base: &str) -> String {
+    format!("merged into {base}")
 }
 
 /// A row's status in `phase`.
 pub fn status(repo: &RepoChanges, phase: Phase) -> String {
     match phase {
         Phase::Working => counts(repo.changes.added, repo.changes.removed).unwrap_or_default(),
-        Phase::Review => format!("into {}", repo.changes.source.base_branch),
+        Phase::Review | Phase::Preparing => format!("into {}", repo.changes.source.base_branch),
+        Phase::Delivered => merged_into(&repo.changes.source.base_branch),
     }
 }
 
@@ -675,6 +747,110 @@ mod tests {
         let one = super::section(&t, &Facts { changed: &changed }).unwrap();
         assert_eq!(one.heading, "Repo");
         assert_eq!(one.rows.len(), 1);
+    }
+
+    /// Approve & merge across repos (tuq 136, E4-A): every changed repo reads "preparing…", then "landing…", and once
+    /// Done "merged into …" on every row at once, still after the Done cleanup took the branches.
+    #[test]
+    fn approve_and_merge_prepares_every_repo_then_all_read_merged() {
+        use otaq_core::domain::{GitOperation, GitProgress};
+        use otaq_core::git::GitStep;
+        let mut t = three_repos(Status::WaitingForYou);
+        t.repos[0].preparing = true;
+        t.repos[1].preparing = true;
+        t.flags.git = Some(GitProgress {
+            operation: GitOperation::Merge,
+            target: "main".into(),
+            step: Some(GitStep::Squash),
+            earlier: Vec::new(),
+            hook: None,
+        });
+        let changed = backend_and_frontend();
+        let statuses = |t: &Ticket, changed: &TicketRepoChanges| -> Vec<(String, String)> {
+            section(t, &Facts { changed })
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|r| (r.name, r.status))
+                .collect()
+        };
+        assert_eq!(phase(&t), Phase::Preparing);
+        assert_eq!(
+            statuses(&t, &changed),
+            [
+                ("backend".into(), PREPARING.into()),
+                ("frontend".into(), PREPARING.into())
+            ]
+        );
+        t.flags.git.as_mut().unwrap().step = Some(GitStep::MoveTarget);
+        assert_eq!(statuses(&t, &changed)[0].1, LANDING);
+
+        // Done: every repo landed at once.
+        let mut done = three_repos(Status::Merged);
+        done.repos[0].landed = true;
+        done.repos[1].landed = true;
+        assert_eq!(
+            statuses(&done, &changed),
+            [
+                ("backend".into(), "merged into main".into()),
+                ("frontend".into(), "merged into develop".into())
+            ]
+        );
+        // The branches are gone with the Done cleanup: the landed repos still read so.
+        let gone = TicketRepoChanges {
+            key: "SHOP-40".parse::<TicketKey>().unwrap(),
+            repos: Vec::new(),
+            outside: Default::default(),
+        };
+        let rows = section(&done, &Facts { changed: &gone }).unwrap().rows;
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.files.as_str(), r.status.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("backend", "", "merged into main"),
+                ("frontend", "", "merged into develop")
+            ]
+        );
+        assert!(rows.iter().all(|r| r.retry.is_none()));
+    }
+
+    /// Rare (E4-A5): backend landed, frontend didn't. frontend's row reads "not landed" with Retry; no order, no count.
+    #[test]
+    fn a_partly_landed_merge_offers_retry_on_the_repo_left() {
+        let mut t = three_repos(Status::WaitingForYou);
+        t.repos[0].landed = true;
+        t.auto_merge_stop = Some(otaq_core::domain::AutoMergeStop::PartlyLanded);
+        t.signal = Some(otaq_core::board::tickets::AgentSignal {
+            text: Some(
+                "frontend didn\u{2019}t land: develop moved between preparing and landing. Retry lands what\u{2019}s \
+                 left."
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        let changed = backend_and_frontend();
+        assert_eq!(phase(&t), Phase::Delivered);
+        let rows = section(&t, &Facts { changed: &changed }).unwrap().rows;
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.status.as_str(), r.retry.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("backend", "merged into main", None),
+                ("frontend", NOT_LANDED, Some(RETRY))
+            ]
+        );
+        assert_eq!(
+            crate::view_models::card::partly_landed_line(&t).as_deref(),
+            Some("Needs you \u{b7} frontend didn\u{2019}t land")
+        );
+        assert_eq!(
+            crate::view_models::sheet_actions::all_buttons(&t)
+                .first()
+                .map(|(a, _)| *a),
+            Some(crate::view_models::sheet_actions::Action::RetryLanding)
+        );
     }
 
     #[test]

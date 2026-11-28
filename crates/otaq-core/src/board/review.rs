@@ -616,6 +616,52 @@ impl Board {
         }
         Ok(())
     }
+
+    /// [`Self::record_otaq_update`] in one repo of a ticket with several: its branch there moved from `old_head` to
+    /// `new_head` (the target merged into it while preparing a merge, tuq 136).
+    pub async fn record_otaq_update_in(
+        &self,
+        ticket_id: &str,
+        repo_id: &str,
+        old_head: &str,
+        new_head: &str,
+    ) -> Result<(), BoardError> {
+        if old_head == new_head {
+            return Ok(());
+        }
+        let Some(row) = crate::repos::tickets::row(self.store.pool(), ticket_id, repo_id).await?
+        else {
+            return Ok(());
+        };
+        let git = self.git()?;
+        let repo = Path::new(&row.path);
+        let fields = [
+            (
+                row.review_head_sha.as_deref(),
+                crate::repos::tickets::Field::ReviewHead,
+            ),
+            (
+                row.approved_sha.as_deref(),
+                crate::repos::tickets::Field::Approved,
+            ),
+        ];
+        for (seen, field) in fields {
+            if let Some(seen) = seen
+                && let Some(moved_to) = followed(git, repo, seen, old_head, new_head).await?
+            {
+                crate::repos::tickets::set_if(
+                    self.store.pool(),
+                    ticket_id,
+                    repo_id,
+                    field,
+                    Some(&moved_to),
+                    seen,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Where `seen` (a commit the user looked at on the branch: the reviewed head, the approved one) went when Otaq moved

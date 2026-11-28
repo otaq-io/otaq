@@ -91,3 +91,33 @@ describe("the Repos section", () => {
     expect(host.innerHTML).toBe("");
   });
 });
+
+describe("the Repos section while a merge lands every repo or none", () => {
+  it("reads merged on every row at once, and after the rare partial landing offers Retry on the repo left", () => {
+    let retried = 0;
+    const view: TicketReposSection = {
+      heading: "Repos",
+      hint: null,
+      rows: [
+        { repo: "r1", name: "backend", home: null, files: "5 files", status: "merged into main" },
+        { repo: "r2", name: "frontend", home: null, files: "3 files", status: "not landed", retry: "Retry" },
+      ],
+    };
+    act(() => {
+      root.render(createElement(Repos, { view, onRetry: () => (retried += 1) }));
+    });
+    expect(rows()).toEqual([
+      ["backend", "5 files", "merged into main"],
+      ["frontend", "3 files", "not landed", "Retry"],
+    ]);
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Retry"]);
+    expect(buttons[0]?.closest(".overview-repo")?.getAttribute("data-repo")).toBe("r2");
+    act(() => {
+      buttons[0]?.click();
+    });
+    expect(retried).toBe(1);
+    // No order and no count of landed repos (tuq 136).
+    expect(host.textContent).not.toMatch(/of 2|1 of|left/);
+  });
+});

@@ -32,6 +32,8 @@ pub struct GitSteps {
 struct Operation {
     operation: GitOperation,
     target: String,
+    /// The ids of the repos a merge of a ticket with several prepares, then lands (tuq 136); empty for one repo.
+    repos: Vec<String>,
     watch: GitWatch,
 }
 
@@ -44,12 +46,25 @@ impl GitSteps {
     /// Marks `ticket` as running `operation` (into or from `target`) until the returned guard is dropped. The guard's
     /// [`Running::watch`] is the one its `git` reports to.
     pub(crate) fn begin(&self, ticket: &Ticket, operation: GitOperation, target: &str) -> Running {
+        self.begin_repos(ticket, operation, target, Vec::new())
+    }
+
+    /// [`Self::begin`] for a merge across several repos: `repos` (their ids) read as preparing on the ticket
+    /// ([`Self::preparing`]) until it ends.
+    pub(crate) fn begin_repos(
+        &self,
+        ticket: &Ticket,
+        operation: GitOperation,
+        target: &str,
+        repos: Vec<String>,
+    ) -> Running {
         let watch = GitWatch::new();
         self.running.lock().expect("git steps").insert(
             ticket.id.clone(),
             Operation {
                 operation,
                 target: target.to_owned(),
+                repos,
                 watch: watch.clone(),
             },
         );
@@ -83,6 +98,16 @@ impl GitSteps {
     /// none, or is on a step that can't be stopped (the target branch's move, once the merge has landed).
     pub fn stop(&self, ticket_id: &str) -> bool {
         self.watch(ticket_id).is_some_and(|watch| watch.stop())
+    }
+
+    /// The ids of the repos the merge the ticket with this id runs now prepares and lands, when it has several.
+    pub fn preparing(&self, ticket_id: &str) -> Vec<String> {
+        self.running
+            .lock()
+            .expect("git steps")
+            .get(ticket_id)
+            .map(|op| op.repos.clone())
+            .unwrap_or_default()
     }
 
     /// Where the operation the ticket with this id runs now is, if it runs one.

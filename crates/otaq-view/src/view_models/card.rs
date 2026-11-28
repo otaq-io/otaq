@@ -839,7 +839,7 @@ fn status_part(ticket: &Ticket, status: Status, x: &CardExtras, now_ms: i64) -> 
     // Approve & merge or a start running its git steps: the step git is really on, and the hook that runs and for how
     // long, whether the Merging dialog is open or not.
     if let Some(git) = &flags.git {
-        let line = crate::view_models::git_progress::card_line(git, now_ms);
+        let line = crate::view_models::git_progress::ticket_line(ticket, git, now_ms);
         return Some(match git.operation {
             otaq_core::domain::GitOperation::Merge => Part::flag(
                 flag(R::Busy, MERGING, &line, Legend::Validating).colored(Palette::Working),
@@ -1096,6 +1096,8 @@ fn status_part(ticket: &Ticket, status: Status, x: &CardExtras, now_ms: i64) -> 
                 Some(AutoMergeStop::HookRefused) => {
                     ("Needs you".to_owned(), "Hook refused the merge")
                 }
+                // Rare, several repos: some landed and the rest didn't; Retry lands what's left (tuq 136).
+                Some(AutoMergeStop::PartlyLanded) => ("Needs you".to_owned(), "Didn\u{2019}t land"),
                 _ => (format!("Conflicts \u{d7}{n}"), "Keeps conflicting"),
             };
             Part::flag(
@@ -2510,6 +2512,39 @@ pub fn hook_refusal(ticket: &Ticket) -> Option<&otaq_core::git::RefusedHook> {
 /// "Needs you · commit-msg hook refused the merge": the card's line while a hook's refusal waits for the user.
 pub fn hook_refusal_line(ticket: &Ticket) -> Option<String> {
     hook_refusal(ticket).map(|r| format!("Needs you \u{b7} {}", r.line()))
+}
+
+/// The repos a partly landed merge left (tuq 136): those of the ticket not landed, when the ticket stopped so;
+/// `None` otherwise.
+pub fn not_landed(ticket: &Ticket) -> Option<Vec<&str>> {
+    if ticket.stopped_in_place() != Some(otaq_core::domain::AutoMergeStop::PartlyLanded) {
+        return None;
+    }
+    let landed = ticket.repos.iter().filter(|r| r.landed).count();
+    // The stop's own words name the repos that didn't land: "frontend didn’t land: …".
+    let named = ticket
+        .signal
+        .as_ref()
+        .and_then(|s| s.text.as_deref())
+        .and_then(|t| t.split_once(" didn\u{2019}t land"))
+        .map(|(repos, _)| repos.split(", ").collect::<Vec<_>>());
+    Some(named.unwrap_or_else(|| {
+        ticket
+            .repos
+            .iter()
+            .filter(|r| !r.landed && landed > 0)
+            .map(|r| r.name.as_str())
+            .collect()
+    }))
+}
+
+/// "Needs you · frontend didn't land" (E4-A5): a merge that landed some repos and not these.
+pub fn partly_landed_line(ticket: &Ticket) -> Option<String> {
+    let left = not_landed(ticket)?;
+    Some(format!(
+        "Needs you \u{b7} {} didn\u{2019}t land",
+        left.join(", ")
+    ))
 }
 
 /// The hook refused one of the PR's commit messages (Approve & open PR), not a step of the merge: the way on is the PR

@@ -276,6 +276,35 @@ pub fn helper_room(
     Ok(Room { root, repos })
 }
 
+/// The scratch room a Local merge of a ticket with several repos prepares in (tuq 136, 137; tech spec decision 7):
+/// `scratch/rooms/<PROJECT>/`, one scratch worktree per repo of the ticket's room, each where it sits in the ticket's
+/// room (the home's at the root, holding the others), so a repo's Merge check finds the others where its agent did.
+/// Shared by the project's tickets: merges run one at a time. The rows are the ticket's.
+pub fn scratch_room(
+    data: &DataDir,
+    project: &Project,
+    ticket: &Room,
+) -> Result<Room, DataDirError> {
+    let root = data.scratch_room_path(&project.key)?;
+    let repos = ticket
+        .repos
+        .iter()
+        .map(|in_ticket| {
+            let worktree = match in_ticket.worktree.strip_prefix(&ticket.root) {
+                Ok(rel) if rel.as_os_str().is_empty() => root.clone(),
+                Ok(rel) => root.join(rel),
+                Err(_) => root.join(&in_ticket.repo.name),
+            };
+            RoomRepo {
+                repo: in_ticket.repo.clone(),
+                worktree,
+                row: in_ticket.row.clone(),
+            }
+        })
+        .collect();
+    Ok(Room { root, repos })
+}
+
 /// A repo the project no longer lists, as the ticket's row in it knows it: its name, checkout and base.
 fn removed_repo(project: &Project, row: &TicketRepo) -> Repo {
     let mut repo = Repo::unsaved(

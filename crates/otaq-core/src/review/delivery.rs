@@ -189,6 +189,17 @@ impl Review {
             }
             // Stopped already, waiting To deliver with the refusal on it, as after the user's click.
             LocalMergeOutcome::HookRefused { .. } => Delivered::Stopped(AutoMergeStop::HookRefused),
+            // Some repos landed and the rest didn't: stopped already, To deliver with Retry on it (tuq 136).
+            LocalMergeOutcome::PartlyLanded { .. } => {
+                Delivered::Stopped(AutoMergeStop::PartlyLanded)
+            }
+            // A target moved while it merged, nothing landed: stopped as a base that moved is, Retry merge.
+            LocalMergeOutcome::TargetMoved { message } => {
+                board
+                    .delivery_stopped(&ticket.id, AutoMergeStop::BaseDiverged, &message, false)
+                    .await?;
+                Delivered::Stopped(AutoMergeStop::BaseDiverged)
+            }
             LocalMergeOutcome::RefusedUncommitted { message, .. } => {
                 tracing::warn!(ticket = %ticket.key, %message, "not merged automatically");
                 Delivered::Left
@@ -221,7 +232,15 @@ impl Review {
         actor: &Actor,
     ) -> Result<Delivered, BoardError> {
         let board = &self.inner.board;
-        let body = merge_check_failed(&failed.command, &failed.target, failed.exit);
+        let body = match &failed.repo {
+            Some(repo) => crate::domain::validation::merge_check_failed_in(
+                repo,
+                &failed.command,
+                &failed.target,
+                failed.exit,
+            ),
+            None => merge_check_failed(&failed.command, &failed.target, failed.exit),
+        };
         let report = match capped_output(&failed.output) {
             Ok(path) => vec![ReportSource::Path(path)],
             Err(e) => {

@@ -36,6 +36,7 @@ pub mod merge_into;
 pub mod park;
 pub mod pr_state;
 pub mod resume;
+mod several;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -181,6 +182,18 @@ pub enum LocalMergeOutcome {
         hook: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<crate::git::GitStep>,
+        message: String,
+    },
+    /// Everything was prepared, but a target moved (or its checkout changed) before it could land, and nothing had
+    /// landed yet: nothing was merged, the ticket stays where it was, and merging again prepares the new target in.
+    /// "main moved in shop-web while it was merging. Retry."
+    TargetMoved { message: String },
+    /// Rare, with several repos (tuq 136): every changed repo was prepared and `landed` landed, but `left` didn't (a
+    /// target moved between preparing and landing). The landed repos stay landed; the ticket stays where it was with
+    /// Needs you and `message`, and Retry prepares and lands only `left`.
+    PartlyLanded {
+        landed: Vec<String>,
+        left: Vec<String>,
         message: String,
     },
 }
@@ -456,6 +469,20 @@ impl Review {
         }
         let target = board.merge_target(&ticket).await?;
         let project = board.project(ticket.key.project.as_str()).await?;
+        // Several repos: every changed one is prepared before any target moves (tuq 136).
+        let room = crate::repos::room::ticket_room(
+            board.store().pool(),
+            &inner.data,
+            &project,
+            &ticket.id,
+            &ticket.key.to_string(),
+        )
+        .await?;
+        if room.repos.len() > 1 {
+            return self
+                .merge_repos(&ticket, &project, &room, message, actor)
+                .await;
+        }
         let repo = PathBuf::from(&project.one_repo().path);
         let repo_name = repo
             .file_name()
@@ -489,6 +516,7 @@ impl Review {
                 &settings,
                 &ticket,
                 command,
+                true,
             )
         });
         let recheck = board.merge_check_due(&ticket.id).await?;
@@ -638,6 +666,7 @@ impl Review {
                 let command = command.unwrap_or_default();
                 let tail = merge_check::output_tail(&output);
                 failed = Some(CheckFailure {
+                    repo: None,
                     target: target.target.clone(),
                     command: command.clone(),
                     exit,
@@ -653,6 +682,7 @@ impl Review {
             MergeOutcome::CheckStopped => LocalMergeOutcome::CheckStopped {
                 target: target.target,
             },
+            MergeOutcome::TargetMoved { message } => LocalMergeOutcome::TargetMoved { message },
         };
         Ok(Merge { outcome, failed })
     }
@@ -862,6 +892,8 @@ impl From<LocalMergeOutcome> for Merge {
 
 /// A failed Merge check (d0120): the file holding its output.
 pub(crate) struct CheckFailure {
+    /// The repo whose check failed, when the ticket has several (tuq 137): named in the comment.
+    pub(crate) repo: Option<String>,
     pub(crate) target: String,
     pub(crate) command: String,
     pub(crate) exit: Option<i32>,

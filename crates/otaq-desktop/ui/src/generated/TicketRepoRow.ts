@@ -17,6 +17,10 @@ home: string | null,
  */
 files: string, 
 /**
- * The one plain status: "+158 −3" while it works, "into main" in Review.
+ * The one plain status: "+158 −3" while it works, "into main" in Review, "merged into main" once landed.
  */
-status: string, };
+status: string, 
+/**
+ * "Retry" on a repo a partly landed merge left (tuq 136, E4-A5): the sheet's Retry, which lands what is left.
+ */
+retry?: string, };

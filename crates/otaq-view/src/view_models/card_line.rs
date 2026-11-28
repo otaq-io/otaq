@@ -129,7 +129,7 @@ pub fn git_words(ticket: &Ticket, now_ms: i64) -> Option<Words> {
     }
     let git = ticket.flags.git.as_ref()?;
     plain(
-        crate::view_models::git_progress::card_line(git, now_ms),
+        crate::view_models::git_progress::ticket_line(ticket, git, now_ms),
         Palette::Working,
     )
 }
@@ -305,6 +305,10 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         // A project's git hook refused Approve & merge: "Needs you · commit-msg hook refused the merge" (its output
         // and the way on are the sheet's).
         Status::DeliveryStopped if let Some(line) = super::card::hook_refusal_line(ticket) => {
+            asks(line)
+        }
+        // Rare, several repos: some landed, the rest didn't. "Needs you · frontend didn't land" (tuq 136, E4-A5).
+        Status::DeliveryStopped if let Some(line) = super::card::partly_landed_line(ticket) => {
             asks(line)
         }
         Status::DeliveryStopped => broke(match ticket.auto_merge_stop {

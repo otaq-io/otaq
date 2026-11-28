@@ -84,6 +84,9 @@ pub enum Action {
     EditPrMessages,
     /// The delivery's agent reported a push the remote doesn't have: Push to PR again, which only pushes.
     RetryPush,
+    /// Rare, several repos (tuq 136): some repos landed and the rest didn't. The Approve & merge confirmation
+    /// again, which prepares and lands only what is left.
+    RetryLanding,
     /// A model the tool refused (AGT-05: Start failed, or a check's No result on the model): Edit flow… on that
     /// stage, as the card's (UX-65: the stage says who does it; it replaced Open agent…, d0108 second gap review rule 7).
     EditFlow,
@@ -149,6 +152,7 @@ impl Action {
             Self::EditMessage => "Edit message and retry",
             Self::EditPrMessages => "Edit messages and retry",
             Self::RetryPush => "Retry push",
+            Self::RetryLanding => "Retry",
             Self::EditFlow => crate::view_models::card::EDIT_FLOW,
             Self::StopMergeCheck | Self::StopGitStep => crate::view_models::card::STOP,
         }
@@ -164,9 +168,11 @@ impl Action {
             | Self::AnswerValidator => IconName::SquareTerminal,
             // *Action bar · every state → Validation failed 3 times, … ended without a result, Auto-merge stopped*.
             Self::MoveOnAnyway | Self::MoveToReview => IconName::Eye,
-            Self::AnotherRound | Self::RetryValidation | Self::RetryMerge | Self::RetryPush => {
-                IconName::RotateCcw
-            }
+            Self::AnotherRound
+            | Self::RetryValidation
+            | Self::RetryMerge
+            | Self::RetryPush
+            | Self::RetryLanding => IconName::RotateCcw,
             Self::EditMessage | Self::EditPrMessages => IconName::Pencil,
             Self::AnswerAgent => IconName::MessageSquare,
             Self::SendAgain => IconName::Send,
@@ -219,7 +225,8 @@ impl Action {
             | Self::MoveToReview
             | Self::EditMessage
             | Self::EditPrMessages
-            | Self::RetryPush => None,
+            | Self::RetryPush
+            | Self::RetryLanding => None,
         }
     }
 }
@@ -302,6 +309,7 @@ pub fn all_buttons_in(ticket: &Ticket, custom: bool, skippable: bool) -> Vec<(Ac
     if let Some(stop) = ticket.stopped_in_place() {
         let retry = match stop {
             otaq_core::domain::AutoMergeStop::PushNotLanded => A::RetryPush,
+            otaq_core::domain::AutoMergeStop::PartlyLanded => A::RetryLanding,
             _ if card::refused_pr_message(ticket) => A::EditPrMessages,
             _ => A::EditMessage,
         };
