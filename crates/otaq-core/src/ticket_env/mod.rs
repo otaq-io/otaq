@@ -206,13 +206,17 @@ impl TicketEnv {
             .work
             .map(|w| w.build_state)
             .unwrap_or_default();
+        let git = board.project_git(&project.key).await?;
         if state == BuildState::Present {
-            // Each repo's build into that repo's stock (warm keyed by project and repo).
-            for in_room in &room.repos {
-                let Some(in_repo) = project.for_repo(&in_room.repo.id) else {
+            // Each repo's build into that repo's stock (warm keyed by project and repo), and its worktree removed
+            // right after, inside ones first: a home's gitignored files include the repos' worktrees inside it (its
+            // `info/exclude` lists them), so keeping the home's build while they are there would move their folders
+            // into its stock and leave their repos with a prunable worktree and the branch checked out.
+            for in_room in room.removal_order() {
+                if !in_room.worktree.is_dir() {
                     continue;
-                };
-                if in_room.worktree.is_dir() {
+                }
+                if let Some(in_repo) = project.for_repo(&in_room.repo.id) {
                     crate::warm::keep::keep(
                         board,
                         &self.0.warm,
@@ -222,11 +226,18 @@ impl TicketEnv {
                     )
                     .await;
                 }
+                if !room.is_one_repo() {
+                    crate::review::finish::remove_worktree(
+                        &git,
+                        std::path::Path::new(&in_room.repo.path),
+                        &in_room.worktree,
+                    )
+                    .await?;
+                }
             }
         } else {
             tracing::debug!(ticket = %ticket.key, state = state.as_str(), "the build was freed: nothing to keep");
         }
-        let git = board.project_git(&project.key).await?;
         crate::review::finish::remove_room(&git, board, &self.0.data, &ticket.id, room).await?;
         sqlx::query(
             "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL WHERE id = ?",

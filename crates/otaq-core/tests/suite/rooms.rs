@@ -461,3 +461,68 @@ async fn closing_removes_the_worktree_of_a_repo_removed_meanwhile() {
     assert_eq!(git(&backend, &["worktree", "list"]).lines().count(), 1);
     assert!(!has_branch(&backend, "otaq/SHOP-1"));
 }
+
+/// Done in a project with a home, its builds kept (warm builds on): each repo's build is kept and its worktree
+/// removed inside ones first, so the home's build never takes the worktrees of the repos inside it (its git ignores
+/// them). Every repo's `git worktree list` is back to its own checkout alone, nothing prunable, and the ticket's
+/// branch is checked out nowhere.
+#[tokio::test]
+async fn done_with_a_home_and_kept_builds_leaves_no_worktree_record_in_any_repo() {
+    let world = world().await;
+    let w = &world.w;
+    let home = w.repos.repo("shop", 1);
+    let backend = w.repos.repo("shop/backend", 1);
+    let frontend = w.repos.repo("shop/frontend", 1);
+    let project = world.project(&home, &[&backend, &frontend]).await;
+    sqlx::query("UPDATE project_repos SET home = TRUE WHERE project_id = ? AND name = 'shop'")
+        .bind(&project)
+        .execute(w.board.store().pool())
+        .await
+        .unwrap();
+    for repo in otaq_core::repos::list(w.board.store().pool(), &project)
+        .await
+        .unwrap()
+    {
+        let settings = RepoSettings {
+            warm_builds: true,
+            ..RepoSettings::default()
+        };
+        otaq_core::repos::set_settings(w.board.store().pool(), &repo.id, &settings)
+            .await
+            .unwrap();
+    }
+    let t = w.create("SHOP", "Coupons").await;
+    world.start(&t).await;
+    let root = canonical(&w.data.root().join("rooms/SHOP/SHOP-1"));
+    assert!(root.join("backend").is_dir() && root.join("frontend").is_dir());
+    // A build in the inside repo, gitignored there, and work on its branch.
+    let inside = root.join("backend");
+    std::fs::write(inside.join(".gitignore"), "dist/\n").unwrap();
+    git(&inside, &["add", ".gitignore"]);
+    git(&inside, &["commit", "--quiet", "-m", "ignore dist"]);
+    std::fs::create_dir_all(inside.join("dist")).unwrap();
+    std::fs::write(inside.join("dist/app.js"), "built\n").unwrap();
+
+    w.review.close("SHOP-1", true, &me()).await.unwrap();
+    assert!(!root.exists(), "the room is gone");
+    for (name, repo) in [
+        ("shop", &home),
+        ("backend", &backend),
+        ("frontend", &frontend),
+    ] {
+        let list = git(repo, &["worktree", "list", "--porcelain"]);
+        assert!(!list.contains("rooms/SHOP/SHOP-1"), "{name}: {list}");
+        assert!(!list.contains("prunable"), "{name}: {list}");
+        assert_eq!(
+            list.lines().filter(|l| l.starts_with("worktree ")).count(),
+            1,
+            "{name}: {list}"
+        );
+    }
+    assert!(
+        has_branch(&backend, "otaq/SHOP-1"),
+        "backend's work stays on its branch"
+    );
+    // Checked out nowhere: it can be deleted.
+    git(&backend, &["branch", "-D", "otaq/SHOP-1"]);
+}

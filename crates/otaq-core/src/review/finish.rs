@@ -235,8 +235,26 @@ pub(crate) async fn remove_room(
         }
     }
     crate::repos::room::remove_room_folder(data, room);
+    prune_room(git, room).await;
     drop_unchanged_branches(git, board, ticket_id, room).await;
     Ok(())
+}
+
+/// In a several-repo room, `git worktree prune` in each repo once the room is gone: a worktree whose folder went
+/// before its repo removed it (a crash, a folder deleted by hand) leaves no prunable record, and its branch no longer
+/// shows as checked out. A one-repo room is removed as today. Never fails: a prune that fails is logged.
+async fn prune_room(git: &crate::git::Git, room: &crate::repos::room::Room) {
+    if room.is_one_repo() {
+        return;
+    }
+    for in_room in &room.repos {
+        if let Err(e) = git
+            .run(Path::new(&in_room.repo.path), &["worktree", "prune"])
+            .await
+        {
+            tracing::warn!(repo = %in_room.repo.name, error = %e, "can't prune the room's worktree records");
+        }
+    }
 }
 
 /// In a several-repo room, deletes the ticket's branch in each repo it never committed on (still at the ticket's
