@@ -1,5 +1,5 @@
 {
-  "protocol_version": 15,
+  "protocol_version": 16,
   "root": "crate::protocol::Message",
   "types": {
     "ActiveLimit": {
@@ -2939,6 +2939,7 @@
         "merged_automatically",
         "merged_in",
         "merged_into",
+        "merged_locally",
         "moved",
         "noyan_change_undone",
         "parked",
@@ -4907,6 +4908,10 @@
             "output": {
               "ty": "String"
             },
+            "repo": {
+              "ty": "Option<String>",
+              "omittable": true
+            },
             "target": {
               "ty": "String",
               "required": true
@@ -4959,6 +4964,10 @@
               "ty": "Option<HookChanges>",
               "omittable": true
             },
+            "repos": {
+              "ty": "Vec<MergedRepo>",
+              "omittable": true
+            },
             "started": {
               "ty": "Vec<TicketKey>",
               "omittable": true
@@ -4977,6 +4986,22 @@
           "fields": {
             "has": {
               "ty": "Identity",
+              "required": true
+            },
+            "repo": {
+              "ty": "Option<String>",
+              "omittable": true
+            }
+          }
+        },
+        "nothing_to_merge": {
+          "fields": {
+            "started": {
+              "ty": "Vec<TicketKey>",
+              "omittable": true
+            },
+            "ticket": {
+              "ty": "Ticket",
               "required": true
             }
           }
@@ -5255,6 +5280,10 @@
           "ty": "Option<String>",
           "omittable": true
         },
+        "repos": {
+          "ty": "Vec<RepoCommits>",
+          "omittable": true
+        },
         "target": {
           "ty": "String",
           "required": true
@@ -5310,6 +5339,23 @@
           "required": true
         },
         "title": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "MergedRepo": {
+      "kind": "struct",
+      "fields": {
+        "commit": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "target": {
           "ty": "String",
           "required": true
         }
@@ -8483,6 +8529,27 @@
         }
       }
     },
+    "RepoCommits": {
+      "kind": "struct",
+      "fields": {
+        "commits": {
+          "ty": "u32",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "repo_id": {
+          "ty": "String",
+          "required": true
+        },
+        "target": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoHomeParams": {
       "kind": "struct",
       "fields": {
@@ -8571,11 +8638,36 @@
         }
       }
     },
+    "RepoMergeStep": {
+      "kind": "enum",
+      "variants": {
+        "checking": {},
+        "landed": {},
+        "landing": {},
+        "preparing": {},
+        "ready": {}
+      }
+    },
     "RepoPrFeedback": {
       "kind": "struct",
       "fields": {
         "..feedback": {
           "ty": "PrFeedback",
+          "attrs": [
+            "flatten"
+          ]
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoRemoteWarning": {
+      "kind": "struct",
+      "fields": {
+        "..warning": {
+          "ty": "RemoteWarning",
           "attrs": [
             "flatten"
           ]
@@ -11877,6 +11969,10 @@
           "ty": "bool",
           "omittable": true
         },
+        "merge_step": {
+          "ty": "Option<RepoMergeStep>",
+          "omittable": true
+        },
         "name": {
           "ty": "String",
           "required": true
@@ -11891,10 +11987,6 @@
         },
         "pr_url": {
           "ty": "Option<String>",
-          "omittable": true
-        },
-        "preparing": {
-          "ty": "bool",
           "omittable": true
         },
         "repo": {
@@ -13188,6 +13280,10 @@
         },
         "remote_warning": {
           "ty": "Option<RemoteWarning>",
+          "omittable": true
+        },
+        "remote_warnings": {
+          "ty": "Vec<RepoRemoteWarning>",
           "omittable": true
         },
         "resource_name": {

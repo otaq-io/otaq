@@ -94,6 +94,7 @@ async fn a_combination_that_fails_the_check_is_not_merged_and_goes_back_to_the_a
             command: "sh test.sh".into(),
             exit: Some(1),
             output: "card.ts\nFAIL: emerald is used".into(),
+            repo: None,
         },
         "the dialog has what the check printed"
     );

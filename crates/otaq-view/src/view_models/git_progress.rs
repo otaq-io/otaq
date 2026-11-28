@@ -92,14 +92,20 @@ pub fn repos_words(ticket: &otaq_core::board::tickets::Ticket) -> Option<String>
     let names: Vec<&str> = ticket
         .repos
         .iter()
-        .filter(|r| r.preparing)
+        .filter(|r| r.merge_step.is_some())
         .map(|r| r.name.as_str())
         .collect();
     if names.is_empty() {
         return None;
     }
+    use otaq_core::domain::RepoMergeStep as Step;
+    let landing = ticket
+        .repos
+        .iter()
+        .any(|r| matches!(r.merge_step, Some(Step::Landing | Step::Landed)));
     let verb = match progress.step {
         Some(GitStep::MoveTarget) => "landing",
+        _ if landing => "landing",
         _ => "preparing",
     };
     Some(format!("{verb} {}", names.join(", ")))
@@ -182,7 +188,7 @@ mod tests {
         let repo = |name: &str, preparing: bool| TicketRepoInfo {
             repo: name.into(),
             name: name.into(),
-            preparing,
+            merge_step: preparing.then_some(otaq_core::domain::RepoMergeStep::Preparing),
             ..Default::default()
         };
         t.repos = vec![

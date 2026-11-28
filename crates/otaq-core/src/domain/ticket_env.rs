@@ -71,6 +71,16 @@ pub struct RemoteWarning {
     pub reason: String,
 }
 
+/// One repo's [`RemoteWarning`] on a ticket with several repos (tuq 136): each repo fetches its own remote, so each
+/// that couldn't is named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRemoteWarning {
+    /// The repo's name: `frontend`.
+    pub repo: String,
+    #[serde(flatten)]
+    pub warning: RemoteWarning,
+}
+
 /// What went on without the remote (d0121).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

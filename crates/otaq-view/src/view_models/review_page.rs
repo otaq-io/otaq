@@ -555,47 +555,77 @@ pub fn merged_toasts(
     outcome: &LocalMergeOutcome,
     tickets: &[Ticket],
 ) -> Vec<ToastText> {
+    // No repo of a several-repo ticket changed (tuq 136): it ended Done · nothing to merge.
+    if let LocalMergeOutcome::NothingToMerge { started, .. } = outcome {
+        let mut toasts = finished_toasts(key, ap::NOTHING_CHANGED_IN_ANY_REPO, started);
+        toasts[0].title = ap::nothing_to_merge_title(key);
+        return toasts;
+    }
     let LocalMergeOutcome::Merged {
         ticket,
         target,
         commit,
+        repos,
         started,
         hook_changed,
     } = outcome
     else {
         return Vec::new();
     };
+    let into = ap::landed_into(target, repos);
     // A hook changed what landed: said in the merged toast itself ("· Your pre-commit hook changed 2 files"), its
     // Show changes from `merged_toast_link`. Nothing extra otherwise.
+    let squashed = ap::squashed_in(commit, repos);
     let text = match hook_changed {
-        Some(changes) => format!("{} \u{b7} {}", ap::squashed_as(commit), changes.sentence()),
-        None => ap::squashed_as(commit),
+        Some(changes) => format!("{squashed} \u{b7} {}", changes.sentence()),
+        None => squashed,
     };
     let mut toasts = vec![ToastText {
-        title: ap::merged_title(key, target),
+        title: ap::merged_title(key, &into),
         text: Some(text),
     }];
-    if let Some(warning) = ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.remote_warning.as_ref())
-        .filter(|w| w.went_on == otaq_core::domain::WentOn::Merged)
-    {
-        toasts.push(ToastText {
-            title: crate::view_models::card::remote_warning_text(warning),
-            text: Some(warning.reason.clone()),
-        });
+    let work = ticket.work.as_ref();
+    let several = work.map_or(&[][..], |w| w.remote_warnings.as_slice());
+    if several.is_empty() {
+        if let Some(warning) = work
+            .and_then(|w| w.remote_warning.as_ref())
+            .filter(|w| w.went_on == otaq_core::domain::WentOn::Merged)
+        {
+            toasts.push(ToastText {
+                title: crate::view_models::card::remote_warning_text(warning),
+                text: Some(warning.reason.clone()),
+            });
+        }
+    } else {
+        // Several repos: each repo whose fetch failed, named (tuq 136).
+        for w in several
+            .iter()
+            .filter(|w| w.warning.went_on == otaq_core::domain::WentOn::Merged)
+        {
+            toasts.push(ToastText {
+                title: format!(
+                    "{}: {}",
+                    w.repo,
+                    crate::view_models::card::remote_warning_text(&w.warning)
+                ),
+                text: Some(w.warning.reason.clone()),
+            });
+        }
     }
     match started.as_slice() {
         [] => {}
         [one] => toasts.push(ToastText {
             title: format!("{one} started \u{b7} all dependencies merged"),
             text: tickets.iter().find(|t| &t.key == one).map(|t| {
-                format!(
-                    "{} branched from {target} at {}",
-                    t.title,
-                    ap::short(commit)
-                )
+                if repos.is_empty() {
+                    format!(
+                        "{} branched from {target} at {}",
+                        t.title,
+                        ap::short(commit)
+                    )
+                } else {
+                    format!("{} branched from {into}", t.title)
+                }
             }),
         }),
         many => toasts.push(ToastText {
@@ -683,6 +713,16 @@ pub fn merge_failed_text(message: &str) -> String {
 /// as today. A several-repo ticket names its conflicting files from the room's root (`frontend/profile.js`, piece
 /// 10), so the worktree is the conflicting repo's, the innermost one holding the files; a failed Merge check (no
 /// files) or files that fit no repo point at the room's root, where the agent works.
+/// The worktree of a several-repo ticket's repo `name`, the home shortened.
+fn repo_worktree(ticket: &Ticket, name: &str) -> Option<String> {
+    ticket
+        .repos
+        .iter()
+        .find(|r| r.name == name)
+        .and_then(|r| r.worktree.as_deref())
+        .map(crate::shell::tilde)
+}
+
 fn conflict_worktree(ticket: &Ticket, files: &[String]) -> Option<String> {
     use std::path::Path;
     if ticket.repos.len() < 2 {
@@ -731,13 +771,18 @@ pub fn merge_result(
             title,
             text,
             output,
+            repo,
         } => MergeResult::Conflict {
             title,
             text,
             files: Vec::new(),
             output: Some(output).filter(|o| !o.is_empty()),
             help: ap::check_failed_help(key, target),
-            worktree: conflict_worktree(ticket, &[]),
+            // Several repos: the worktree of the repo whose check failed, where it is fixed.
+            worktree: match repo.as_deref().and_then(|name| repo_worktree(ticket, name)) {
+                Some(worktree) => Some(worktree),
+                None => conflict_worktree(ticket, &[]),
+            },
             close: "Close",
         },
         MergeView::CheckStopped { message } => MergeResult::Stopped {
@@ -772,8 +817,16 @@ pub fn merge_result(
                 text: Some(text),
             },
         },
-        MergeView::NeedsIdentity { has } => MergeResult::Identity {
-            form: crate::view_models::git_identity::form(&has),
+        MergeView::NeedsIdentity { has, repo } => MergeResult::Identity {
+            form: {
+                let mut form = crate::view_models::git_identity::form(&has);
+                // Several repos: the repo where git has none (its own git settings may set them).
+                if let Some(repo) = repo {
+                    form.title =
+                        format!("git doesn\u{2019}t know your name and email in {repo} yet");
+                }
+                form
+            },
             merge: "Save and merge",
             cancel: "Cancel",
         },
@@ -982,6 +1035,7 @@ mod tests {
                 name: Some("Ada".into()),
                 email: None,
             },
+            repo: None,
         };
         let MergeResult::Identity {
             form,
@@ -1089,7 +1143,7 @@ mod tests {
         let repo = |name: &str| TicketRepoInfo {
             repo: name.into(),
             name: name.into(),
-            preparing: true,
+            merge_step: Some(otaq_core::domain::RepoMergeStep::Preparing),
             ..Default::default()
         };
         t.repos = vec![repo("backend"), repo("frontend")];
@@ -1268,6 +1322,7 @@ mod tests {
             command: "npm test".into(),
             exit: Some(1),
             output: "FAIL src/cart.test.ts\n  expected 2, got 3".into(),
+            repo: None,
         };
         let MergeResult::Conflict {
             title,
@@ -1396,6 +1451,7 @@ mod tests {
             commit: "9f3e2c1abc".into(),
             started: Vec::new(),
             hook_changed: None,
+            repos: Vec::new(),
         };
         let toasts = merged_toasts(&t.key, &merged, &[]);
         assert_eq!(toasts.len(), 2);
@@ -1423,6 +1479,7 @@ mod tests {
             commit: "9f3e2c1abc".into(),
             started: Vec::new(),
             hook_changed: None,
+            repos: Vec::new(),
         };
         assert_eq!(merged_toasts(&t.key, &merged, &[]).len(), 1);
     }
@@ -1443,6 +1500,7 @@ mod tests {
             commit: "9f3e2c1abc".into(),
             started: Vec::new(),
             hook_changed: Some(changes.clone()),
+            repos: Vec::new(),
         };
         let toasts = merged_toasts(&t.key, &merged, &[]);
         assert_eq!(toasts.len(), 1);
@@ -1468,6 +1526,7 @@ mod tests {
             commit: "9f3e2c1abc".into(),
             started: Vec::new(),
             hook_changed: None,
+            repos: Vec::new(),
         };
         assert_eq!(
             merged_toasts(&t.key, &plain, &[])[0].text.as_deref(),
@@ -1488,6 +1547,7 @@ mod tests {
             commit: "9f3e2c1abc".into(),
             started: vec!["SHOP-20".parse().unwrap()],
             hook_changed: None,
+            repos: Vec::new(),
         };
         let MergeResult::Merged { toasts } = merge_result(&t, "main", &merged, &all) else {
             panic!("not merged");
@@ -1733,6 +1793,7 @@ mod tests {
             command: "npm test".into(),
             exit: Some(1),
             output: String::new(),
+            repo: None,
         };
         assert_eq!(
             worktree_of(&t, &failed).as_deref(),
@@ -1774,6 +1835,122 @@ mod tests {
                 .contains("each repo: backend into main, frontend into develop."),
             "{}",
             v.confirm.lead
+        );
+    }
+
+    /// Several repos landed: the toast names every repo's target and squash commit, and each repo whose fetch failed
+    /// has its own warning, naming it; a waiting ticket that started says where it branched from.
+    #[test]
+    fn a_merge_across_repos_says_every_repo_that_landed() {
+        use otaq_core::domain::{RemoteWarning, RepoRemoteWarning, WentOn};
+        let mut t = two_repo_ticket();
+        let warning = |repo: &str, branch: &str| RepoRemoteWarning {
+            repo: repo.into(),
+            warning: RemoteWarning {
+                went_on: WentOn::Merged,
+                branch: branch.into(),
+                remote: "origin".into(),
+                reason: format!("{repo}'s fetch failed"),
+            },
+        };
+        t.work = Some(otaq_core::board::tickets::Work {
+            remote_warnings: vec![warning("backend", "main"), warning("frontend", "develop")],
+            ..Default::default()
+        });
+        let merged = LocalMergeOutcome::Merged {
+            ticket: Box::new(t.clone()),
+            target: String::new(),
+            commit: String::new(),
+            repos: vec![
+                otaq_core::review::MergedRepo {
+                    repo: "backend".into(),
+                    target: "main".into(),
+                    commit: "9f3e2c1abc".into(),
+                },
+                otaq_core::review::MergedRepo {
+                    repo: "frontend".into(),
+                    target: "develop".into(),
+                    commit: "1a2b3c4def".into(),
+                },
+            ],
+            started: Vec::new(),
+            hook_changed: None,
+        };
+        let toasts = merged_toasts(&t.key, &merged, &[]);
+        assert_eq!(
+            toasts
+                .iter()
+                .map(|t| (t.title.as_str(), t.text.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "SHOP-18 merged into main in backend, develop in frontend",
+                    Some("Squashed as 9f3e2c1 in backend, 1a2b3c4 in frontend")
+                ),
+                (
+                    "backend: Couldn\u{2019}t update main from origin \u{b7} merged into your local main",
+                    Some("backend's fetch failed")
+                ),
+                (
+                    "frontend: Couldn\u{2019}t update develop from origin \u{b7} merged into your local \
+                     develop",
+                    Some("frontend's fetch failed")
+                ),
+            ]
+        );
+        // No repo changed: Done · nothing to merge, said so.
+        let nothing = LocalMergeOutcome::NothingToMerge {
+            ticket: Box::new(t.clone()),
+            started: Vec::new(),
+        };
+        let toasts = merged_toasts(&t.key, &nothing, &[]);
+        assert_eq!(toasts[0].title, "SHOP-18 done \u{b7} nothing to merge");
+        assert_eq!(
+            toasts[0].text.as_deref(),
+            Some("No repo changed, so nothing landed.")
+        );
+    }
+
+    /// A failed merge check in one repo names it, and the dialog points at that repo's worktree, not the room's root.
+    #[test]
+    fn a_failed_check_in_one_repo_points_at_its_worktree() {
+        let t = two_repo_ticket();
+        let failed = LocalMergeOutcome::CheckFailed {
+            target: "develop".into(),
+            command: "npm test".into(),
+            exit: Some(1),
+            output: "FAIL".into(),
+            repo: Some("frontend".into()),
+        };
+        let MergeResult::Conflict {
+            title,
+            text,
+            worktree,
+            ..
+        } = merge_result(&t, "develop", &failed, &[])
+        else {
+            panic!("expected the conflict dialog");
+        };
+        assert_eq!(title, "Merge check failed on develop in frontend");
+        assert!(
+            text.starts_with("frontend\u{2019}s merge check `npm test`"),
+            "{text}"
+        );
+        assert_eq!(
+            worktree.as_deref(),
+            Some("/nowhere/rooms/SHOP/SHOP-18/frontend")
+        );
+        // A repo with no git name and email is named in the form.
+        let identity = LocalMergeOutcome::NeedsIdentity {
+            has: otaq_core::git::Identity::default(),
+            repo: Some("frontend".into()),
+        };
+        let MergeResult::Identity { form, .. } = merge_result(&t, "main", &identity, &[]) else {
+            panic!("expected the identity form");
+        };
+        assert_eq!(
+            form.title,
+            "git doesn\u{2019}t know your name and email in frontend yet"
         );
     }
 }

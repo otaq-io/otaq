@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use otaq_core::board::projects::AddProject;
 use otaq_core::board::settings::WorkflowStep;
-use otaq_core::board::tickets::Ticket;
+use otaq_core::board::tickets::{EventKind, Ticket};
 use otaq_core::domain::{Actor, AutoMergeStop, Outcome, Status};
 use otaq_core::git::testing::{commit, git};
 use otaq_core::pr::service::PrOutcome;
@@ -708,5 +708,150 @@ async fn only_a_partly_merged_ticket_is_followed_up() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("isn\u{2019}t partly merged"), "{refused}");
+    w.stop().await;
+}
+
+/// A home without a remote lands locally on Approve & open PR: History has its own line, as a local merge records one
+/// (tuq 134). Reworked after that (new commits in the home, then Push to PR), the home's new commits land locally
+/// again, never dropped: History says so, and the home has nothing left to land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_homes_local_merge_is_in_history_and_its_later_commits_land_again() {
+    let w = TestService::start().await;
+    let paths = shop(&w, true, false).await;
+    let home = &paths[0];
+    let (t, wt) = started(&w).await;
+    std::fs::create_dir_all(wt("shop").join("docs")).unwrap();
+    commit(&wt("shop"), "docs/api.md", "GET /users/:id/avatar\n");
+    commit(&wt("backend"), "avatar.rs", "x\n");
+    let t = in_review(&w, &t).await;
+    let _agent = open_and_confirm(&w, &t).await;
+    let first = git(home, &["rev-parse", "main"]);
+    let history = w.board.history("SHOP-1").await.unwrap();
+    let locally: Vec<&serde_json::Value> = history
+        .iter()
+        .filter(|e| e.kind == EventKind::MergedLocally)
+        .map(|e| &e.payload)
+        .collect();
+    assert_eq!(locally.len(), 1, "{locally:?}");
+    assert_eq!(locally[0]["repo"], "shop");
+    assert_eq!(locally[0]["target"], "main");
+    assert_eq!(locally[0]["commit"], first.as_str());
+    assert!(locally[0].get("again").is_none());
+    // Nothing new: nothing to merge again.
+    let repos = w.board.delivered_repos(&t).await.unwrap().unwrap();
+    let shop_repo = repos.iter().find(|r| r.name() == "shop").unwrap();
+    assert!(shop_repo.landed() && !shop_repo.changed_since_landed);
+    assert!(
+        w.review
+            .merge_without_remote("SHOP-1", "SHOP-1: Avatar", &me())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The rework: a new commit in the home, then Push to PR merges it locally again.
+    commit(
+        &wt("shop"),
+        "docs/api.md",
+        "GET /users/:id/avatar (initials)\n",
+    );
+    let repos = w.board.delivered_repos(&t).await.unwrap().unwrap();
+    assert!(
+        repos
+            .iter()
+            .find(|r| r.name() == "shop")
+            .unwrap()
+            .changed_since_landed
+    );
+    let again = w
+        .review
+        .merge_without_remote("SHOP-1", "SHOP-1: Avatar, initials", &me())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            again,
+            Some(otaq_core::review::LocalMergeOutcome::Merged { .. })
+        ),
+        "{again:?}"
+    );
+    assert_eq!(
+        git(home, &["rev-parse", "main~1"]),
+        first,
+        "on top of the first"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("docs/api.md")).unwrap(),
+        "GET /users/:id/avatar (initials)\n"
+    );
+    let history = w.board.history("SHOP-1").await.unwrap();
+    let latest = history
+        .iter()
+        .filter(|e| e.kind == EventKind::MergedLocally)
+        .find(|e| e.payload.get("again").is_some())
+        .expect("the second local merge");
+    assert_eq!(latest.payload["repo"], "shop");
+    let repos = w.board.delivered_repos(&t).await.unwrap().unwrap();
+    assert!(
+        !repos
+            .iter()
+            .find(|r| r.name() == "shop")
+            .unwrap()
+            .changed_since_landed
+    );
+    w.stop().await;
+}
+
+/// A delivery's `skill:` may name a repo's skill (`backend:open-pr`, tuq 135), as Dev and check stages may: the flow's
+/// checks pass it, every tool has it, and the delivery's session is given its file to follow, the same in all four
+/// tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deliverys_skill_may_be_a_repos_skill() {
+    use otaq_core::agent_tools::Tool;
+    use otaq_core::flow::yaml;
+    let w = TestService::start().await;
+    shop(&w, false, false).await;
+    let (t, wt) = started(&w).await;
+    let dir = wt("backend").join(".claude/skills/open-pr");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: open-pr\ndescription: Opens the team's PRs.\n---\nOpen the PRs.\n",
+    )
+    .unwrap();
+
+    let mut flow = yaml::read(otaq_core::naming::DEFAULT_FLOW_YAML).unwrap();
+    flow.flow.delivery.skill = Some("backend:open-pr".into());
+    let read = yaml::read(&yaml::write(&flow)).unwrap();
+    assert_eq!(read.flow.delivery.skill.as_deref(), Some("backend:open-pr"));
+    otaq_core::flow::check(&read.flow).unwrap();
+    otaq_core::flow::check_skills(&read.flow, |_| false).unwrap();
+    w.board.use_flow_for_tests("SHOP", &read).await;
+    assert_eq!(
+        w.board
+            .delivery_skill_name("SHOP", WorkflowStep::OpenPr)
+            .await
+            .unwrap(),
+        "backend:open-pr"
+    );
+    assert_eq!(
+        w.board
+            .skill_tools("SHOP", Some("SHOP-1"), "backend:open-pr")
+            .await,
+        Tool::ALL.to_vec()
+    );
+    // What the delivery's session is given: the file to follow, then what it is told, whatever its tool.
+    assert_eq!(
+        w.board
+            .repo_skill_prompt(&t, "backend:open-pr", Some("The user confirmed."))
+            .await
+            .as_deref(),
+        Some(
+            "Read backend/.claude/skills/open-pr/SKILL.md and follow it: it is your stage's skill, backend \u{b7} \
+             open-pr. The user confirmed."
+        )
+    );
+    // Any other skill is typed as the tool types it.
+    assert_eq!(w.board.repo_skill_prompt(&t, "my-pr", None).await, None);
     w.stop().await;
 }

@@ -261,6 +261,7 @@ fn kind_of(kind: EventKind) -> Kind {
         | EventKind::SentBack
         | EventKind::SentBackWithPrComments
         | EventKind::Merged
+        | EventKind::MergedLocally
         | EventKind::PostMergeHook
         | EventKind::DoneWithoutMerge
         | EventKind::MergedAutomatically
@@ -1452,11 +1453,18 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
         EventKind::Held => ("Held".to_owned(), text(p, "message").map(first_line)),
         EventKind::StartNote => ("Note".to_owned(), text(p, "message").map(first_line)),
         // d0121: "Couldn't update main from origin · started from your local main", git's reason under it.
+        // Several repos: the repo is named, "frontend: Couldn't update develop from origin · …" (tuq 136).
         EventKind::RemoteUnreachable => (
-            serde_json::from_value(p.clone()).map_or_else(
-                |_| "Couldn\u{2019}t update the base from its remote".to_owned(),
-                |w| super::card::remote_warning_text(&w),
-            ),
+            {
+                let line = serde_json::from_value(p.clone()).map_or_else(
+                    |_| "Couldn\u{2019}t update the base from its remote".to_owned(),
+                    |w| super::card::remote_warning_text(&w),
+                );
+                match text(p, "repo") {
+                    Some(repo) => format!("{repo}: {line}"),
+                    None => line,
+                }
+            },
             text(p, "reason").map(first_line),
         ),
         EventKind::TemplateRefreshFailed => (
@@ -1544,11 +1552,32 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
             otaq_core::domain::outcome::DONE_PARTLY_MERGED.to_owned(),
             None,
         ),
+        // Several repos (tuq 136): every repo that landed, "into main in backend, develop in frontend".
         EventKind::Merged => (
             "Merged".to_owned(),
-            text(p, "target").map(|t| match landed_changes(e) {
-                Some(changes) => format!("into {t} \u{b7} {}", changes.sentence()),
-                None => format!("into {t}"),
+            text(p, "target")
+                .or_else(|| landed_targets(p))
+                .map(|t| match landed_changes(e) {
+                    Some(changes) => format!("into {t} \u{b7} {}", changes.sentence()),
+                    None => format!("into {t}"),
+                }),
+        ),
+        // A home without a remote in a PR delivery (tuq 134): "shop merged locally into main" · "no remote".
+        EventKind::MergedLocally => (
+            format!(
+                "{} merged locally into {}",
+                text(p, "repo").unwrap_or_default(),
+                text(p, "target").unwrap_or_default()
+            ),
+            Some({
+                let mut detail = match p.get("again").is_some() {
+                    true => format!("its new commits \u{b7} {NO_REMOTE}"),
+                    false => NO_REMOTE.to_owned(),
+                };
+                if let Some(changes) = landed_changes(e) {
+                    detail.push_str(&format!(" \u{b7} {}", changes.sentence()));
+                }
+                detail
             }),
         ),
         // Finished without a merge (the Approve menu, or `otaq stage done` with its reason): it counts as merged.
@@ -1670,9 +1699,20 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
             }),
         ),
         // A Delivery's conflict went to the agent with restack, no click (FLW-17).
+        // A failed Merge check (`check`) or a conflict; with several repos, the repo it happened in (tuq 137).
+        EventKind::SentToFix if p.get("check").is_some() => (
+            "Merge check failed \u{b7} sent to the agent".to_owned(),
+            text(p, "target").map(|t| match text(p, "repo") {
+                Some(repo) => format!("on {t} in {repo}"),
+                None => format!("on {t}"),
+            }),
+        ),
         EventKind::SentToFix => (
             "Merge conflict \u{b7} sent to the agent".to_owned(),
-            text(p, "target").map(|t| format!("conflicts with {t}")),
+            text(p, "target").map(|t| match text(p, "repo") {
+                Some(repo) => format!("conflicts with {t} in {repo}"),
+                None => format!("conflicts with {t}"),
+            }),
         ),
         EventKind::SentBackWithPrComments => (
             "Sent back with PR comments".to_owned(),
@@ -1894,9 +1934,23 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
     })
 }
 
+/// The detail of a home merged locally in a PR delivery (tuq 134).
+pub const NO_REMOTE: &str = "no remote";
+
+/// A several-repo merge's every landed repo from its `repos` (tuq 136): "main", or "main in backend, develop in
+/// frontend". `None` without any.
+fn landed_targets(p: &serde_json::Value) -> Option<String> {
+    let repos = p.get("repos")?.as_array()?;
+    let pairs: Vec<(&str, &str)> = repos
+        .iter()
+        .filter_map(|r| Some((r.get("repo")?.as_str()?, r.get("target")?.as_str()?)))
+        .collect();
+    (!pairs.is_empty()).then(|| otaq_core::board::merge::targets_line(&pairs))
+}
+
 /// A merge's record of a hook that changed what landed.
 fn landed_changes(e: &HistoryEvent) -> Option<otaq_core::git::merge::HookChanges> {
-    if e.kind != EventKind::Merged {
+    if !matches!(e.kind, EventKind::Merged | EventKind::MergedLocally) {
         return None;
     }
     serde_json::from_value(e.payload.get("hook_changed")?.clone()).ok()
@@ -3899,5 +3953,70 @@ mod tests {
         .unwrap();
         assert_eq!(worded.title, "You deleted a comment");
         assert_eq!(worded.detail.as_deref(), Some("\u{201c}Look here.\u{201d}"));
+    }
+
+    /// Several repos (tuq 136, 134, 137): the Merged row names every repo's target; a home merged locally in a PR
+    /// delivery has its own row; a fetch warning and a failed merge check name their repo.
+    #[test]
+    fn several_repos_name_every_repo_in_history() {
+        let one = |kind, payload| rows(&[event(kind, MIN, payload)], &[], &[]).remove(0);
+        let merged = one(
+            EventKind::Merged,
+            json!({"from": "ready_for_review", "repos": [
+                {"repo": "backend", "target": "main", "commit": "a"},
+                {"repo": "frontend", "target": "develop", "commit": "b"}
+            ]}),
+        );
+        assert_eq!(merged.title, "Merged");
+        assert_eq!(
+            merged.detail.as_deref(),
+            Some("into main in backend, develop in frontend")
+        );
+        let same = one(
+            EventKind::Merged,
+            json!({"from": "ready_for_review", "repos": [
+                {"repo": "backend", "target": "main", "commit": "a"},
+                {"repo": "frontend", "target": "main", "commit": "b"}
+            ]}),
+        );
+        assert_eq!(same.detail.as_deref(), Some("into main"));
+
+        let locally = one(
+            EventKind::MergedLocally,
+            json!({"repo": "shop", "target": "main", "commit": "c"}),
+        );
+        assert_eq!(locally.title, "shop merged locally into main");
+        assert_eq!(locally.detail.as_deref(), Some("no remote"));
+        let again = one(
+            EventKind::MergedLocally,
+            json!({"repo": "shop", "target": "main", "commit": "d", "again": true}),
+        );
+        assert_eq!(
+            again.detail.as_deref(),
+            Some("its new commits \u{b7} no remote")
+        );
+
+        let unreachable = one(
+            EventKind::RemoteUnreachable,
+            json!({"repo": "frontend", "went_on": "merged", "branch": "develop", "remote": "origin",
+                   "reason": "git fetch failed"}),
+        );
+        assert_eq!(
+            unreachable.title,
+            "frontend: Couldn\u{2019}t update develop from origin \u{b7} merged into your local develop"
+        );
+        let check = one(
+            EventKind::SentToFix,
+            json!({"target": "develop", "to": "working", "check": true, "repo": "frontend"}),
+        );
+        assert_eq!(check.title, "Merge check failed \u{b7} sent to the agent");
+        assert_eq!(check.detail.as_deref(), Some("on develop in frontend"));
+        // One repo's conflict reads as before.
+        let conflict = one(
+            EventKind::SentToFix,
+            json!({"target": "main", "to": "working"}),
+        );
+        assert_eq!(conflict.title, "Merge conflict \u{b7} sent to the agent");
+        assert_eq!(conflict.detail.as_deref(), Some("conflicts with main"));
     }
 }

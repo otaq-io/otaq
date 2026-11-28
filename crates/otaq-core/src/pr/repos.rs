@@ -40,6 +40,9 @@ pub struct DeliveredRepo {
     pub folder: String,
     /// The other repos' worktrees inside its own (a home's), relative to it: never its own changes.
     pub nested: Vec<String>,
+    /// It landed locally and its branch has moved past what landed since (`ticket_repos.landed_head`): a home without a
+    /// remote reworked after Push to PR, whose new commits are merged locally again on the next Push to PR (134).
+    pub changed_since_landed: bool,
 }
 
 impl DeliveredRepo {
@@ -55,6 +58,11 @@ impl DeliveredRepo {
     /// Its work reached its target: its PR marked merged, or merged locally.
     pub fn landed(&self) -> bool {
         self.row.landed
+    }
+
+    /// A home without a remote with work to merge locally now: never landed yet, or new commits since it landed.
+    pub fn to_merge_locally(&self) -> bool {
+        self.merged_locally() && (!self.landed() || self.changed_since_landed)
     }
 
     /// Its PR was marked closed without a merge.
@@ -155,6 +163,13 @@ impl Board {
                 continue;
             }
             let origin = super::provider::origin_url(git, Path::new(&row.path)).await;
+            let changed_since_landed = match (&row.landed_head, &row.branch_name) {
+                (Some(landed), Some(branch)) if row.landed => git
+                    .resolve(Path::new(&row.path), &format!("refs/heads/{branch}"))
+                    .await?
+                    .is_some_and(|head| &head != landed),
+                _ => false,
+            };
             let folder = at
                 .worktree
                 .strip_prefix(&room.root)
@@ -166,6 +181,7 @@ impl Board {
                 worktree: at.worktree.clone(),
                 folder,
                 nested: room.nested_in(at),
+                changed_since_landed,
                 row,
             });
         }
@@ -189,7 +205,10 @@ impl Board {
             return Ok(git.uncommitted_files(&worktree).await?);
         };
         let mut out = Vec::new();
-        for r in repos.iter().filter(|r| !r.landed() && r.worktree.is_dir()) {
+        for r in repos
+            .iter()
+            .filter(|r| (!r.landed() || r.changed_since_landed) && r.worktree.is_dir())
+        {
             let files = crate::helpers::room::uncommitted(git, &r.worktree, &r.nested).await?;
             out.extend(files.into_iter().map(|f| match r.folder.is_empty() {
                 true => f,
@@ -218,6 +237,7 @@ mod tests {
             worktree: PathBuf::new(),
             folder: name.into(),
             nested: Vec::new(),
+            changed_since_landed: false,
         }
     }
 

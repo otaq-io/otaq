@@ -42,6 +42,9 @@ pub struct TicketRepo {
     pub followed_up_by: Option<String>,
     /// That ticket's number in the project.
     pub follow_up_number: Option<i64>,
+    /// The ticket's branch head here when its work landed by a local merge (the commit squashed); a head past it is
+    /// work not landed yet (a home without a remote reworked after Push to PR, tuq 134). `None` otherwise.
+    pub landed_head: Option<String>,
 }
 
 /// A single git value of a ticket's row in one repo.
@@ -336,6 +339,22 @@ pub async fn set_landed(
     .bind(repo_id)
     .execute(e)
     .await?;
+    Ok(())
+}
+
+/// The ticket's branch head in a repo when its work landed there by a local merge ([`TicketRepo::landed_head`]).
+pub async fn set_landed_head(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+    repo_id: &str,
+    head: Option<&str>,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE ticket_repos SET landed_head = ? WHERE ticket_id = ? AND repo_id = ?")
+        .bind(head)
+        .bind(ticket_id)
+        .bind(repo_id)
+        .execute(e)
+        .await?;
     Ok(())
 }
 

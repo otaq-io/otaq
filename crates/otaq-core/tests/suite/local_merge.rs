@@ -79,6 +79,7 @@ async fn a_clean_merge_squashes_into_main_and_fast_forwards_the_clean_checkout()
         commit,
         started,
         hook_changed,
+        ..
     } = outcome
     else {
         panic!("expected merged, got {outcome:?}");
@@ -459,7 +460,8 @@ async fn a_merge_without_a_git_identity_asks_for_it_then_merges_once_it_is_saved
     assert_eq!(
         outcome,
         LocalMergeOutcome::NeedsIdentity {
-            has: otaq_core::git::Identity::default()
+            has: otaq_core::git::Identity::default(),
+            repo: None,
         }
     );
     assert_eq!(git(&repo, &["rev-parse", "main"]), main, "nothing merged");

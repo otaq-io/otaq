@@ -180,10 +180,11 @@ pub struct TicketRepoInfo {
     /// Local merge lands all of them at once, so it shows apart only after the rare partial landing (tuq 136).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub landed: bool,
-    /// Approve & merge is preparing this repo now, with the ticket's other changed repos, before any lands (tuq 136):
-    /// the Merging dialog's and the card's "preparing backend, frontend".
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub preparing: bool,
+    /// Approve & merge is merging this repo now, with the ticket's other changed repos, before any lands (tuq 136):
+    /// the step it is on, which its row says (`preparing…`, `merge checking…`, `ready`, `landing…`), and the Merging
+    /// dialog's and the card's "preparing backend, frontend". `None` while no merge runs or it doesn't hold this repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_step: Option<crate::domain::RepoMergeStep>,
     /// The branch its branch here starts from in place of its base: on a follow-up ticket, the closed PR's branch it
     /// picks up from (tuq 136).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,7 +199,7 @@ impl TicketRepoInfo {
         Self {
             changed: false,
             landed: row.landed,
-            preparing: false,
+            merge_step: None,
             repo: row.repo_id.clone(),
             name: row.name.clone(),
             base: Base::Branch(row.base_branch.clone().unwrap_or_default()),
@@ -256,9 +257,25 @@ pub struct Work {
     /// Other Review tickets that add files under the same schema path (M19-e).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schema_overlap: Vec<SchemaOverlap>,
-    /// The fetch before its start or Local merge failed and it went on from the local base branch (d0121).
+    /// The fetch before its start or Local merge failed and it went on from the local base branch (d0121). With
+    /// several repos, the first repo's of [`Self::remote_warnings`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_warning: Option<RemoteWarning>,
+    /// A several-repo ticket's: every repo whose fetch failed, each named (tuq 136); empty for one repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_warnings: Vec<crate::domain::RepoRemoteWarning>,
+}
+
+/// A ticket's stored remote warning: one repo's (an object), or a several-repo ticket's every repo's (a list of
+/// [`crate::domain::RepoRemoteWarning`]), the first then standing for them.
+fn remote_warnings_of(
+    stored: &str,
+) -> Option<(Option<RemoteWarning>, Vec<crate::domain::RepoRemoteWarning>)> {
+    if let Ok(one) = serde_json::from_str::<RemoteWarning>(stored) {
+        return Some((Some(one), Vec::new()));
+    }
+    let all: Vec<crate::domain::RepoRemoteWarning> = serde_json::from_str(stored).ok()?;
+    Some((all.first().map(|w| w.warning.clone()), all))
 }
 
 /// Kept in a ticket's `start_problem_step` while it waits To deliver because its automatic PR delivery found no PR
@@ -629,6 +646,11 @@ stored_enum! {
         /// [`crate::git::merge::PostMergeHook`]). History reads "Your post-merge hook ran in ~/shop-web" · the last
         /// line it printed, opening its whole output.
         PostMergeHook = "post_merge_hook",
+        /// In a PR delivery of a ticket with several repos, a home without a remote landed by a local merge (tuq 134):
+        /// the ticket stays with its PRs. Payload `repo`, `target`, `commit`, `hook_changed` when a hook changed what
+        /// landed, and `again` when it landed new commits of a home that had landed before (a rework after Push to
+        /// PR). History reads "shop merged locally into main" · "no remote" (or "its new commits · no remote").
+        MergedLocally = "merged_locally",
         /// The ticket finished without a merge (the Approve menu's "Done, nothing to merge", or an agent's `stage
         /// done`): Done, counting as merged ([`crate::domain::Outcome::DoneWithoutMerge`]). Payload `from`, and
         /// `nothing_to_merge` (with `stage done`'s `reason`) when the branch had nothing beyond its base. History
@@ -1471,13 +1493,16 @@ impl Board {
                 let row = record.row;
                 let key = key_from_parts(&record.project_key, row.number)
                     .ok_or_else(|| BoardError::NotFound(format!("bad key in ticket {}", row.id)))?;
-                let preparing = self.git_steps().preparing(&row.id);
+                let steps = self.git_steps().repo_steps(&row.id);
                 let own_repos: Vec<TicketRepoInfo> = ticket_repos
                     .remove(&row.id)
                     .unwrap_or_default()
                     .iter()
                     .map(|r| TicketRepoInfo {
-                        preparing: preparing.contains(&r.repo_id),
+                        merge_step: steps
+                            .iter()
+                            .find(|(id, _)| *id == r.repo_id)
+                            .map(|(_, step)| *step),
                         followed_up_in: r
                             .follow_up_number
                             .and_then(|n| key_from_parts(&record.project_key, n))
@@ -1670,7 +1695,14 @@ impl Board {
                     remote_warning: row
                         .remote_warning
                         .as_deref()
-                        .and_then(|j| serde_json::from_str(j).ok()),
+                        .and_then(remote_warnings_of)
+                        .and_then(|(one, _)| one),
+                    remote_warnings: row
+                        .remote_warning
+                        .as_deref()
+                        .and_then(remote_warnings_of)
+                        .map(|(_, all)| all)
+                        .unwrap_or_default(),
                 };
                 // While a start runs, its current step is marked here too (no message yet); that isn't a problem.
                 let start_problem = row

@@ -1,0 +1,13 @@
+-- A home merged locally in a PR delivery changes again (tuq 134, 136; several-repos piece 11). Never edit once
+-- committed.
+--
+-- A changed home without a remote lands locally on Approve & open PR, while the other repos open PRs. When the agent
+-- reworks the ticket after that (a Send back with PR comments, then Push to PR), the home's branch can get new
+-- commits, which land too on the next Push to PR instead of being dropped.
+--
+-- - `ticket_repos.landed_head`: the ticket's branch head in the repo when its work landed there by a local merge (the
+--   commit that was squashed). A branch head past it is work that hasn't landed yet. `NULL`: not landed locally, or
+--   landed before this column existed (nothing to compare with, so nothing is merged again).
+--
+-- Every existing row keeps `NULL`: nothing changes for it.
+ALTER TABLE ticket_repos ADD COLUMN landed_head TEXT;

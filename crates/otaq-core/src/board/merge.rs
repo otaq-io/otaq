@@ -125,8 +125,65 @@ pub struct LandedRepo {
 pub struct MergeTarget {
     /// The branch merged: `otaq/SHOP-18`.
     pub branch: String,
-    /// The branch merged into: `main`.
+    /// The branch merged into: `main`. With several repos, every repo's said once ([`targets_line`]): "main", or
+    /// "main in backend, develop in frontend".
     pub target: String,
+}
+
+/// Where one repo of a ticket merges ([`Board::merge_targets`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoMergeTarget {
+    /// The repo's id and name (`frontend`).
+    pub repo_id: String,
+    pub repo: String,
+    /// The user's checkout, where its branches are.
+    pub path: String,
+    /// The ticket's branch there: `otaq/SHOP-18`.
+    pub branch: String,
+    /// The branch it merges into there: `develop`.
+    pub target: String,
+}
+
+/// The commits one repo of a several-repo ticket has beyond its base ([`MergeProposal::repos`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoCommits {
+    /// The repo's id and name (`frontend`).
+    pub repo_id: String,
+    pub repo: String,
+    /// The branch it merges into: `develop`.
+    pub target: String,
+    pub commits: u32,
+}
+
+/// Where a several-repo ticket goes, said once: "main" when every repo goes into the same branch, else each repo's,
+/// "main in backend, develop in frontend" (in the repos' order, repos with one target together: "main in backend and
+/// shop, develop in frontend"). `repos` are (repo, target) pairs.
+pub fn targets_line(repos: &[(&str, &str)]) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (repo, target) in repos {
+        match groups.iter_mut().find(|(t, _)| t == target) {
+            Some((_, names)) => names.push(repo),
+            None => groups.push((target, vec![repo])),
+        }
+    }
+    match groups.as_slice() {
+        [] => String::new(),
+        [(target, _)] => (*target).to_owned(),
+        _ => groups
+            .iter()
+            .map(|(target, names)| format!("{target} in {}", and_list(names)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// "backend", "backend and shop", "backend, shop and web".
+pub fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// What the Local merge confirmation shows before the click: the target and an editable squash message.
@@ -137,9 +194,12 @@ pub struct MergeProposal {
     /// "SHOP-18: Checkout API" and the agent's summary.
     pub message: String,
     /// The commits on the ticket's branch beyond its base ([`Board::commits_beyond_base`]): with none, the Approve
-    /// menu leads with "Done, nothing to merge".
+    /// menu leads with "Done, nothing to merge". A several-repo ticket's are every repo's together.
     #[serde(default)]
     pub commits: u32,
+    /// A several-repo ticket's commits per repo, each with its target, in the room's order; empty for one repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoCommits>,
     /// The delivery's agent that wrote `message` while the ticket waited in Review ("Prepared by Strong…").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_by: Option<String>,
@@ -157,8 +217,26 @@ pub struct MergeProposal {
 }
 
 impl Board {
-    /// Where the ticket merges: into its base branch.
+    /// Where the ticket merges: into its base branch. A several-repo ticket's every repo's, said once
+    /// ([`targets_line`]); [`Self::merge_targets`] has each repo's.
     pub async fn merge_target(&self, ticket: &Ticket) -> Result<MergeTarget, BoardError> {
+        if ticket.repos.len() > 1 {
+            let all = self.merge_targets(ticket).await?;
+            let Some(first) = all.first() else {
+                return Err(BoardError::refused(
+                    Refusal::NoBranch,
+                    format!("{} has no branch to merge", ticket.key),
+                ));
+            };
+            let pairs: Vec<(&str, &str)> = all
+                .iter()
+                .map(|t| (t.repo.as_str(), t.target.as_str()))
+                .collect();
+            return Ok(MergeTarget {
+                branch: first.branch.clone(),
+                target: targets_line(&pairs),
+            });
+        }
         let branch = ticket.branch().map(str::to_owned).ok_or_else(|| {
             BoardError::refused(
                 Refusal::NoBranch,
@@ -169,6 +247,38 @@ impl Board {
             branch,
             target: ticket.base().branch().to_owned(),
         })
+    }
+
+    /// Where the ticket merges in each of its repos that has its branch, in the room's order: each repo's own base
+    /// (the ticket's there, else the repo's).
+    pub async fn merge_targets(&self, ticket: &Ticket) -> Result<Vec<RepoMergeTarget>, BoardError> {
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let project = self.project(ticket.key.project.as_str()).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let branch = row.branch_name.clone()?;
+                let target = row
+                    .base_branch
+                    .clone()
+                    .filter(|b| !b.is_empty())
+                    .or_else(|| {
+                        project
+                            .repos
+                            .iter()
+                            .find(|r| r.id == row.repo_id)
+                            .map(|r| r.base_branch.clone())
+                    })
+                    .unwrap_or_default();
+                Some(RepoMergeTarget {
+                    repo_id: row.repo_id,
+                    repo: row.name,
+                    path: row.path,
+                    branch,
+                    target,
+                })
+            })
+            .collect())
     }
 
     /// The proposed squash message: "SHOP-18: Checkout API", then the agent's summary.
@@ -190,13 +300,21 @@ impl Board {
             Some(m) => (None, Some(m.agent)),
             None => (None, None),
         };
-        let commits = self.commits_beyond_base(&ticket).await?;
+        let repos = match ticket.repos.len() {
+            0 | 1 => Vec::new(),
+            _ => self.commits_per_repo(&ticket).await?,
+        };
+        let commits = match repos.is_empty() {
+            true => self.commits_beyond_base(&ticket).await?,
+            false => repos.iter().map(|r| r.commits).sum(),
+        };
         let edited = self.edited_message(&ticket.id).await?.merge;
         Ok(MergeProposal {
             key: ticket.key,
             target: target.target,
             message,
             commits,
+            repos,
             prepared_by,
             writing,
             asks_in: None,
@@ -205,7 +323,16 @@ impl Board {
     }
 
     /// The commits on the ticket's branch beyond its base: in its worktree, else on the branch; none without either.
+    /// A several-repo ticket's are every repo's together ([`Self::commits_per_repo`]).
     pub async fn commits_beyond_base(&self, ticket: &Ticket) -> Result<u32, BoardError> {
+        if ticket.repos.len() > 1 {
+            return Ok(self
+                .commits_per_repo(ticket)
+                .await?
+                .iter()
+                .map(|r| r.commits)
+                .sum());
+        }
         let Some(work) = ticket.one_repo() else {
             return Ok(0);
         };
@@ -232,6 +359,52 @@ impl Board {
             .run(Path::new(&cwd), &["rev-list", "--count", &range])
             .await?;
         Ok(count.trim().parse().unwrap_or(0))
+    }
+
+    /// A several-repo ticket's commits beyond its base in each repo, in the room's order: in the repo's worktree, else
+    /// on its branch in the user's checkout, from where its base is now ([`Self::current_base_sha_in`]); a repo with
+    /// neither, or not started, has none.
+    pub async fn commits_per_repo(&self, ticket: &Ticket) -> Result<Vec<RepoCommits>, BoardError> {
+        let git = self.git()?;
+        let targets = self.merge_targets(ticket).await?;
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let mut out = Vec::new();
+        for work in &ticket.repos {
+            let Some(row) = rows.iter().find(|r| r.repo_id == work.repo) else {
+                continue;
+            };
+            let target = targets
+                .iter()
+                .find(|t| t.repo_id == work.repo)
+                .map(|t| t.target.clone())
+                .unwrap_or_else(|| work.base.branch().to_owned());
+            let base = self.current_base_sha_in(ticket, work, &row.path).await?;
+            let at = match (&work.worktree, &work.branch) {
+                (Some(worktree), _) if Path::new(worktree).is_dir() => {
+                    Some((worktree.clone(), "HEAD".to_owned()))
+                }
+                (_, Some(branch)) => Some((row.path.clone(), format!("refs/heads/{branch}"))),
+                _ => None,
+            };
+            let commits = match (base, at) {
+                (Some(base), Some((cwd, head))) => git
+                    .run(
+                        Path::new(&cwd),
+                        &["rev-list", "--count", &format!("{base}..{head}")],
+                    )
+                    .await
+                    .map(|n| n.trim().parse().unwrap_or(0))
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            out.push(RepoCommits {
+                repo_id: work.repo.clone(),
+                repo: work.name.clone(),
+                target,
+                commits,
+            });
+        }
+        Ok(out)
     }
 
     /// After a Local merge: Done · Merged with the squash commit, and the review action recorded. `onto` is the
@@ -292,9 +465,11 @@ impl Board {
         repo_id: &str,
         commit: &str,
         onto: &str,
+        head: Option<&str>,
     ) -> Result<(), BoardError> {
         let mut tx = self.store.begin_write().await?;
         crate::repos::tickets::set_landed(&mut *tx, ticket_id, repo_id, true, Some(commit)).await?;
+        crate::repos::tickets::set_landed_head(&mut *tx, ticket_id, repo_id, head).await?;
         crate::repos::tickets::set(
             &mut *tx,
             ticket_id,
@@ -308,8 +483,9 @@ impl Board {
     }
 
     /// After every changed repo of a ticket with several landed ([`Self::record_repo_landed`] each): Done · Merged,
-    /// as [`Self::record_local_merge`] records one repo. History's Merged row names the first repo's target and
-    /// commit, and every repo's in `repos`; each post-merge hook that ran gets its own line.
+    /// as [`Self::record_local_merge`] records one repo. History's Merged row names every repo's target and commit in
+    /// `repos` (no `target` or `commit` of its own: each repo has one); each post-merge hook that ran gets its own
+    /// line, naming its repo.
     pub(crate) async fn record_local_merge_repos(
         &self,
         ticket: &Ticket,
@@ -318,11 +494,8 @@ impl Board {
     ) -> Result<Ticket, BoardError> {
         let now = now_ms();
         let mut tx = self.begin_merged(ticket, actor, now).await?;
-        let first = landed.first();
         let mut payload = json!({
             "from": ticket.status,
-            "target": first.map(|l| l.target.as_str()),
-            "commit": first.map(|l| l.commit.as_str()),
             "repos": landed
                 .iter()
                 .map(|l| json!({ "repo": l.repo, "target": l.target, "commit": l.commit }))
@@ -348,6 +521,53 @@ impl Board {
         tx.commit().await?;
         tracing::info!(key = %ticket.key, repos = landed.len(), "merged locally in every changed repo");
         self.ticket_by_id(&ticket.id).await
+    }
+
+    /// A home without a remote landed locally in a PR delivery (tuq 134, [`EventKind::MergedLocally`]): a History line
+    /// per repo, as a local merge records its Merged row, and each post-merge hook's own line after it. The ticket
+    /// stays with its PRs. `again` are the ids of repos that had landed before and landed new commits now.
+    pub(crate) async fn record_merged_locally(
+        &self,
+        ticket: &Ticket,
+        landed: &[LandedRepo],
+        again: &[String],
+        actor: &Actor,
+    ) -> Result<(), BoardError> {
+        let rows = crate::repos::tickets::of_ticket(self.store.pool(), &ticket.id).await?;
+        let mut tx = self.store.begin_write().await?;
+        for l in landed {
+            let repeated = rows
+                .iter()
+                .any(|r| r.name == l.repo && again.contains(&r.repo_id));
+            let mut payload = json!({ "repo": l.repo, "target": l.target, "commit": l.commit });
+            if repeated {
+                payload["again"] = json!(true);
+            }
+            if let Some(changes) = &l.hook_changed {
+                payload["hook_changed"] = json!(changes);
+            }
+            record_event(
+                &mut tx,
+                &ticket.id,
+                EventKind::MergedLocally,
+                actor,
+                payload,
+            )
+            .await?;
+            if let Some(hook) = &l.post_merge {
+                let payload = json!({ "target": l.target, "repo": l.repo, "hook": hook });
+                record_event(
+                    &mut tx,
+                    &ticket.id,
+                    EventKind::PostMergeHook,
+                    actor,
+                    payload,
+                )
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// The part of a Local merge's record every merge shares: the ticket Done · Merged (its move out of the Delivery,
@@ -796,10 +1016,12 @@ impl Board {
     /// Working there (its live session gets `restack`), or Queued before it with the skill still to run. The conflict
     /// stays on the ticket until the agent moves on again. A failed check's comment (`hand_over`, with the output as
     /// its report) is posted first, in the same change (CMT-05).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn record_conflict_fix(
         &self,
         ticket: &Ticket,
         target: &str,
+        repo: Option<&str>,
         hand_over: Option<&super::hand_over::HandOver>,
         to: Status,
         resume_skill: Option<&str>,
@@ -827,14 +1049,15 @@ impl Board {
             actor,
         )
         .await?;
-        record_event(
-            &mut tx,
-            &ticket.id,
-            EventKind::SentToFix,
-            actor,
-            json!({ "target": target, "to": to }),
-        )
-        .await?;
+        // A failed Merge check comes with its comment; with several repos, the repo is named (tuq 137).
+        let mut payload = json!({ "target": target, "to": to });
+        if hand_over.is_some() {
+            payload["check"] = json!(true);
+        }
+        if let Some(repo) = repo {
+            payload["repo"] = json!(repo);
+        }
+        record_event(&mut tx, &ticket.id, EventKind::SentToFix, actor, payload).await?;
         tx.commit().await?;
         tracing::info!(key = %ticket.key, target, %to, "conflict sent to the agent to fix");
         Ok(())
