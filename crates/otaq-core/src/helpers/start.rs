@@ -4,10 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
+use super::room::{HelperRoom, InRepo};
 use super::store::{self, NewHelper};
 use super::{
     Helper, HelperReply, HelperStatus, Helpers, branch_name, first_prompt, folder_name,
-    piece_env_var, piece_label, ticket_branch, ticket_worktree,
+    piece_env_var, piece_label,
 };
 use crate::agent_tools::{FirstPrompt, LaunchRequest, LaunchRole};
 use crate::agents::RunsOn;
@@ -170,16 +171,18 @@ impl Helpers {
         let board = &inner.board;
         let pool = board.store().pool();
         let label = piece_label(&ticket.key, piece);
-        let ticket_branch = ticket_branch(ticket)?;
-        let ticket_worktree = ticket_worktree(ticket)?;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.one_repo().path);
-        let repo_name = crate::warm::store::repo_name(&project);
+        // The helper's room, shaped like the ticket's (122): its root is the helper's worktree.
+        let room = self.helper_room(ticket, piece).await?;
+        room.need_branches(ticket)?;
         let name = folder_name(&ticket.key, piece);
-        let path = inner
-            .data
-            .worktree_path(&repo_name, &name)
-            .map_err(|e| BoardError::refused(Refusal::BadPath, e.to_string()))?;
+        let path = room.root().to_path_buf();
+        if room.repos.iter().any(|r| !r.ticket_worktree.is_dir()) {
+            return Err(BoardError::refused(
+                Refusal::NoWorktree,
+                format!("{} has no worktree", ticket.key),
+            ));
+        }
         let branch = branch_name(&ticket.key, piece);
         let before = store::of_piece(pool, &ticket.id, piece).await?;
         let fresh = before.is_none();
@@ -232,16 +235,7 @@ impl Helpers {
         }
 
         let made = self
-            .make_worktree(
-                ticket,
-                &project,
-                &repo,
-                &ticket_branch,
-                &ticket_worktree,
-                &path,
-                &branch,
-                &name,
-            )
+            .make_room(ticket, &project, &room, &branch, &name)
             .await;
         // The row names the session before its program starts: a helper that runs `otaq helper done` at once is
         // found by its session ([`super::Helpers::helper_of`]).
@@ -299,66 +293,145 @@ impl Helpers {
         })
     }
 
-    /// The helper's branch from the ticket's branch's head and its worktree; a new worktree is seeded (d0082: the
-    /// ticket's own worktree build first, else the warm build; never a rename), gets the env files, and the setup
-    /// command runs in it, as a start does.
-    #[allow(clippy::too_many_arguments)]
-    async fn make_worktree(
+    /// The helper's room (122): in every repo of the ticket's room, home first, the helper's branch from the ticket's
+    /// branch's head in that repo and its worktree, where the repo sits in the ticket's room. Each worktree made new is
+    /// seeded (d0082: the ticket's own worktree build first, else the warm build; never a rename), gets its repo's env
+    /// files, and its repo's setup command runs in it, as a start does (137). One repo: today's one worktree.
+    async fn make_room(
         &self,
         ticket: &Ticket,
         project: &crate::store::projects::Project,
-        repo: &Path,
-        ticket_branch: &str,
-        ticket_worktree: &Path,
-        path: &Path,
+        room: &HelperRoom,
         branch: &str,
         name: &str,
     ) -> Result<(), BoardError> {
         let inner = &self.inner;
         let board = &inner.board;
         let git = board.project_git(&project.key).await?;
-        let head = git
-            .resolve(repo, &format!("refs/heads/{ticket_branch}"))
-            .await?
-            .ok_or_else(|| {
-                BoardError::refused(
-                    Refusal::NoBranch,
-                    format!("{}'s branch {ticket_branch} is gone", ticket.key),
-                )
-            })?;
-        create_branch_unless_exists(&git, repo, branch, &head).await?;
-        let new = !path.join(".git").exists();
-        add_worktree(&git, repo, path, branch)
-            .await
-            .map_err(start_error)?;
-        if !new {
+        let several = room.several();
+        let mut made: Vec<&InRepo> = Vec::new();
+        for in_repo in &room.repos {
+            let repo = Path::new(&in_repo.repo.path);
+            let ticket_branch = &in_repo.ticket_branch;
+            let head = git
+                .resolve(repo, &format!("refs/heads/{ticket_branch}"))
+                .await?
+                .ok_or_else(|| {
+                    let gone = format!("{}'s branch {ticket_branch} is gone", ticket.key);
+                    BoardError::refused(
+                        Refusal::NoBranch,
+                        if several {
+                            format!("{gone} in {}", in_repo.repo.name)
+                        } else {
+                            gone
+                        },
+                    )
+                })?;
+            create_branch_unless_exists(&git, repo, branch, &head).await?;
+            let new = !in_repo.worktree.join(".git").exists();
+            add_worktree(&git, repo, &in_repo.worktree, branch)
+                .await
+                .map_err(start_error)?;
+            if new {
+                made.push(in_repo);
+            }
+        }
+        if several {
+            // The home's git ignores the other repos inside its worktree, as in the ticket's room (its exclude file is
+            // shared, so this mostly only checks); a room without a home is in no repo, and its tools trust it.
+            match room
+                .repos
+                .iter()
+                .find(|r| r.repo.home && r.worktree == room.room.root)
+            {
+                Some(home) => {
+                    let inside: Vec<PathBuf> = room
+                        .repos
+                        .iter()
+                        .filter(|r| {
+                            !r.repo.home && crate::repos::room::sits_in_home(&home.repo, &r.repo)
+                        })
+                        .map(|r| r.worktree.clone())
+                        .collect();
+                    crate::repos::room::ignore_in_home(&git, &home.worktree, &inside).await?;
+                }
+                None => board.trust().record_folder(room.root()).await,
+            }
+        }
+        if made.is_empty() {
             return Ok(());
         }
-        let seeded = match inner.seeder.get() {
-            Some(seeder) => {
-                seeder
-                    .seed_scratch(board, &git, project, name, Some(ticket_worktree), path)
+        let mut seeded = Vec::new();
+        if let Some(seeder) = inner.seeder.get() {
+            for in_repo in &made {
+                let in_project = match several {
+                    true => match project.for_repo(&in_repo.repo.id) {
+                        Some(p) => p,
+                        None => continue,
+                    },
+                    false => project.clone(),
+                };
+                // A home's worktree holds the other repos' worktrees, which its git ignores: never cloned from the
+                // ticket's (they would come along), only from its warm build.
+                let from = in_repo
+                    .ticket_nested
+                    .is_empty()
+                    .then_some(in_repo.ticket_worktree.as_path());
+                if let Some(seed) = seeder
+                    .seed_scratch(board, &git, &in_project, name, from, &in_repo.worktree)
                     .await
+                {
+                    seeded.push((in_repo.repo.name.clone(), seed));
+                }
             }
-            None => None,
-        };
+        }
         let settings = board.project_settings(&project.key).await?;
         let log = inner
             .data
             .setup_log_path(name)
             .map_err(|e| BoardError::refused(Refusal::BadPath, e.to_string()))?;
-        let first = seeded.map(|from| match from {
-            crate::warm::seed::ScratchSeed::Worktree => {
-                format!("Started from {}'s worktree build.", ticket.key)
-            }
-            crate::warm::seed::ScratchSeed::WarmBuild => {
-                format!("Started from {}'s warm build.", project.name)
-            }
+        let first = (!seeded.is_empty()).then(|| {
+            seeded
+                .iter()
+                .map(|(repo, from)| {
+                    let line = match from {
+                        crate::warm::seed::ScratchSeed::Worktree => {
+                            format!("Started from {}'s worktree build.", ticket.key)
+                        }
+                        crate::warm::seed::ScratchSeed::WarmBuild => {
+                            format!("Started from {}'s warm build.", project.name)
+                        }
+                    };
+                    if several {
+                        format!("{repo}: {line}")
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         });
         if let Err(e) = begin_setup_log(&log, first.as_deref()) {
             tracing::warn!(helper = name, error = %e, "can't begin the setup log");
         }
-        copy_env_files(repo, path, &settings.env_files).map_err(start_error)?;
+        // Each repo's own env files and setup command (137); one repo's are the project's settings, as before.
+        let mut in_repos = Vec::new();
+        for in_repo in &made {
+            let own = if several {
+                board
+                    .settings_in_repo(&project.key, &in_repo.repo.id)
+                    .await?
+            } else {
+                settings.clone()
+            };
+            copy_env_files(
+                Path::new(&in_repo.repo.path),
+                &in_repo.worktree,
+                &own.env_files,
+            )
+            .map_err(start_error)?;
+            in_repos.push((in_repo, own));
+        }
         let recorded = ticket.work.as_ref().and_then(|w| w.resource_name.clone());
         let own = crate::ticket_env::resources::command_vars(
             &inner.data,
@@ -368,9 +441,17 @@ impl Helpers {
             &settings,
         );
         let project_env = crate::session::env::applied(&settings.env_vars, Os::current());
-        run_setup(&settings.setup_command, path, &log, &project_env, &own)
+        for (in_repo, in_settings) in &in_repos {
+            run_setup(
+                &in_settings.setup_command,
+                &in_repo.worktree,
+                &log,
+                &project_env,
+                &own,
+            )
             .await
             .map_err(start_error)?;
+        }
         Ok(())
     }
 

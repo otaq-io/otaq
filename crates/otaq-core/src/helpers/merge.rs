@@ -1,21 +1,26 @@
 //! `otaq helper merge <n>` (d0133, d0038, d0018): the agent in charge merges a helper's piece into the ticket's
-//! branch, one at a time (what 0124's merge turns became).
+//! branch, one at a time (what 0124's merge turns became). In a several-repo ticket (122) the piece is merged repo by
+//! repo: each repo the helper changed into the ticket's branch of that repo, and the reply says what each got.
 //!
 //! 1. Refused while the ticket's worktree or the helper's has uncommitted files ("SHOP-40 has 2 uncommitted files",
-//!    "40.3 has 1 uncommitted file"): nothing is checkpointed or stashed.
+//!    "40.3 has 1 uncommitted file"; "… in backend" with several repos): nothing is checkpointed or stashed.
 //! 2. **The ticket's branch is merged into the helper's**, in the helper's worktree, no tokens (d0038); never a rebase.
 //!    The merge commit runs the project's hooks. A conflict puts everything back and merges nothing: the reply tells
 //!    the agent in charge to send the helper back to merge it in (`otaq helper back <n>`, with the sentence the
-//!    restack skill would say).
+//!    restack skill would say), naming the repo with several. Only repos the helper committed in are merged; the
+//!    others' branches are left untouched.
 //! 3. **Squash-merge** into the ticket's branch in the ticket's worktree (clean, by step 1): one commit named after the
-//!    piece, the user's hooks running as for any commit; a hook that refuses it leaves the worktree as it was.
-//! 4. The helper is `merged`: its session ends, its worktree is removed and its port freed; its branch stays until the
-//!    ticket is Done (d0018); the files the squash touched are recorded for the Files tab's piece tags.
+//!    piece, the user's hooks running as for any commit; a hook that refuses it leaves the worktree as it was, and
+//!    the repos squashed before it in this merge are put back too, so a piece lands in every repo or in none.
+//! 4. The helper is `merged`: its session ends, its room is removed and its port freed; its branch stays until the
+//!    ticket is Done (d0018); the files the squash touched are recorded for the Files tab's piece tags (from the room's
+//!    root with several repos: `backend/api.rs`).
 
 use std::path::Path;
 
+use super::room::{HelperRoom, InRepo, uncommitted};
 use super::store;
-use super::{HelperReply, HelperStatus, Helpers, ticket_branch, ticket_worktree};
+use super::{HelperReply, HelperStatus, Helpers};
 use crate::board::{BoardError, Refusal};
 use crate::caller::Caller;
 use crate::git::merge::uncommitted_files_message;
@@ -31,6 +36,56 @@ pub fn conflict_text(label: &str, piece: u32, against: &str, files: &[String]) -
          back {piece} --stdin` with \"Your branch conflicts with {against}. Merge it in (`git merge {against}`, never a \
          rebase), resolve the conflicts in {files}, commit the merge, then hand back with `{cmd} helper done --stdin`.\""
     )
+}
+
+/// One repo's conflict in a several-repo merge: the repo, its folder in the helper's room (empty for the root's own),
+/// the ticket's branch there and the conflicting files.
+pub struct RepoConflict<'a> {
+    pub repo: &'a str,
+    pub folder: &'a str,
+    pub against: &'a str,
+    pub files: &'a [String],
+}
+
+/// [`conflict_text`] for a several-repo helper (122): each conflict names its repo, and the note says where to merge:
+/// "40.3 conflicts with otaq/SHOP-40 in backend (api.rs): nothing was merged. …".
+pub fn conflict_text_in(label: &str, piece: u32, conflicts: &[RepoConflict<'_>]) -> String {
+    let cmd = naming::COMMAND_NAME;
+    let what = conflicts
+        .iter()
+        .map(|c| format!("with {} in {} ({})", c.against, c.repo, c.files.join(", ")))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let steps = conflicts
+        .iter()
+        .map(|c| {
+            let git = if c.folder.is_empty() {
+                "git".to_owned()
+            } else {
+                format!("git -C {}", c.folder)
+            };
+            format!(
+                "in {}, merge {} in (`{git} merge {}`, never a rebase) and resolve the conflicts in {}",
+                c.repo,
+                c.against,
+                c.against,
+                c.files.join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "{label} conflicts {what}: nothing was merged. Send its helper back to merge it in: `{cmd} helper back {piece} \
+         --stdin` with \"Your branch conflicts with the ticket's: {steps}; commit each merge, then hand back with \
+         `{cmd} helper done --stdin`.\""
+    )
+}
+
+/// One repo the helper changed, ready to squash.
+struct Changed<'a> {
+    in_repo: &'a InRepo,
+    /// The ticket's branch's head before the merge.
+    onto: String,
 }
 
 impl Helpers {
@@ -58,10 +113,17 @@ impl Helpers {
         if helper.status == HelperStatus::Dropped {
             return Err(super::dropped_already(&helper));
         }
-        let against = ticket_branch(&ticket)?;
-        let ticket_wt = ticket_worktree(&ticket)?;
-        let helper_wt = Path::new(&helper.worktree);
-        if !helper_wt.is_dir() {
+        let room = self.room_of(&ticket, &helper).await?;
+        room.need_branches(&ticket)?;
+        let several = room.several();
+        if room.repos.iter().any(|r| !r.ticket_worktree.is_dir()) {
+            return Err(BoardError::refused(
+                Refusal::NoWorktree,
+                format!("{} has no worktree", ticket.key),
+            ));
+        }
+        if !Path::new(&helper.worktree).is_dir() || room.repos.iter().any(|r| !r.worktree.is_dir())
+        {
             return Err(BoardError::refused(
                 Refusal::NoWorktree,
                 format!(
@@ -71,89 +133,212 @@ impl Helpers {
             ));
         }
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.one_repo().path);
         let git = board.project_git(&project.key).await?;
+        let in_repo_name = |text: String, in_repo: &InRepo| {
+            if several {
+                format!("{text} in {}", in_repo.repo.name)
+            } else {
+                text
+            }
+        };
 
-        // 1. Both worktrees clean.
-        for (name, folder) in [
-            (ticket.key.to_string(), ticket_wt.as_path()),
-            (label.clone(), helper_wt),
-        ] {
-            let files = git.uncommitted_files(folder).await?;
-            if !files.is_empty() {
-                return Err(BoardError::refused(
-                    Refusal::Uncommitted,
-                    uncommitted_files_message(&name, files.len()),
-                ));
+        // 1. Every worktree clean, the ticket's and the helper's, in every repo.
+        for in_repo in &room.repos {
+            for (name, folder, nested) in [
+                (
+                    ticket.key.to_string(),
+                    in_repo.ticket_worktree.as_path(),
+                    &in_repo.ticket_nested,
+                ),
+                (label.clone(), in_repo.worktree.as_path(), &in_repo.nested),
+            ] {
+                let files = uncommitted(&git, folder, nested).await?;
+                if !files.is_empty() {
+                    return Err(BoardError::refused(
+                        Refusal::Uncommitted,
+                        in_repo_name(uncommitted_files_message(&name, files.len()), in_repo),
+                    ));
+                }
             }
         }
 
-        // 2. The ticket's branch merged into the helper's, in the helper's worktree (clean, by step 1): by its name, so the
-        // message is git's plain "Merge branch …"; the merge commit runs the hooks and a refusal is the error.
-        let onto = git
-            .resolve(repo, &format!("refs/heads/{against}"))
-            .await?
-            .ok_or_else(|| {
-                BoardError::refused(
-                    Refusal::NoBranch,
-                    format!("{}'s branch {against} is gone", ticket.key),
+        // The repos the helper committed in: commits of its own beyond the ticket's branch. The others are left alone.
+        let mut changed: Vec<Changed<'_>> = Vec::new();
+        for in_repo in &room.repos {
+            let repo = Path::new(&in_repo.repo.path);
+            let against = &in_repo.ticket_branch;
+            let onto = git
+                .resolve(repo, &format!("refs/heads/{against}"))
+                .await?
+                .ok_or_else(|| {
+                    BoardError::refused(
+                        Refusal::NoBranch,
+                        in_repo_name(
+                            format!("{}'s branch {against} is gone", ticket.key),
+                            in_repo,
+                        ),
+                    )
+                })?;
+            let own = git
+                .run(
+                    repo,
+                    &[
+                        "rev-list",
+                        "--count",
+                        "--no-merges",
+                        &format!("{onto}..{}", helper.branch),
+                    ],
                 )
-            })?;
-        if let Some(files) = git.merge_in(helper_wt, &against).await? {
-            return Err(BoardError::refused(
-                Refusal::MoveRefused,
-                conflict_text(&label, piece, &against, &files),
-            ));
+                .await?;
+            if own.trim() != "0" {
+                changed.push(Changed { in_repo, onto });
+            }
         }
-        let range = format!("{onto}..{}", helper.branch);
-        let subjects = git
-            .run(
-                repo,
-                &["log", "--reverse", "--no-merges", "--format=%s", &range],
-            )
-            .await?;
-        if subjects.trim().is_empty() {
+        if changed.is_empty() {
             return Err(BoardError::refused(
                 Refusal::MoveRefused,
                 format!("{label} has nothing to merge: its branch has no commits of its own"),
             ));
         }
-        let files: Vec<String> = git
-            .run(repo, &["diff", "--name-only", "--no-renames", &range])
-            .await?
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect();
 
-        // 3. The squash, in the ticket's worktree.
-        let mut message = format!("{} ({label})\n\n", helper.title);
-        for subject in subjects.lines().filter(|s| !s.trim().is_empty()) {
-            message.push_str(&format!("- {subject}\n"));
+        // 2. The ticket's branch merged into the helper's, in the helper's worktree (clean, by step 1): by its name, so
+        // the message is git's plain "Merge branch …"; the merge commit runs the hooks and a refusal is the error.
+        let mut conflicts: Vec<(&InRepo, Vec<String>)> = Vec::new();
+        for c in &changed {
+            if let Some(files) = git
+                .merge_in(&c.in_repo.worktree, &c.in_repo.ticket_branch)
+                .await?
+            {
+                conflicts.push((c.in_repo, files));
+            }
         }
-        squash(&git, &ticket_wt, &helper.branch, &message).await?;
+        if !conflicts.is_empty() {
+            let text = if several {
+                let named: Vec<RepoConflict<'_>> = conflicts
+                    .iter()
+                    .map(|(in_repo, files)| RepoConflict {
+                        repo: &in_repo.repo.name,
+                        folder: &in_repo.folder,
+                        against: &in_repo.ticket_branch,
+                        files,
+                    })
+                    .collect();
+                conflict_text_in(&label, piece, &named)
+            } else {
+                let (in_repo, files) = &conflicts[0];
+                conflict_text(&label, piece, &in_repo.ticket_branch, files)
+            };
+            return Err(BoardError::refused(Refusal::MoveRefused, text));
+        }
 
-        // 4. Merged: the session ends, the worktree goes, the branch stays.
+        // 3. The squash, in the ticket's worktree of each changed repo; a refusal puts back the repos squashed before.
+        let mut files: Vec<String> = Vec::new();
+        let mut per_repo: Vec<(&InRepo, usize)> = Vec::new();
+        let mut squashed: Vec<&Changed<'_>> = Vec::new();
+        for c in &changed {
+            let repo = Path::new(&c.in_repo.repo.path);
+            let range = format!("{}..{}", c.onto, helper.branch);
+            let subjects = git
+                .run(
+                    repo,
+                    &["log", "--reverse", "--no-merges", "--format=%s", &range],
+                )
+                .await?;
+            let touched: Vec<String> = git
+                .run(repo, &["diff", "--name-only", "--no-renames", &range])
+                .await?
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|path| HelperRoom::in_room(c.in_repo, path))
+                .collect();
+            let mut message = format!("{} ({label})\n\n", helper.title);
+            for subject in subjects.lines().filter(|s| !s.trim().is_empty()) {
+                message.push_str(&format!("- {subject}\n"));
+            }
+            if let Err(e) = squash(&git, &c.in_repo.ticket_worktree, &helper.branch, &message).await
+            {
+                for done in &squashed {
+                    if let Err(e) = git
+                        .run(
+                            &done.in_repo.ticket_worktree,
+                            &["reset", "--quiet", "--hard", &done.onto],
+                        )
+                        .await
+                    {
+                        tracing::warn!(repo = done.in_repo.repo.name, error = %e, "can't put a squashed repo back");
+                    }
+                }
+                return Err(e);
+            }
+            squashed.push(c);
+            per_repo.push((c.in_repo, touched.len()));
+            files.extend(touched);
+        }
+
+        // 4. Merged: the session ends, the room goes, the branch stays.
         store::merged(pool, &helper.id, &files).await?;
         if let Some(live) = self.live_session(&helper)
             && let Err(e) = inner.sessions.stop(&live.id).await
         {
             tracing::warn!(helper = helper.id, error = %e, "can't end a merged helper's session");
         }
-        if let Err(e) = crate::review::finish::remove_worktree(&git, repo, helper_wt).await {
-            tracing::warn!(helper = helper.id, error = %e, "can't remove a merged helper's worktree");
+        for in_room in room.room.removal_order() {
+            if in_room.worktree.is_dir()
+                && let Err(e) = crate::review::finish::remove_worktree(
+                    &git,
+                    Path::new(&in_room.repo.path),
+                    &in_room.worktree,
+                )
+                .await
+            {
+                tracing::warn!(helper = helper.id, error = %e, "can't remove a merged helper's worktree");
+            }
         }
+        crate::repos::room::remove_room_folder(&inner.data, &room.room);
         let helper = self.piece(&ticket, piece).await?;
         self.record(&ticket, &helper, "merged", None).await?;
-        let count = files.len();
-        let plural = if count == 1 { "" } else { "s" };
-        Ok(HelperReply {
-            text: format!(
-                "Merged {label} ({}) into {against}: {count} file{plural}. Its worktree is removed; its branch stays until {} is Done.",
+        let files_text = |count: usize| {
+            let plural = if count == 1 { "" } else { "s" };
+            format!("{count} file{plural}")
+        };
+        let text = if several {
+            let merged = per_repo
+                .iter()
+                .map(|(in_repo, count)| {
+                    format!(
+                        "{} into {} ({})",
+                        in_repo.repo.name,
+                        in_repo.ticket_branch,
+                        files_text(*count)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let unchanged: Vec<&str> = room
+                .repos
+                .iter()
+                .filter(|r| !per_repo.iter().any(|(m, _)| m.repo.id == r.repo.id))
+                .map(|r| r.repo.name.as_str())
+                .collect();
+            let unchanged = if unchanged.is_empty() {
+                String::new()
+            } else {
+                format!("; {} unchanged", unchanged.join(", "))
+            };
+            format!(
+                "Merged {label} ({}): {merged}{unchanged}. Its room is removed; its branches stay until {} is Done.",
                 helper.title, ticket.key
-            ),
-            helper,
-        })
+            )
+        } else {
+            format!(
+                "Merged {label} ({}) into {}: {}. Its worktree is removed; its branch stays until {} is Done.",
+                helper.title,
+                changed[0].in_repo.ticket_branch,
+                files_text(files.len()),
+                ticket.key
+            )
+        };
+        Ok(HelperReply { text, helper })
     }
 }
 

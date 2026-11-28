@@ -238,6 +238,44 @@ pub async fn ticket_room(
     Ok(Room { root, repos })
 }
 
+/// A helper's room (122): shaped like its ticket's `ticket` room, at `name` (`SHOP-40.3`), every repo of the ticket's
+/// room where it sits in the ticket's. One repo: today's `wt/<repo folder>/<KEY>.<n>`, its root the worktree; several:
+/// `rooms/<PROJECT>/<KEY>.<n>/`, the home's worktree when the ticket's root is the home's, else a plain folder. Its
+/// rows are `None`: a helper's state is its own (the `helpers` table), on the same branch in every repo.
+pub fn helper_room(
+    data: &DataDir,
+    project: &Project,
+    ticket: &Room,
+    name: &str,
+) -> Result<Room, DataDirError> {
+    let repos: Vec<Repo> = ticket.repos.iter().map(|r| r.repo.clone()).collect();
+    let (root, placed) = layout(data, project, &repos, name)?;
+    let several = !ticket.is_one_repo();
+    let repos = ticket
+        .repos
+        .iter()
+        .map(|in_ticket| {
+            let laid_out = placed
+                .iter()
+                .find(|(repo, _)| repo.id == in_ticket.repo.id)
+                .map(|(_, at)| at.clone())
+                .unwrap_or_else(|| root.join(&in_ticket.repo.name));
+            // Where it sits in the ticket's room, so the helper's room reads the same (a home holding `backend/`).
+            let worktree = match in_ticket.worktree.strip_prefix(&ticket.root) {
+                Ok(rel) if several && rel.as_os_str().is_empty() => root.clone(),
+                Ok(rel) if several => root.join(rel),
+                _ => laid_out,
+            };
+            RoomRepo {
+                repo: in_ticket.repo.clone(),
+                worktree,
+                row: None,
+            }
+        })
+        .collect();
+    Ok(Room { root, repos })
+}
+
 /// A repo the project no longer lists, as the ticket's row in it knows it: its name, checkout and base.
 fn removed_repo(project: &Project, row: &TicketRepo) -> Repo {
     let mut repo = Repo::unsaved(
@@ -393,6 +431,52 @@ mod tests {
         assert_eq!(placed[0].1, root);
         assert_eq!(placed[1].1, root.join("services/api"));
         assert_eq!(placed[2].1, root.join("frontend"));
+    }
+
+    #[test]
+    fn a_helpers_room_is_shaped_like_its_tickets() {
+        let data = DataDir::new("/d");
+        let one = repo("a", "/code/shop-web", false);
+        let p = project(vec![one.clone()]);
+        let (root, placed) = layout(&data, &p, std::slice::from_ref(&one), "SHOP-1").unwrap();
+        let ticket = Room {
+            root,
+            repos: vec![RoomRepo {
+                repo: one,
+                worktree: placed[0].1.clone(),
+                row: None,
+            }],
+        };
+        let helper = helper_room(&data, &p, &ticket, "SHOP-1.3").unwrap();
+        assert_eq!(helper.root, PathBuf::from("/d/wt/shop-web/SHOP-1.3"));
+        assert_eq!(helper.repos[0].worktree, helper.root);
+
+        let (h, api) = (
+            repo("h", "/code/shop", true),
+            repo("api", "/code/shop/services/api", false),
+        );
+        let p = project(vec![h.clone(), api.clone()]);
+        let root = PathBuf::from("/d/rooms/SHOP/SHOP-2");
+        let ticket = Room {
+            root: root.clone(),
+            repos: vec![
+                RoomRepo {
+                    repo: h,
+                    worktree: root.clone(),
+                    row: None,
+                },
+                RoomRepo {
+                    repo: api,
+                    worktree: root.join("services/api"),
+                    row: None,
+                },
+            ],
+        };
+        let helper = helper_room(&data, &p, &ticket, "SHOP-2.1").unwrap();
+        let at = PathBuf::from("/d/rooms/SHOP/SHOP-2.1");
+        assert_eq!(helper.root, at);
+        assert_eq!(helper.repos[0].worktree, at);
+        assert_eq!(helper.repos[1].worktree, at.join("services/api"));
     }
 
     #[test]

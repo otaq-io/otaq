@@ -143,7 +143,9 @@ impl Helpers {
         let board = &self.inner.board;
         let pool = board.store().pool();
         let worktree = Path::new(&helper.worktree);
-        if !worktree.join(".git").exists() {
+        // Its room (122): every repo's worktree there; a one-repo room is the one worktree.
+        let room = self.room_of(ticket, helper).await?;
+        if !worktree.is_dir() || room.repos.iter().any(|r| !r.worktree.join(".git").exists()) {
             return Err(BoardError::refused(
                 crate::board::Refusal::NoWorktree,
                 format!("{}'s worktree is gone", helper.label()),
