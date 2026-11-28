@@ -217,8 +217,9 @@ pub fn room_servers(
 
 /// Adds the repos' servers to a ticket session's `launched` (its agent, its checker, a helper; tuq 140): the ticket's
 /// room, at `root` when the session's room is elsewhere (a helper's own), each repo's servers for the session's tool
-/// as [`room_servers`] picks them, trusted as [`crate::agent_tools::setup::Trust::trusts`] says. A one-repo room, a
-/// room that can't be read, and a room whose repos have no servers leave the launch as it was.
+/// as [`room_servers`] picks them, trusted as [`crate::agent_tools::setup::Trust::trusts`] says, and the git folders
+/// its worktrees commit through ([`git_folders`], [`crate::agent_tools::AgentTool::add_repo_git_folders`]). A one-repo
+/// room and a room that can't be read leave the launch as it was.
 pub async fn add_to_launch(
     board: &Board,
     adapters: &Adapters,
@@ -250,6 +251,8 @@ pub async fn add_to_launch(
         return;
     }
     let room = rebased(room, root);
+    // Every repo's git folders, trusted or not and the home's too: the session commits in each worktree.
+    adapters.add_repo_git_folders(launched, &git_folders(&room));
     let tool = launched.tool;
     let mut trusted = Vec::new();
     for repo in &room.repos {
@@ -259,6 +262,23 @@ pub async fn add_to_launch(
     }
     let servers = room_servers(tool, &room, |r| trusted.contains(&r.repo.id));
     adapters.add_repo_servers(launched, &servers);
+}
+
+/// The git folders outside a several-repo room that its worktrees commit through
+/// ([`super::room::git_write_folders`]), each once, in the room's repo order; none for a one-repo room.
+pub fn git_folders(room: &Room) -> Vec<PathBuf> {
+    if room.is_one_repo() {
+        return Vec::new();
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for repo in &room.repos {
+        for folder in super::room::git_write_folders(&repo.worktree) {
+            if !folder.starts_with(&room.root) && !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+    }
+    out
 }
 
 /// `room` with its root at `root`, each repo at the same place inside it (a helper's room, at the root its session

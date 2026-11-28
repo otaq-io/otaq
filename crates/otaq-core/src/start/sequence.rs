@@ -1327,7 +1327,7 @@ impl Starter {
                 },
             )
             .map_err(|e| StartError::Other(e.to_string()))?;
-        // Above several repos, each repo's MCP servers, started in its folder (tuq 140); one repo: nothing.
+        // Above several repos, each repo's MCP servers, started in its folder (tuq 140), and its git folders; one repo: nothing.
         crate::repos::config::add_to_launch(
             &inner.board,
             &inner.adapters,

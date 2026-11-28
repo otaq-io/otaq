@@ -509,7 +509,7 @@ impl Helpers {
             )
             .map_err(|e| BoardError::refused(Refusal::NotAvailableYet, e.to_string()))?;
         launched.plan.env.push((piece_env_var(), piece.to_string()));
-        // Above several repos, each repo's MCP servers, started in its folder of the helper's room (tuq 140).
+        // Above several repos, each repo's MCP servers, started in its folder of the helper's room (tuq 140), and its git folders.
         crate::repos::config::add_to_launch(
             &inner.board,
             &inner.adapters,

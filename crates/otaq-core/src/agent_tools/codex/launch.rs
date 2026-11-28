@@ -11,7 +11,9 @@
 //! approval, sandbox or bypass flag** (d0011): the user's own Codex settings apply; the pre-approvals of `otaq` and
 //! tuq's commands and the hooks come from the one-time setup (T-0351). Otaq's own skills come from that same
 //! installed plugin and the user's own (their tuq's too) are the ones Codex finds itself; Otaq never writes skills
-//! into a worktree, so the first prompt only names one (`$otaq:work-ticket`).
+//! into a worktree, so the first prompt only names one (`$otaq:work-ticket`). A several-repo room adds its repos' MCP
+//! servers ([`add_repo_servers`]) and, as `--add-dir`, the git folders its worktrees commit through
+//! ([`add_writable_folders`]); a one-repo launch has neither.
 //!
 //! Codex can't take a chosen id: a new conversation's id is captured after start (its `SessionStart` hook, T-0350)
 //! and the session's id stays empty until then; a resume names the stored id.
@@ -132,6 +134,33 @@ pub(super) fn add_repo_servers(
         0
     };
     args.splice(at..at, overrides);
+}
+
+/// The option that adds a folder Codex's sandbox may write, beside the one the session starts in.
+const ADD_DIR: &str = "--add-dir";
+
+/// A several-repo room's git folders ([`crate::repos::room::git_write_folders`]) added to a launch's `args` as
+/// `--add-dir <folder>` each, after the common flags (before `resume`, which keeps the top-level options). Codex's
+/// sandbox writes only in the folder the session starts in (and the temporary ones), and a room's worktrees commit
+/// through git folders in the user's checkouts: without these a `git -C backend commit` failed on `index.lock` and
+/// asked for approval at every git write (Windows, 2026-11-28; `ideas/home-folders/codex-windows-probe.md`). A
+/// one-repo worktree's commits run outside the sandbox through the setup's `git add` / `git commit` rules, which a
+/// room's `git -C <repo> …` doesn't match, so a one-repo launch never gets these. Approval and sandbox settings stay
+/// the user's (d0011): with a sandbox that writes nowhere, the added folders change nothing.
+pub(super) fn add_writable_folders(args: &mut Vec<String>, folders: &[PathBuf]) {
+    if folders.is_empty() {
+        return;
+    }
+    let added: Vec<String> = folders
+        .iter()
+        .flat_map(|folder| [ADD_DIR.to_owned(), folder.display().to_string()])
+        .collect();
+    let at = if args.starts_with(&COMMON_FLAGS.map(str::to_owned)) {
+        COMMON_FLAGS.len()
+    } else {
+        0
+    };
+    args.splice(at..at, added);
 }
 
 /// A server's approval mode for its tools (`auto`, `prompt`, `writes`, `approve`; the probe, M1).
@@ -707,7 +736,17 @@ mod tests {
         }
     }
 
-    /// A one-repo launch stays byte for byte as today.
+    /// Adapters on Otaq's test launch folders, reading none of the tools' own files.
+    fn adapters(dir: &Path) -> Adapters {
+        Adapters::launching_only(
+            Some(launch_context()),
+            crate::data_dir::DataDir::new(dir.join("data")),
+        )
+    }
+
+    /// A one-repo launch stays byte for byte as today: no servers and no git folders, though its worktree's git data
+    /// is in the user's checkout too (its commits run outside the sandbox through the setup's `git add` / `git commit`
+    /// rules).
     #[test]
     fn a_one_repo_launch_is_unchanged() {
         use crate::agent_tools::test_support::{one_repo_room, servers};
@@ -715,7 +754,90 @@ mod tests {
         let adapter = codex();
         let before = adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
         let mut plan = before.clone();
-        adapter.add_repo_servers(&mut plan, &servers(Tool::Codex, &one_repo_room(dir.path())));
+        let room = one_repo_room(dir.path());
+        linked_worktrees(dir.path(), &room);
+        adapter.add_repo_servers(&mut plan, &servers(Tool::Codex, &room));
         assert_eq!(plan, before);
+        let folders = crate::repos::config::git_folders(&room);
+        assert_eq!(folders, Vec::<PathBuf>::new(), "a one-repo room adds none");
+        let adapters = adapters(dir.path());
+        let mut launched = adapters
+            .launch(Some(Tool::Codex), &request(LaunchRole::TicketAgent))
+            .unwrap();
+        let untouched = launched.clone();
+        adapters.add_repo_git_folders(&mut launched, &folders);
+        assert_eq!(launched, untouched);
+    }
+
+    /// Makes each repo of `room` a linked worktree of a checkout in `dir/code/<name>`, as git lays it out: a `.git`
+    /// file naming `<checkout>/.git/worktrees/<name>`, whose `commondir` is the checkout's `.git`. The checkouts' `.git`
+    /// folders.
+    fn linked_worktrees(dir: &Path, room: &crate::repos::room::Room) -> Vec<PathBuf> {
+        let mut checkouts = Vec::new();
+        for repo in &room.repos {
+            let git = dir.join("code").join(&repo.repo.name).join(".git");
+            let own = git.join("worktrees").join(&repo.repo.name);
+            for sub in ["objects", "refs", "logs", "hooks"] {
+                std::fs::create_dir_all(git.join(sub)).unwrap();
+            }
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("commondir"), "../..\n").unwrap();
+            std::fs::write(
+                repo.worktree.join(".git"),
+                format!("gitdir: {}\n", own.display()),
+            )
+            .unwrap();
+            checkouts.push(git);
+        }
+        checkouts
+    }
+
+    /// A several-repo room's worktrees commit through git folders in the user's checkouts, outside the room, which
+    /// Codex's sandbox doesn't let the session write: each comes as `--add-dir` right after the common flags (top-level
+    /// options, which `resume` keeps), the worktree's own git folder then its checkout's objects, refs and logs; never
+    /// the checkout's hooks or config. The rest of the launch, new or resumed, stays as it was, with no approval or
+    /// sandbox flag.
+    #[test]
+    fn a_two_repo_room_may_write_its_worktrees_git_folders() {
+        use crate::agent_tools::test_support::two_repo_room;
+        let dir = tempfile::tempdir().unwrap();
+        let room = two_repo_room(dir.path());
+        let checkouts = linked_worktrees(dir.path(), &room);
+        let folders = crate::repos::config::git_folders(&room);
+        let mut expected_folders = Vec::new();
+        for (git, name) in checkouts.iter().zip(["backend", "frontend"]) {
+            expected_folders.extend([
+                git.join("worktrees").join(name),
+                git.join("objects"),
+                git.join("refs"),
+                git.join("logs"),
+            ]);
+        }
+        assert_eq!(folders, expected_folders);
+        let adapters = adapters(dir.path());
+        for resume in [None, Some("019a".to_owned())] {
+            let mut req = request(LaunchRole::TicketAgent);
+            req.resume = resume;
+            let before = adapters.launch(Some(Tool::Codex), &req).unwrap();
+            let mut launched = before.clone();
+            adapters.add_repo_git_folders(&mut launched, &folders);
+            let mut expected: Vec<String> = COMMON_FLAGS.map(str::to_owned).to_vec();
+            for folder in &folders {
+                expected.extend(["--add-dir".to_owned(), folder.display().to_string()]);
+            }
+            expected.extend(before.plan.args[COMMON_FLAGS.len()..].iter().cloned());
+            assert_eq!(launched.plan.args, expected);
+            assert_eq!(launched.plan.env, before.plan.env);
+            assert_eq!(launched.plan.cwd, before.plan.cwd);
+            assert_no_forbidden_flag(&launched.plan.args);
+            assert!(!launched.plan.args.iter().any(|a| a.ends_with("hooks")));
+        }
+        // Another tool's sandbox doesn't stop git there: its launch stays as it was.
+        let before = adapters
+            .launch(Some(Tool::Claude), &request(LaunchRole::TicketAgent))
+            .unwrap();
+        let mut launched = before.clone();
+        adapters.add_repo_git_folders(&mut launched, &folders);
+        assert_eq!(launched, before);
     }
 }
