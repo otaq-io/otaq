@@ -79,6 +79,10 @@ pub struct RepoInfo {
     pub base_branch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub home: bool,
+    /// The keys of the other projects that have this repo too, oldest first (138): Project settings' "frontend is also
+    /// in SHOP". Nothing is shared between them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_in: Vec<String>,
 }
 
 impl RepoInfo {
@@ -92,11 +96,13 @@ impl RepoInfo {
             path,
             base_branch: base_branch.into(),
             home: false,
+            also_in: Vec::new(),
         }
     }
 }
 
 impl From<&Repo> for RepoInfo {
+    /// Without [`RepoInfo::also_in`], which [`also_in`] reads.
     fn from(repo: &Repo) -> Self {
         Self {
             id: repo.id.clone(),
@@ -104,6 +110,7 @@ impl From<&Repo> for RepoInfo {
             path: repo.path.clone(),
             base_branch: repo.base_branch.clone(),
             home: repo.home,
+            also_in: Vec::new(),
         }
     }
 }
@@ -182,15 +189,19 @@ pub async fn repo(e: impl SqliteExecutor<'_>, id: &str) -> Result<Option<Repo>, 
         .await?)
 }
 
-/// The ids of the projects that have the repo at `path`.
-pub async fn projects_with_path(
+/// The keys of the projects other than `project_id` that have the repo at `path`, oldest first (138).
+pub async fn also_in(
     e: impl SqliteExecutor<'_>,
+    project_id: &str,
     path: &str,
 ) -> Result<Vec<String>, StoreError> {
     Ok(sqlx::query_scalar(
-        "SELECT project_id FROM project_repos WHERE path = ? AND removed_at IS NULL ORDER BY created_at",
+        "SELECT p.key FROM project_repos r JOIN projects p ON p.id = r.project_id
+         WHERE r.path = ? AND r.project_id <> ? AND r.removed_at IS NULL
+         ORDER BY p.created_at, p.key",
     )
     .bind(path)
+    .bind(project_id)
     .fetch_all(e)
     .await?)
 }

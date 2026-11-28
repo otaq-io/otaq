@@ -206,7 +206,8 @@ stored_enum! {
     pub enum Refusal ("refusal") {
         /// The folder doesn't exist or isn't inside a git repository.
         NotAGitRepo = "not_a_git_repo",
-        /// The repository is already a project.
+        /// The repository is already a project. No longer sent: a repo can be in several projects (138); kept so the
+        /// wire stays as it was.
         AlreadyAdded = "already_added",
         /// The project has this repo already (Add repo, 133). Another project having it is fine (138).
         AlreadyInProject = "already_in_project",

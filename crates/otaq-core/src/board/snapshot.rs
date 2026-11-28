@@ -159,14 +159,17 @@ impl Board {
             &self.limit_stops().snapshot(),
         )
         .len();
+        let mut repos = Vec::with_capacity(project.repos.len());
+        for repo in &project.repos {
+            let mut info = crate::repos::RepoInfo::from(repo);
+            info.also_in =
+                crate::repos::also_in(self.store.pool(), &project.id, &repo.path).await?;
+            repos.push(info);
+        }
         Ok(ProjectInfo {
             key: project.key.clone(),
             name: project.name.clone(),
-            repos: project
-                .repos
-                .iter()
-                .map(crate::repos::RepoInfo::from)
-                .collect(),
+            repos,
             agents_working: u32::try_from(working).unwrap_or(0),
             needs_you: u32::try_from(needs_you).unwrap_or(u32::MAX),
             paused_since: project.paused_since,

@@ -285,3 +285,64 @@ async fn deleting_a_finished_tickets_worktree_drops_it_from_prime() {
     );
     w.stop().await;
 }
+
+/// One repo in two projects (tuq 138): frontend is FE's only repo and one of SHOP's. A ticket started in each has its
+/// branch in frontend, and Cleanup lists neither: a branch counts as named when a ticket of any project that has the
+/// repo names it. A real leftover there is listed once, under the project its name carries, and deletes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_in_two_projects_keeps_both_projects_live_branches() {
+    let w = TestService::start().await;
+    let frontend = w.repos.repo("frontend", 1);
+    w.board
+        .add_project(&otaq_core::board::projects::AddProject {
+            path: frontend.display().to_string(),
+            key: Some("FE".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    w.add_project("shop-web").await;
+    w.board
+        .add_repo("SHOP", &frontend.display().to_string())
+        .await
+        .unwrap();
+    let fe = w.create("FE", "Button colours").await;
+    let shop = w.create("SHOP", "Coupons").await;
+    for ticket in [&fe, &shop] {
+        otaq_core::start::prepare_room(&w.board, &w.data, &ticket.key.to_string())
+            .await
+            .unwrap();
+        w.force_status(ticket, Status::Working).await;
+    }
+    let branches = git(&frontend, &["branch", "--list", "otaq/*"]);
+    assert!(
+        branches.contains("otaq/FE-1") && branches.contains("otaq/SHOP-1"),
+        "{branches}"
+    );
+    git(&frontend, &["branch", "otaq/FE-99"]);
+
+    let items = w.cleanup.scan().await.unwrap();
+    let listed: Vec<String> = items
+        .iter()
+        .filter(|i| i.group == CleanupGroup::Branches)
+        .map(|i| i.label.clone())
+        .collect();
+    assert_eq!(listed, ["frontend · otaq/FE-99"]);
+
+    let outcome = w
+        .cleanup
+        .delete(
+            &[target(&items, CleanupGroup::Branches, "otaq/FE-99")],
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.deleted.len(), 1, "{outcome:?}");
+    let branches = git(&frontend, &["branch", "--list", "otaq/*"]);
+    assert!(!branches.contains("otaq/FE-99"), "{branches}");
+    assert!(
+        branches.contains("otaq/FE-1") && branches.contains("otaq/SHOP-1"),
+        "{branches}"
+    );
+    w.stop().await;
+}

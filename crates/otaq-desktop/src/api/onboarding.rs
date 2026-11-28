@@ -463,14 +463,12 @@ mod tests {
             .unwrap();
         assert_eq!(added, json!({ "kind": "added", "key": "SHOP" }));
 
-        // The same folder again: already added.
+        // The same folder again: a repo can be in several projects (138), so it reads as a new one, under a free key.
         let again = request(&h.app, "onboarding.form", form(&repo))
             .await
             .unwrap();
-        assert_eq!(
-            again["error"]["title"],
-            format!("shop-web is already in {}", otaq_core::naming::PRODUCT_NAME)
-        );
+        assert_eq!(again["folder_look"], "valid", "{again}");
+        assert_ne!(again["key"]["value"], "SHOP");
         // The project is on its board at once: no Flow step, and onboarding doesn't open again.
         let start = request(&h.app, "onboarding.start", Value::Null)
             .await

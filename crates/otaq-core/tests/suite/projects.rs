@@ -106,13 +106,14 @@ async fn validation() {
 
     let shop = f.repos.repo("shop-web", 1);
     f.board.add_project(&add(&shop)).await.unwrap();
-    let err = f
+    // A repo another project has can be a project too (138): the folder reads as a new one, under a free key.
+    let again = f
         .board
-        .add_project(&add(&shop.join(".")))
+        .probe_folder(&shop.join(".").display().to_string())
         .await
-        .unwrap_err();
-    assert_eq!(err.refusal(), Some(Refusal::AlreadyAdded), "{err}");
-    assert_eq!(err.to_string(), "shop-web is already added as SHOP");
+        .unwrap();
+    assert_eq!(again.name, "shop-web");
+    assert_ne!(again.suggested_key, "SHOP");
 
     let other = f.repos.repo("shopify", 1);
     for (key, refusal) in [

@@ -224,6 +224,12 @@
   white-space: nowrap;
 }
 
+/* "also in FE" (tuq 138): a quiet note before the actions. */
+.project-settings-repo-also-in {
+  color: var(--text-muted);
+  font: 400 11.5px var(--font-ui);
+}
+
 .project-settings-repo-remove {
   color: var(--st-error);
 }

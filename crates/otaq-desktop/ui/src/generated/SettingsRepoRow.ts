@@ -23,4 +23,8 @@ remove: string,
 /**
  * The Remove button's name: "Remove backend".
  */
-remove_label: string, };
+remove_label: string, 
+/**
+ * "also in FE" on a repo other projects have too (138); `None` otherwise.
+ */
+also_in: string | null, };

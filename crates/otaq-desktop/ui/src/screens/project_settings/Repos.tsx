@@ -1,5 +1,6 @@
 // Project settings → Repos (tuq 133, 121, 138; frame E2-A): the project's repos with their folders and base branches
-// and which one is the home, each with Mark as home (or Not the home) and Remove, then Add repo; a repo's own page
+// and which one is the home ("also in FE" on one another project has too), each with Mark as home (or Not the home)
+// and Remove, then Add repo; a repo's own page
 // under the list; and a one-repo project's quiet "Add a repo…" in its Repository card (frame FE). Every word comes
 // from Rust (`project_settings.rs`). Remove asks the service first: a repo an open ticket changed is refused, the
 // reason under its row ("backend has changes in SHOP-40 and SHOP-42. …"); otherwise a question confirms it. Each
@@ -114,6 +115,9 @@ export function ReposCard({
               <td className="project-settings-repo-folder">{repo.folder}</td>
               <td>{repo.base_branch}</td>
               <td className="project-settings-repo-actions">
+                {repo.also_in !== null && (
+                  <span className="project-settings-repo-also-in">{repo.also_in}</span>
+                )}
                 <button
                   type="button"
                   className="settings-link"

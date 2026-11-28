@@ -8149,6 +8149,10 @@
     "RepoInfo": {
       "kind": "struct",
       "fields": {
+        "also_in": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
         "base_branch": {
           "ty": "String",
           "required": true
