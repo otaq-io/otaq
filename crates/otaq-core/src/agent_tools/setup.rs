@@ -140,6 +140,31 @@ impl Trust {
         Some(outcome)
     }
 
+    /// Records the trust for a folder Otaq made that is in no repo: a several-repo ticket's room without a home
+    /// (`rooms/<PROJECT>/<KEY>`, tuq 121). A ticket's worktrees need nothing: each tool trusts a worktree of a repo
+    /// it trusts, as it trusts `wt/<repo>/<KEY>`, and a home's worktree is one. Without it Codex rejects every command
+    /// there and asks nothing (`ideas/home-folders/codex-windows-probe.md`). In every tool that keeps folder trust,
+    /// off the async threads; a failure is logged and never lists the project, and never stops a start.
+    pub async fn record_folder(&self, folder: &std::path::Path) {
+        let Some(adapters) = self.inner.adapters.get() else {
+            return;
+        };
+        for &tool in Tool::ALL {
+            let (adapters, at) = (adapters.clone(), folder.to_path_buf());
+            let outcome =
+                tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&at)).await;
+            match outcome {
+                Ok(Some(SetupOutcome::Failed { reason })) => {
+                    tracing::warn!(folder = %folder.display(), %tool, reason, "can't record the room's trust");
+                }
+                Err(e) => {
+                    tracing::warn!(folder = %folder.display(), %tool, error = %e, "recording the room's trust stopped");
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
     /// The projects whose latest attempt failed, by key, then tool.
     pub fn failed(&self) -> Vec<TrustFailure> {
         self.inner
@@ -369,6 +394,73 @@ mod tests {
             SetupOutcome::combined([Recorded, failed("a"), failed("b")]),
             Some(failed("a"))
         );
+    }
+
+    /// A several-repo room without a home (`rooms/SHOP/SHOP-1`) is in no repo, so no tool trusts it through a repo:
+    /// Claude Code, Codex and Copilot each record it, in scratch homes; OpenCode keeps no folder trust. No project is
+    /// listed as trusted or failed for it.
+    #[tokio::test]
+    async fn a_room_without_a_home_is_trusted_in_every_tool_that_keeps_trust() {
+        use crate::agent_tools::{ToolContext, claude, codex, copilot, opencode};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        for dir in [".codex", ".copilot"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let claude_file = home.join(".claude.json");
+        std::fs::write(&claude_file, "{}").unwrap();
+        let room = tmp.path().join("data/rooms/SHOP/SHOP-1");
+        std::fs::create_dir_all(&room).unwrap();
+        let data = crate::data_dir::DataDir::new(tmp.path().join("data"));
+        let tool = ToolContext {
+            launch: None,
+            path: std::ffi::OsString::new(),
+            home: Some(home.clone()),
+            data: data.clone(),
+            own_data: false,
+        };
+        let claude_config = claude::trust::ClaudeConfig::new(&claude_file, None);
+        let adapters = Adapters::of(
+            claude::ClaudeCode::new(claude::ClaudeContext {
+                launch: None,
+                check: crate::tools::CheckEnv {
+                    path: std::ffi::OsString::new(),
+                    claude_config_dir: None,
+                    managed_settings_dir: std::path::PathBuf::new(),
+                },
+                data,
+                trust: Some(claude_config.clone()),
+            }),
+            codex::Codex::with_context(codex::CodexContext {
+                tool: tool.clone(),
+                codex_home: Some(home.join(".codex")),
+                held_back: false,
+            }),
+            copilot::Copilot::with_context(copilot::CopilotContext {
+                tool: tool.clone(),
+                copilot_home: Some(home.join(".copilot")),
+            }),
+            opencode::OpenCode::new(tool),
+        );
+        let trust = Trust::default();
+        trust.set_adapters(adapters);
+        trust.record_folder(&room).await;
+
+        assert_eq!(
+            claude_config.is_trusted(&claude::trust::trust_key(&room)),
+            Ok(true)
+        );
+        let codex_config = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+        assert!(
+            codex_config.contains("rooms/SHOP/SHOP-1") && codex_config.contains("trusted"),
+            "{codex_config}"
+        );
+        let copilot_config = std::fs::read_to_string(home.join(".copilot/config.json")).unwrap();
+        assert!(
+            copilot_config.contains("rooms/SHOP/SHOP-1"),
+            "{copilot_config}"
+        );
+        assert!(trust.trusted().is_empty() && trust.failed().is_empty());
     }
 
     #[test]

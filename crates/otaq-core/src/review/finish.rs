@@ -184,8 +184,8 @@ impl Review {
 }
 
 /// The uncommitted files in a ticket's room, every repo's: a one-repo room's as git lists them, a several-repo
-/// room's under each repo's name (`backend/src/a.rs`). Inside a home, the other repos are ignored
-/// ([`crate::repos::room::ignore_in_home`]), so each file is listed once.
+/// room's under each repo's name (`backend/src/a.rs`). Inside a home, the other repos' worktrees are left out
+/// ([`crate::repos::room::Room::nested_in`]), so each file is listed once, under its own repo.
 pub(crate) async fn room_uncommitted(
     git: &crate::git::Git,
     room: &crate::repos::room::Room,
@@ -195,7 +195,18 @@ pub(crate) async fn room_uncommitted(
         if !in_room.worktree.is_dir() {
             continue;
         }
-        let files = git.uncommitted_files(&in_room.worktree).await?;
+        let nested = room.nested_in(in_room);
+        let files: Vec<String> = git
+            .uncommitted_files(&in_room.worktree)
+            .await?
+            .into_iter()
+            .filter(|f| {
+                let f = f.trim_end_matches('/');
+                !nested
+                    .iter()
+                    .any(|n| n == f || f.starts_with(&format!("{n}/")))
+            })
+            .collect();
         match room.is_one_repo() {
             true => dirty.extend(files),
             false => dirty.extend(

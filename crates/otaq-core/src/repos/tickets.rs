@@ -407,16 +407,34 @@ pub async fn changed(
     git: &Git,
     ticket_id: &str,
 ) -> Result<Vec<TicketRepo>, StoreError> {
+    let rows = of_ticket(e, ticket_id).await?;
     let mut out = Vec::new();
-    for row in of_ticket(e, ticket_id).await? {
-        if row_changed(git, &row).await {
-            out.push(row);
+    for row in &rows {
+        if row_changed(git, row, &nested_in(row, &rows)).await {
+            out.push(row.clone());
         }
     }
     Ok(out)
 }
 
-pub(crate) async fn row_changed(git: &Git, row: &TicketRepo) -> bool {
+/// The other rows' worktrees inside `row`'s, as paths relative to it: a home's worktree holds the room's other repos
+/// (tuq 121), which are never the home's own changes.
+pub(crate) fn nested_in(row: &TicketRepo, rows: &[TicketRepo]) -> Vec<String> {
+    let Some(at) = row.worktree_path.as_deref().map(Path::new) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter(|other| other.repo_id != row.repo_id)
+        .filter_map(|other| other.worktree_path.as_deref())
+        .filter_map(|w| Path::new(w).strip_prefix(at).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .collect()
+}
+
+/// Whether one repo of a ticket changed: commits beyond its base, or uncommitted files outside `nested` (the other
+/// repos' worktrees inside this one, [`nested_in`]).
+pub(crate) async fn row_changed(git: &Git, row: &TicketRepo, nested: &[String]) -> bool {
     let Some(base) = row.base_sha.as_deref() else {
         return false;
     };
@@ -427,8 +445,15 @@ pub(crate) async fn row_changed(git: &Git, row: &TicketRepo) -> bool {
             .run(worktree, &["rev-list", "--count", &format!("{base}..HEAD")])
             .await
             .is_ok_and(|n| n.trim() != "0");
+        let excluded: Vec<String> = nested.iter().map(|n| format!(":(exclude){n}")).collect();
+        let mut args = vec!["status", "--porcelain"];
+        if !excluded.is_empty() {
+            args.push("--");
+            args.push(".");
+            args.extend(excluded.iter().map(String::as_str));
+        }
         let dirty = git
-            .run(worktree, &["status", "--porcelain"])
+            .run(worktree, &args)
             .await
             .is_ok_and(|s| !s.trim().is_empty());
         return ahead || dirty;

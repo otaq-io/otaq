@@ -1185,6 +1185,23 @@ impl Adapters {
         )
     }
 
+    /// Adapters with each tool's own home given, none read from the environment (tests in scratch homes).
+    #[cfg(test)]
+    pub(crate) fn of(
+        claude: claude::ClaudeCode,
+        codex: codex::Codex,
+        copilot: copilot::Copilot,
+        opencode: opencode::OpenCode,
+    ) -> Self {
+        Self {
+            shipped_skills: None,
+            claude: Arc::new(claude),
+            codex: Arc::new(codex),
+            copilot: Arc::new(copilot),
+            opencode: Arc::new(opencode),
+        }
+    }
+
     /// Where the shipped skills are read from to show what an agent reads: the installed app's bundle.
     pub fn shipped_skills(&self) -> Option<&Path> {
         self.shipped_skills.as_deref()

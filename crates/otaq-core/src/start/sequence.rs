@@ -908,6 +908,10 @@ impl Starter {
                 .filter(|w| !w.made.is_empty())
                 .cloned(),
         );
+        // A room without a home is in no repo: its tools trust it as they trust a worktree of a project's repo.
+        if !prepared.worktrees.iter().any(|w| w.path == prepared.root) {
+            board.trust().record_folder(&prepared.root).await;
+        }
         let checkout = |repo_id: &str| -> &Path {
             rows.iter()
                 .find(|r| r.repo_id == repo_id)

@@ -28,11 +28,6 @@ use crate::naming;
 pub(super) const COMMON_FLAGS: [&str; 3] =
     ["--no-daemon", "-c", "check_for_update_on_startup=false"];
 
-/// What lets Codex start in a folder that isn't in a git repository: a several-repo ticket's room without a home
-/// (tuq 121; `ideas/home-folders/codex-windows-probe.md`, run A refused without it). Only there: a room in a repo (one
-/// repo, or a home) launches as before.
-pub(super) const SKIP_GIT_REPO_CHECK: &str = "--skip-git-repo-check";
-
 /// The subcommand that continues a conversation.
 const RESUME: &str = "resume";
 
@@ -53,9 +48,6 @@ pub(super) fn launch(codex: &Codex, request: &LaunchRequest) -> Result<LaunchPla
         .as_ref()
         .map(|prompt| prompt_text(codex, prompt));
     let mut args: Vec<String> = COMMON_FLAGS.map(str::to_owned).to_vec();
-    if !in_git_repo(&request.cwd) {
-        args.push(SKIP_GIT_REPO_CHECK.to_owned());
-    }
     let tool_id = match &request.resume {
         Some(id) => {
             args.extend([RESUME.to_owned(), id.clone()]);
@@ -91,15 +83,6 @@ pub(super) fn launch(codex: &Codex, request: &LaunchRequest) -> Result<LaunchPla
         env: environment(request, path)?,
         tool_id,
     })
-}
-
-/// Whether `folder` is inside a git repository or worktree: it or a folder above it holds `.git` (a folder, or a
-/// worktree's file). A folder that doesn't exist (a test's) counts as one, so nothing changes for it.
-fn in_git_repo(folder: &Path) -> bool {
-    if !folder.exists() {
-        return true;
-    }
-    folder.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 /// The first prompt as typed: `$otaq:noyan <message>`, or the text.
@@ -320,28 +303,30 @@ mod tests {
         );
     }
 
-    /// A several-repo room without a home is no git repo: Codex is told to start there anyway, new or resumed. A room
-    /// in a repo (a worktree, a home) launches as before.
+    /// A several-repo room without a home is no git repo, and the interactive `codex` starts there as it is
+    /// (`ideas/home-folders/codex-windows-probe.md`: only `codex exec` refuses a folder outside git, and Otaq's one
+    /// `exec`, Ask the agent, runs in the project's folder with `--skip-git-repo-check` already). New or resumed, the
+    /// launch is the same as in a worktree: no git-check flag.
     #[test]
-    fn a_room_outside_git_skips_codex_s_git_check() {
+    fn a_room_outside_git_launches_as_a_worktree_does() {
         let tmp = tempfile::tempdir().unwrap();
         let room = tmp.path().join("rooms/SHOP/SHOP-18");
         std::fs::create_dir_all(room.join("backend")).unwrap();
         std::fs::write(room.join("backend/.git"), "gitdir: /x").unwrap();
+        let in_worktree = codex().launch(&request(LaunchRole::TicketAgent)).unwrap();
         let mut new = request(LaunchRole::TicketAgent);
         new.cwd = room.clone();
         let plan = codex().launch(&new).unwrap();
-        assert_eq!(plan.args[3], SKIP_GIT_REPO_CHECK, "{:?}", plan.args);
+        assert_eq!(plan.args, in_worktree.args);
+        assert_eq!(plan.cwd, room);
         new.resume = Some("019a".into());
         let plan = codex().launch(&new).unwrap();
-        assert_eq!(
-            &plan.args[3..6],
-            &args(&[SKIP_GIT_REPO_CHECK, "resume", "019a"])
+        assert!(
+            !plan.args.iter().any(|a| a == "--skip-git-repo-check"),
+            "{:?}",
+            plan.args
         );
-
-        new.cwd = room.join("backend");
-        let plan = codex().launch(&new).unwrap();
-        assert!(!plan.args.iter().any(|a| a == SKIP_GIT_REPO_CHECK));
+        assert_eq!(&plan.args[3..5], &args(&["resume", "019a"]));
     }
 
     /// SDD ADP-07: `codex --no-daemon -c check_for_update_on_startup=false [-m <model>] "$otaq:work-ticket"` in the

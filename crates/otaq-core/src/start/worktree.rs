@@ -120,7 +120,9 @@ pub async fn prepare_room(
                     let inside: Vec<PathBuf> = room
                         .repos
                         .iter()
-                        .filter(|r| !r.repo.home)
+                        .filter(|r| {
+                            !r.repo.home && crate::repos::room::sits_in_home(&placed.repo, &r.repo)
+                        })
                         .map(|r| r.worktree.clone())
                         .collect();
                     crate::repos::room::ignore_in_home(git, &worktree.path, &inside).await?;

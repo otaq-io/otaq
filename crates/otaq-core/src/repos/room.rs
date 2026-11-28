@@ -72,15 +72,28 @@ impl Room {
     /// The repos the ticket changed so far (123): commits beyond the base, or uncommitted files ([`tickets::changed`]
     /// reads the same rows).
     pub async fn changed(&self, git: &Git) -> Vec<&RoomRepo> {
+        let rows: Vec<TicketRepo> = self.repos.iter().filter_map(|r| r.row.clone()).collect();
         let mut out = Vec::new();
         for repo in &self.repos {
             if let Some(row) = &repo.row
-                && tickets::row_changed(git, row).await
+                && tickets::row_changed(git, row, &tickets::nested_in(row, &rows)).await
             {
                 out.push(repo);
             }
         }
         out
+    }
+
+    /// The other repos' worktrees inside `repo`'s, relative to it (`services/backend`): in a home's worktree, the
+    /// room's other repos.
+    pub fn nested_in(&self, repo: &RoomRepo) -> Vec<String> {
+        self.repos
+            .iter()
+            .filter(|other| other.repo.id != repo.repo.id)
+            .filter_map(|other| other.worktree.strip_prefix(&repo.worktree).ok())
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .collect()
     }
 
     /// The repos' worktrees in the order they are removed: inside ones first, the home's (the root) last.
@@ -145,6 +158,13 @@ pub fn layout(
         placed.push((repo.clone(), root.join(inside)));
     }
     Ok((root, placed))
+}
+
+/// Whether `repo` sits inside the home's folder in the user's checkout: only those are placed at their path in the
+/// home's worktree and ignored by the home's git ([`ignore_in_home`]); a repo kept elsewhere is placed at its name
+/// and never ignored, so nothing real in the user's checkout of the home is hidden.
+pub fn sits_in_home(home: &Repo, repo: &Repo) -> bool {
+    inside_home(home, repo).is_some()
 }
 
 /// A repo's path inside the home's folder (`backend`, `services/api`), when it sits there.
@@ -228,9 +248,11 @@ pub fn root_of(worktrees: &[&Path]) -> Option<PathBuf> {
 }
 
 /// Makes the home's git ignore the other repos' worktrees inside its own (`/backend/` in its `info/exclude`, which
-/// git keeps beside its refs), unless it ignores them already: an agent's `git add -A` in the home then never takes
-/// another repo in, and the home's status shows only its own files. The user's checkout of the home has the repos at
-/// the same paths, so the lines hold there too.
+/// git keeps beside its refs and shares with the user's checkout of the home), unless it ignores them already: an
+/// agent's `git add -A` in the home then never takes another repo in, and the home's status shows only its own
+/// files. `inside` must be only repos that sit at that same path in the user's checkout of the home
+/// ([`sits_in_home`]), so the lines ignore there exactly the repos' own folders, never the home's own content. A repo
+/// placed at its name is left out of the home's changes by pathspec instead ([`Room::nested_in`]).
 pub async fn ignore_in_home(
     git: &Git,
     home: &Path,

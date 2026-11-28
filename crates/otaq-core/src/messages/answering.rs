@@ -186,16 +186,16 @@ impl Messages {
                 Some(&path.display().to_string()),
             )
             .await?;
-            made.push((in_room.repo.home, path));
+            made.push((&in_room.repo, path));
         }
-        if let Some((_, home)) = made
+        if let Some((home_repo, home)) = made
             .iter()
-            .find(|(home, _)| *home)
+            .find(|(repo, _)| repo.home)
             .filter(|_| !room.is_one_repo())
         {
             let inside: Vec<PathBuf> = made
                 .iter()
-                .filter(|(h, _)| !h)
+                .filter(|(r, _)| !r.home && crate::repos::room::sits_in_home(home_repo, r))
                 .map(|(_, p)| p.clone())
                 .collect();
             crate::repos::room::ignore_in_home(git, home, &inside).await?;

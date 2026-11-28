@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use otaq_core::agent_tools::LaunchContext;
 use otaq_core::agent_tools::claude::ClaudeLaunch;
+use otaq_core::agent_tools::claude::trust::{ClaudeConfig, trust_key};
 use otaq_core::board::moves::DropTarget;
 use otaq_core::board::projects::AddProject;
 use otaq_core::board::tickets::Ticket;
@@ -35,6 +36,8 @@ fn me() -> Actor {
 
 struct World {
     w: TestService,
+    /// Claude Code's config file, a scratch one: where the start records a room's trust.
+    claude: ClaudeConfig,
     /// Each repo's setup command appends the folder it ran in here.
     setup_log: PathBuf,
     _dir: TempDir,
@@ -45,7 +48,12 @@ async fn world() -> World {
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let plugin_dir = plugin(dir.path());
+    let claude_file = dir.path().join("claude.json");
+    std::fs::write(&claude_file, "{}").unwrap();
+    let claude = ClaudeConfig::new(&claude_file, None);
+    let trust = claude.clone();
     let w = TestService::start_with(move |config| ServiceConfig {
+        claude: Some(trust),
         launch: Some(LaunchContext {
             bin_dir: bin,
             plugin_dir,
@@ -61,6 +69,7 @@ async fn world() -> World {
     let setup_log = dir.path().join("setup-ran.txt");
     World {
         w,
+        claude,
         setup_log,
         _dir: dir,
     }
@@ -190,6 +199,9 @@ async fn two_repos_without_a_home_sit_side_by_side_in_the_room() {
     let t = w.board.ticket("SHOP-1").await.unwrap();
     let root = canonical(&w.data.root().join("rooms/SHOP/SHOP-1"));
     assert_eq!(cwd, root, "the agent starts at the room's root");
+    // In no repo, so trusted on its own, as a worktree is through its repo.
+    let started_in = w.data.root().join("rooms/SHOP/SHOP-1");
+    assert_eq!(world.claude.is_trusted(&trust_key(&started_in)), Ok(true));
     assert_eq!(t.room_root().map(|r| canonical(&r)), Some(root.clone()));
     // Every repo on the ticket's branch at its base, by name in the room.
     for (name, repo) in [("shop-web", &shop), ("backend", &backend)] {
@@ -256,7 +268,10 @@ async fn with_a_home_the_room_is_the_homes_worktree_with_the_repos_inside() {
     git(&home, &["add", "AGENTS.md"]);
     git(&home, &["commit", "--quiet", "-m", "docs"]);
     let backend = w.repos.repo("shop/services/backend", 1);
-    let project = world.project(&home, &[&backend]).await;
+    // frontend is kept outside the home's folder: it sits in the room at its name, and the home's git is never told
+    // to ignore `frontend/`, which could be the home's own content in the user's checkout.
+    let frontend = w.repos.repo("frontend", 1);
+    let project = world.project(&home, &[&backend, &frontend]).await;
     sqlx::query("UPDATE project_repos SET home = TRUE WHERE project_id = ? AND name = 'shop'")
         .bind(&project)
         .execute(w.board.store().pool())
@@ -283,8 +298,31 @@ async fn with_a_home_the_room_is_the_homes_worktree_with_the_repos_inside() {
     );
     assert_eq!(branch(&inside), "otaq/SHOP-1");
     assert_eq!(head(&inside), head(&backend));
-    // The home's git ignores the repo inside it: nothing to commit, nothing changed.
-    assert_eq!(git(&root, &["status", "--porcelain"]).trim(), "");
+    assert_eq!(worktree(&t, "frontend"), root.join("frontend"));
+    assert_eq!(
+        world
+            .claude
+            .is_trusted(&trust_key(&w.data.root().join("rooms/SHOP/SHOP-1"))),
+        Ok(false),
+        "the home's worktree is trusted through the home"
+    );
+    // The home's git ignores only the repo that sits inside its folder in the user's checkout too.
+    let common = git(
+        &home,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let exclude =
+        std::fs::read_to_string(Path::new(common.trim()).join("info/exclude")).unwrap_or_default();
+    assert!(
+        exclude.lines().any(|l| l == "/services/backend/"),
+        "{exclude}"
+    );
+    assert!(!exclude.contains("frontend"), "{exclude}");
+    assert_eq!(
+        git(&root, &["status", "--porcelain"]).trim(),
+        "?? frontend/"
+    );
+    // Neither the inside repo nor the one at its name is the home's change: nothing changed.
     assert!(
         otaq_core::repos::changed(
             w.board.store().pool(),
@@ -297,7 +335,7 @@ async fn with_a_home_the_room_is_the_homes_worktree_with_the_repos_inside() {
     );
     let mut ran = world.setup_ran();
     ran.sort();
-    let mut expected = vec![root.clone(), inside.clone()];
+    let mut expected = vec![root.clone(), inside.clone(), root.join("frontend")];
     expected.sort();
     assert_eq!(ran, expected);
 
@@ -305,6 +343,7 @@ async fn with_a_home_the_room_is_the_homes_worktree_with_the_repos_inside() {
     assert!(!root.exists());
     assert!(!has_branch(&home, "otaq/SHOP-1"));
     assert!(!has_branch(&backend, "otaq/SHOP-1"));
+    assert!(!has_branch(&frontend, "otaq/SHOP-1"));
 }
 
 #[tokio::test]
@@ -324,6 +363,13 @@ async fn a_one_repo_ticket_starts_in_todays_worktree() {
     assert!(
         !w.data.root().join("rooms").exists(),
         "no room folder for one repo"
+    );
+    assert_eq!(
+        world
+            .claude
+            .is_trusted(&trust_key(&w.data.root().join("wt/shop-web/SHOP-1"))),
+        Ok(false),
+        "a worktree's trust is its repo's"
     );
 
     w.review.close("SHOP-1", true, &me()).await.unwrap();
