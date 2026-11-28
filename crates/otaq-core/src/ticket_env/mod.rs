@@ -361,9 +361,11 @@ impl TicketEnv {
         let Ok(project) = self.0.board.project(key.project.as_str()).await else {
             return;
         };
-        let repo = stock_key(&project);
-        if let Err(e) = self.0.stock.enforce_limit(&repo).await {
-            tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");
+        // Every repo's stock: a ticket's room holds a worktree of each.
+        for repo in stock_keys(&project) {
+            if let Err(e) = self.0.stock.enforce_limit(&repo).await {
+                tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");
+            }
         }
     }
 
@@ -375,7 +377,7 @@ impl TicketEnv {
         let Ok(projects) = self.0.board.projects().await else {
             return;
         };
-        let repos: HashSet<String> = projects.iter().map(stock_key).collect();
+        let repos: HashSet<String> = projects.iter().flat_map(stock_keys).collect();
         for repo in repos {
             if let Err(e) = self.0.stock.enforce_limit(&repo).await {
                 tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");
@@ -482,4 +484,14 @@ impl TicketEnv {
         // A Free under way finishes: it never leaves a build half moved.
         while tasks.join_next().await.is_some() {}
     }
+}
+
+/// The stock of each of a project's repos (`warm/<KEY>/<repo>`).
+fn stock_keys(project: &Project) -> Vec<String> {
+    project
+        .repos
+        .iter()
+        .filter_map(|r| project.for_repo(&r.id))
+        .map(|p| stock_key(&p))
+        .collect()
 }
