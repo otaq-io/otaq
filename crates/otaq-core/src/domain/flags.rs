@@ -293,6 +293,10 @@ pub struct Flags {
     /// [`Self::nothing_to_merge`]. Not a flag of its own.
     #[serde(default, skip_serializing_if = "is_false")]
     pub done_without_merge: bool,
+    /// Several repos delivered by PRs ended mixed ([`crate::domain::Outcome::PartlyMerged`], tuq 136): Merged, so
+    /// tickets waiting on it start, and "Done · partly merged" in amber. Not a flag of its own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partly_merged: bool,
     /// The branch had nothing beyond its base when the ticket finished: on a ticket [`Self::done_without_merge`],
     /// "Done · nothing to merge", with the agent's `otaq stage done` reason (AGM-10) or empty (the Approve menu's
     /// Done, or no reason given). On a ticket closed by `stage done` before it finished as Done: "Closed · nothing to
@@ -497,6 +501,7 @@ mod tests {
             delivered_without_checks: true,
             delivering_automatically: true,
             done_without_merge: true,
+            partly_merged: true,
             nothing_to_merge: Some("Already fixed in SHOP-31.".into()),
             merge_check: Some(MergeCheckState::Failed),
             git: Some(GitProgress {

@@ -97,6 +97,10 @@ impl PillView {
         let mut pill = Self::of(status);
         if status == Core::Merged && ticket.status == Core::Merged {
             ticket.status_words().clone_into(&mut pill.label);
+            // Several repos' PRs ended mixed (tuq 136): amber, never a clean Done's green.
+            if ticket.flags.partly_merged {
+                pill.palette = Palette::Paused;
+            }
         }
         pill
     }

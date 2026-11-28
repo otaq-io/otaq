@@ -364,11 +364,24 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
             Some(how) => format!("{READY_FOR_YOU} \u{b7} {how}"),
             None => READY_FOR_YOU.to_owned(),
         }),
+        // Several repos (tuq 136, PR-1): "2 PRs open" while more than one is, then the one left, "PR #31 open". No
+        // count of merged ones: no "1 of 2".
+        Status::PrOpen if let Some(line) = prs_open_line(ticket) => plain(line, Palette::Review),
         Status::PrOpen => plain(format!("PR #{} open", flags.pr_number?), Palette::Review),
         Status::MergedInto => plain(
             format!("Merged into {}", flags.merged_into.as_ref()?),
             Palette::Approved,
         ),
+        // Several repos' PRs ended mixed (tuq 136, E3-A): amber, so it never passes for a clean Done.
+        Status::Merged if flags.partly_merged => Some(Words {
+            line: StatusLine {
+                text: otaq_core::domain::outcome::DONE_PARTLY_MERGED.to_owned(),
+                dot: Palette::Paused,
+                tone: Tone::Warning,
+                icon: None,
+            },
+            edge: None,
+        }),
         Status::Merged if flags.delivered_without_checks => None,
         Status::Merged if flags.done_without_merge => plain(ticket.status_words(), Palette::Done),
         Status::Merged => plain(
@@ -379,6 +392,27 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
             plain(super::card::DONE_NOTHING_TO_MERGE, Palette::Done)
         }
         Status::ClosedNotMerged => plain(DONE_NOT_MERGED_LINE, Palette::Done),
+    }
+}
+
+/// A several-repo ticket's open PRs on its card (tuq 136): "2 PRs open", or "PR #31 open" for the one left; `None`
+/// for a one-repo ticket, whose line is today's.
+fn prs_open_line(ticket: &Ticket) -> Option<String> {
+    if ticket.repos.len() < 2 {
+        return None;
+    }
+    let open: Vec<_> = ticket
+        .repos
+        .iter()
+        .filter(|r| r.pr_url.is_some() && !r.landed && r.pr_state.as_deref() != Some("closed"))
+        .collect();
+    match open.as_slice() {
+        [] => None,
+        [one] => Some(match one.pr_number {
+            Some(n) => format!("PR #{n} open"),
+            None => "PR open".to_owned(),
+        }),
+        all => Some(format!("{} PRs open", all.len())),
     }
 }
 
@@ -423,7 +457,11 @@ pub fn action(status: Status, ticket: &Ticket, action: Option<CardAction>) -> Op
     match status {
         Status::PrOpen if ticket.flags.pr_number.is_some() => Some(CardAction {
             kind: CardActionKind::MarkMerged,
-            label: "Mark merged".into(),
+            // Several repos: every PR not marked yet (tuq 136).
+            label: match ticket.repos.len() {
+                1 => "Mark merged".into(),
+                _ => crate::view_models::ticket_repos::MARK_ALL_MERGED.into(),
+            },
             icon: None,
             primary: false,
         }),
@@ -446,7 +484,11 @@ pub fn action(status: Status, ticket: &Ticket, action: Option<CardAction>) -> Op
 /// a finished card.
 pub fn note(ticket: &Ticket, x: &CardExtras) -> Option<Note> {
     if ticket.place.is_done() {
-        return None;
+        // Done · partly merged (tuq 136, E3-A): which repos didn't land.
+        return crate::view_models::ticket_repos::did_not_land(ticket).map(|text| Note {
+            icon: IconName::GitPullRequest,
+            text,
+        });
     }
     let a = &x.agents;
     (!a.skips.is_empty()).then(|| Note {

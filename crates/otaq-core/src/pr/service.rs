@@ -85,6 +85,8 @@ struct Inner {
     events: EventBus,
     /// The check before a delivery session's launch (set by the service).
     gate: std::sync::OnceLock<LaunchGate>,
+    /// The local merge, for a home without a remote in a PR delivery (tuq 134; set by the service).
+    review: std::sync::OnceLock<crate::review::Review>,
 }
 
 /// The size a resumed session starts with until a terminal attaches.
@@ -195,6 +197,7 @@ impl Prs {
                 adapters,
                 events,
                 gate: std::sync::OnceLock::new(),
+                review: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -204,8 +207,71 @@ impl Prs {
         let _ = self.inner.gate.set(gate);
     }
 
+    /// Gives the PR flows the local merge, which lands a home without a remote in the same Approve (tuq 134).
+    pub fn set_review(&self, review: crate::review::Review) {
+        let _ = self.inner.review.set(review);
+    }
+
     pub fn board(&self) -> &Board {
         &self.inner.board
+    }
+
+    /// Open PR, or Push to PR #N once the ticket has a PR. With several repos (tuq 136): Open while a repo delivered by
+    /// a PR has none yet (its skill pushes to the PRs there are and opens the rest), else Push.
+    async fn flow_kind(&self, ticket: &Ticket) -> Result<FlowKind, BoardError> {
+        if let Some(repos) = self.inner.board.delivered_repos(ticket).await? {
+            let open = repos.iter().any(|r| r.by_pr() && r.row.pr_url.is_none());
+            return Ok(match open {
+                true => FlowKind::Open,
+                false => FlowKind::Push,
+            });
+        }
+        Ok(match ticket.flags.pr_number {
+            Some(_) => FlowKind::Push,
+            None => FlowKind::Open,
+        })
+    }
+
+    /// A changed home without a remote, merged locally on the user's confirm (or an automatic Delivery's) before
+    /// anything is pushed (tuq 134): "shop has no remote: merged locally". A refusal lands nothing, pushes nothing and
+    /// ends the PR flow; a conflict or a failed merge check went to the agent.
+    async fn merge_without_remote(
+        &self,
+        ticket: &Ticket,
+        confirmed: &Proposal,
+        actor: &Actor,
+    ) -> Result<(), BoardError> {
+        let Some(review) = self.inner.review.get() else {
+            return Ok(());
+        };
+        // The squash commit's message: the PR's title, a blank line, its description.
+        let message = match confirmed.description.trim() {
+            "" => confirmed.title.trim().to_owned(),
+            body => format!("{}\n\n{body}", confirmed.title.trim()),
+        };
+        let key = ticket.key.to_string();
+        let outcome = review.merge_without_remote(&key, &message, actor).await?;
+        let Some(outcome) = outcome else {
+            return Ok(());
+        };
+        if matches!(outcome, crate::review::LocalMergeOutcome::Merged { .. }) {
+            return Ok(());
+        }
+        let board = &self.inner.board;
+        board.end_pr_flow(&ticket.id).await?;
+        let home = board
+            .delivered_repos(ticket)
+            .await?
+            .and_then(|repos| repos.into_iter().find(|r| r.merged_locally()))
+            .map(|r| r.name().to_owned())
+            .unwrap_or_else(|| "The home".to_owned());
+        Err(BoardError::refused(
+            Refusal::MoveRefused,
+            format!(
+                "{home} has no remote, so it merges locally, and it didn\u{2019}t: {}. Nothing was pushed.",
+                not_merged_why(&outcome)
+            ),
+        ))
     }
 
     /// **Open PR** or **Push to PR #N** (a ticket that has a PR) on a delivery unit in Ready for Review.
@@ -230,19 +296,15 @@ impl Prs {
                 ),
             ));
         }
-        let kind = match ticket.flags.pr_number {
-            Some(_) => FlowKind::Push,
-            None => FlowKind::Open,
-        };
+        let kind = self.flow_kind(&ticket).await?;
         let project = ticket.key.project.to_string();
-        if kind == FlowKind::Open {
-            let provider = self.inner.board.pr_provider_from_remote(&project).await?;
-            if let Some(why) = provider.open_pr_blocked() {
-                return Err(BoardError::refused(
-                    Refusal::NotAllowed,
-                    own_open_pr_skill(why),
-                ));
-            }
+        if kind == FlowKind::Open
+            && let Some(why) = self.inner.board.open_pr_blocked_for(&ticket).await?
+        {
+            return Err(BoardError::refused(
+                Refusal::NotAllowed,
+                own_open_pr_skill(&why),
+            ));
         }
         // Whose session runs the skill (d0108 second gap review rule 6); a delivery session that can't start now is
         // refused before anything is made for it.
@@ -250,9 +312,7 @@ impl Prs {
         if session == SessionKind::Delivery && self.live_of(&ticket, session).is_none() {
             self.delivery_runs_on(&ticket).await?;
         }
-        let worktree = worktree_of(&ticket)?;
-        let git = board.git()?;
-        let files = git.uncommitted_files(&worktree).await?;
+        let files = board.delivery_uncommitted(&ticket).await?;
         if !files.is_empty() {
             return Ok(PrOutcome::RefusedUncommitted {
                 message: uncommitted_files_message(&ticket.key.to_string(), files.len()),
@@ -348,8 +408,7 @@ impl Prs {
                 format!("Commit {} has no message", &e.sha[..7.min(e.sha.len())]),
             ));
         }
-        let worktree = worktree_of(&ticket)?;
-        let files = board.git()?.uncommitted_files(&worktree).await?;
+        let files = board.delivery_uncommitted(&ticket).await?;
         if !files.is_empty() {
             return Ok(PrOutcome::RefusedUncommitted {
                 message: uncommitted_files_message(&ticket.key.to_string(), files.len()),
@@ -363,6 +422,8 @@ impl Prs {
         if flow.kind == FlowKind::Open {
             self.skill_runs_in(&ticket, live.as_ref()).await?;
         }
+        // A changed home without a remote lands locally now, in the same Approve, before anything is pushed (134).
+        self.merge_without_remote(&ticket, &checked, actor).await?;
         if let Some(refused) = board
             .apply_confirmed(&ticket, flow.kind, &checked, actor)
             .await?
@@ -383,7 +444,7 @@ impl Prs {
         }
         // An Open PR's skill starts here, told the user confirmed (it proposed nothing: the delivery's agent wrote the
         // message in Review); a Push's skill proposed, so it is told in words.
-        let confirmed = confirmed_instruction(flow.kind);
+        let confirmed = with_repos(confirmed_instruction(flow.kind), &ticket);
         let step = match flow.kind {
             FlowKind::Open => PrStep::Skill(WorkflowStep::OpenPr),
             FlowKind::Push => PrStep::Words(&confirmed),
@@ -425,16 +486,9 @@ impl Prs {
                 ),
             ));
         }
-        let kind = match ticket.flags.pr_number {
-            Some(_) => FlowKind::Push,
-            None => FlowKind::Open,
-        };
-        let project = ticket.key.project.to_string();
+        let kind = self.flow_kind(&ticket).await?;
         if kind == FlowKind::Open
-            && let Some(why) = board
-                .pr_provider_from_remote(&project)
-                .await?
-                .open_pr_blocked()
+            && let Some(why) = board.open_pr_blocked_for(&ticket).await?
         {
             return Err(BoardError::refused(Refusal::NotAllowed, why));
         }
@@ -444,8 +498,7 @@ impl Prs {
         if session == SessionKind::Delivery && self.live_of(&ticket, session).is_none() {
             self.delivery_runs_on(&ticket).await?;
         }
-        let worktree = worktree_of(&ticket)?;
-        let files = board.git()?.uncommitted_files(&worktree).await?;
+        let files = board.delivery_uncommitted(&ticket).await?;
         if !files.is_empty() {
             return Err(BoardError::refused(
                 Refusal::MoveRefused,
@@ -520,6 +573,9 @@ impl Prs {
                 format!("Commit {} has no message", &e.sha[..7.min(e.sha.len())]),
             ));
         }
+        // A changed home without a remote lands locally first, before anything is pushed (134).
+        self.merge_without_remote(&ticket, &proposal, &Actor::current_user())
+            .await?;
         // A message the project's commit-msg hook refuses stops the Delivery for the user, as a refused merge does:
         // the agent is told so and stops there.
         if let Some(refused) = board
@@ -539,7 +595,7 @@ impl Prs {
         self.run_in_session(
             &ticket,
             live.as_ref(),
-            PrStep::Words(&automatic_instruction(flow.kind)),
+            PrStep::Words(&with_repos(automatic_instruction(flow.kind), &ticket)),
             Typing::Queued,
         )
         .await?;
@@ -565,10 +621,13 @@ impl Prs {
             return Ok(outcome);
         }
         let pushing = flow.state == FlowState::Pushing;
-        let text = match flow.automatic {
-            true => automatic_instruction(flow.kind),
-            false => confirmed_instruction(flow.kind),
-        };
+        let text = with_repos(
+            match flow.automatic {
+                true => automatic_instruction(flow.kind),
+                false => confirmed_instruction(flow.kind),
+            },
+            &ticket,
+        );
         let skill_step = match flow.kind {
             FlowKind::Open => WorkflowStep::OpenPr,
             FlowKind::Push => WorkflowStep::Push,
@@ -638,10 +697,28 @@ impl Prs {
 
     /// `otaq pr opened <url>`: the PR is recorded, the flow ends and the ticket is Approved · PR open.
     pub async fn opened(&self, key: &str, url: &str, actor: &Actor) -> Result<Ticket, BoardError> {
+        self.opened_in(key, url, None, actor).await
+    }
+
+    /// `otaq pr opened <url> [--repo <name>]`: [`Self::opened`]; with several repos (tuq 136) the PR is `repo`'s,
+    /// and the flow ends only once every repo delivered by a PR has reported its PR and its push landed
+    /// ([`Self::opened_in_several`]).
+    pub async fn opened_in(
+        &self,
+        key: &str,
+        url: &str,
+        repo: Option<&str>,
+        actor: &Actor,
+    ) -> Result<Ticket, BoardError> {
         let board = &self.inner.board;
         let under_way = board.pr_flow(&board.ticket(key).await?.id).await?;
         let automatic = under_way.as_ref().is_some_and(|f| f.automatic);
-        let ticket = board.pr_opened(key, url, actor).await?;
+        let ticket = board.pr_opened_in(key, url, repo, actor).await?;
+        if ticket.repos.len() > 1 {
+            return self
+                .opened_in_several(ticket, url.trim(), under_way.is_some(), automatic, actor)
+                .await;
+        }
         board.end_pr_flow(&ticket.id).await?;
         // A delivery session's job is done (EPC-08, FLW-15).
         self.end_delivery(&ticket).await?;
@@ -693,6 +770,84 @@ impl Prs {
             }
         }
         board.ticket(key).await
+    }
+
+    /// [`Self::opened_in`] of a ticket whose PRs are in several repos (tuq 136, 034 per repo): each report is checked
+    /// against that repo's remote. A push that didn't land stops the delivery there, Needs you with what that remote
+    /// has, as with one repo. While another repo's PR isn't reported (or its push isn't on its remote), the flow and
+    /// the delivery's session go on. Once every one is, the ticket is PR open.
+    async fn opened_in_several(
+        &self,
+        ticket: Ticket,
+        url: &str,
+        under_way: bool,
+        automatic: bool,
+        actor: &Actor,
+    ) -> Result<Ticket, BoardError> {
+        let board = &self.inner.board;
+        let key = ticket.key.to_string();
+        let repos = board.delivered_repos(&ticket).await?.unwrap_or_default();
+        let mut waiting = Vec::new();
+        for r in repos.iter().filter(|r| r.by_pr()) {
+            if r.row.pr_url.is_none() {
+                waiting.push(r);
+                continue;
+            }
+            let not_landed = board
+                .check_delivery_push_in(&ticket, r)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(key = %ticket.key, repo = %r.name(), error = %e, "can't check the delivery's push");
+                    None
+                });
+            let Some(not_landed) = not_landed else {
+                continue;
+            };
+            if r.row.pr_url.as_deref() != Some(url) {
+                waiting.push(r);
+                continue;
+            }
+            tracing::warn!(key = %ticket.key, repo = %r.name(), branch = %not_landed.branch, remote = ?not_landed.remote,
+                           "the delivery reported a push the remote doesn't have");
+            board.end_pr_flow(&ticket.id).await?;
+            self.end_delivery(&ticket).await?;
+            board
+                .push_not_landed(&ticket, &not_landed.message_in(r.name()), actor)
+                .await?;
+            return board.ticket(&key).await;
+        }
+        if !waiting.is_empty() {
+            tracing::info!(key = %ticket.key, waiting = %super::repos::names(&waiting), "a PR reported; others to come");
+            return board.ticket(&key).await;
+        }
+        board.end_pr_flow(&ticket.id).await?;
+        self.end_delivery(&ticket).await?;
+        if under_way
+            || matches!(
+                ticket.status,
+                Status::WaitingForYou | Status::ToDeliver | Status::PrOpen
+            )
+        {
+            if !automatic {
+                crate::decisions::keep_all(board, &key, &Actor::current_user()).await?;
+            }
+            board.record_pr_open(&ticket, actor).await?;
+        }
+        match board.verify_pushed(&ticket).await {
+            Ok(Some(diff)) => {
+                tracing::warn!(key = %ticket.key, files = diff.files.len(), "pushed content differs from the review");
+                self.inner.events.publish(Event::PushedContentDiffers {
+                    project: ticket.key.project.to_string(),
+                    key: ticket.key.clone(),
+                    message: diff.message(&key),
+                });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(key = %ticket.key, error = %e, "can't compare the pushed content")
+            }
+        }
+        board.ticket(&key).await
     }
 
     /// Whose session runs a ticket's PR steps ([`Board::delivery_session_kind`]).
@@ -932,7 +1087,7 @@ impl Prs {
         Ok(match flow {
             Some(f) if f.automatic => Some(automatic_message()),
             Some(f) if f.kind == FlowKind::Open && f.state == FlowState::Pushing => {
-                Some(confirmed_instruction(FlowKind::Open))
+                Some(with_repos(confirmed_instruction(FlowKind::Open), ticket))
             }
             _ => None,
         })
@@ -968,8 +1123,13 @@ impl Prs {
     /// API" and the agent's summary.
     async fn prepared_proposal(&self, ticket: &Ticket) -> Result<Proposal, BoardError> {
         let board = &self.inner.board;
-        let commits = board.pr_commits(ticket).await?;
-        if commits.editable().is_empty() {
+        // Several repos (tuq 136): every repo's commits, in the room's order, under one branch name, title and
+        // description.
+        let all = board.pr_commits_all(ticket).await?;
+        let commits = &all[0];
+        let editable: Vec<&crate::git::reword::CommitInfo> =
+            all.iter().flat_map(|c| c.editable()).collect();
+        if editable.is_empty() {
             return Err(BoardError::refused(
                 Refusal::BadProposal,
                 format!("{} has no commits to push", ticket.key),
@@ -985,8 +1145,7 @@ impl Prs {
                 .as_ref()
                 .and_then(|m| m.branch.clone())
                 .unwrap_or_else(|| commits.branch.clone()),
-            commits: commits
-                .editable()
+            commits: editable
                 .iter()
                 .map(|c| super::proposal::CommitMessage {
                     sha: c.sha.clone(),
@@ -1397,20 +1556,45 @@ impl Board {
     }
 }
 
+/// What Otaq types after the confirmation, for a ticket whose PRs are in several repos (tuq 136): one PR per repo,
+/// each reported with `--repo`. A one-repo ticket's words stay as they are.
+fn with_repos(words: String, ticket: &Ticket) -> String {
+    if ticket.repos.len() < 2 {
+        return words;
+    }
+    let cmd = naming::COMMAND_NAME;
+    format!(
+        "{words} This ticket has several repos: `{cmd} prime` lists the repos that take a PR. Push and open one PR in \
+         each, each linking the others, and report each with `{cmd} pr opened <url> --repo <name>`."
+    )
+}
+
+/// Why a home's local merge didn't land, in a refusal's words.
+fn not_merged_why(outcome: &crate::review::LocalMergeOutcome) -> String {
+    use crate::review::LocalMergeOutcome as O;
+    match outcome {
+        O::RefusedUncommitted { message, .. }
+        | O::RefusedDiverged { message }
+        | O::RefusedDirtyCheckout { message }
+        | O::HookRefused { message, .. }
+        | O::TargetMoved { message }
+        | O::PartlyLanded { message, .. } => message.trim_end_matches('.').to_owned(),
+        O::Conflict { target, .. } => {
+            format!("merging {target} into its branch conflicted, and the agent fixes it")
+        }
+        O::CheckFailed { command, .. } => {
+            format!("its merge check `{command}` failed, and the agent fixes it")
+        }
+        O::NeedsIdentity { .. } => "git has no name and email for its commit".to_owned(),
+        O::CheckStopped { .. } | O::Stopped { .. } => "it was stopped".to_owned(),
+        O::Changed { .. } | O::Merged { .. } => "it changed since you reviewed it".to_owned(),
+    }
+}
+
 /// Where the ticket's delivery sessions start: its room's root ([`Ticket::room_root`]), the worktree of a one-repo
 /// ticket.
 fn room_root_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
     ticket.room_root().ok_or_else(|| {
-        BoardError::refused(
-            Refusal::NoWorktree,
-            format!("{} has no worktree", ticket.key),
-        )
-    })
-}
-
-/// The ticket's worktree folder.
-fn worktree_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
-    ticket.worktree().map(PathBuf::from).ok_or_else(|| {
         BoardError::refused(
             Refusal::NoWorktree,
             format!("{} has no worktree", ticket.key),

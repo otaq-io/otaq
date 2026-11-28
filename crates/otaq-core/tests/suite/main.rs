@@ -158,6 +158,7 @@ mod service;
 mod sessions;
 mod settings;
 mod several_repo_merge;
+mod several_repo_prs;
 mod shell;
 mod signals;
 mod skill_turn_prompts;

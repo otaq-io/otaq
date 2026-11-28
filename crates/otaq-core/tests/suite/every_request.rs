@@ -127,6 +127,9 @@ fn sample(method: &str, unit: bool) -> Request {
         if method == "ticket.merge_into" {
             params["into"] = json!("SHOP-2");
         }
+        if method == "ticket.mark_pr" {
+            params["merged"] = json!(true);
+        }
         if method == "ticket.manual_check_tick" {
             params["n"] = json!(1);
             params["ticked"] = json!(true);
@@ -327,6 +330,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::TicketPrBranchCheck(_)
         | Request::TicketMarkMerged(_)
         | Request::TicketMarkClosed(_)
+        | Request::TicketMarkPr(_)
         | Request::DepAdd(_)
         | Request::DepRemove(_)
         | Request::DepTree(_)

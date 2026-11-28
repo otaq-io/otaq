@@ -497,6 +497,10 @@ pub enum Request {
     /// [`Reply::Ticket`].
     #[serde(rename = "ticket.mark_closed")]
     TicketMarkClosed(CloseParams),
+    /// **Mark merged** or **Mark closed** on one PR row of a ticket that changed several repos (tuq 136): that repo's
+    /// PR only; the ticket ends once every PR is marked. Answered with [`Reply::MarkedMerged`].
+    #[serde(rename = "ticket.mark_pr")]
+    TicketMarkPr(MarkPrParams),
     /// The ticket's events, newest first (History tab). Answered with [`Reply::History`].
     #[serde(rename = "ticket.history")]
     TicketHistory(KeyParams),
@@ -1737,11 +1741,24 @@ pub struct DeliveryMessageParams {
     pub message: String,
 }
 
-/// `{"key": "SHOP-18", "url": "https://github.com/acme/shop-web/pull/481"}`.
+/// `{"key": "SHOP-18", "url": "https://github.com/acme/shop-web/pull/481"}`; with several repos also `"repo":
+/// "backend"`, the repo the PR is in (tuq 136).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrOpenedParams {
     pub key: String,
     pub url: String,
+    /// The repo's name (`--repo backend`); `None`: the ticket's one repo, or the one repo still waiting for its PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// `{"key": "SHOP-40", "repo": "…", "merged": true}`: one repo's PR marked merged (or, `false`, closed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkPrParams {
+    pub key: String,
+    /// The repo's id (`Ticket.repos`).
+    pub repo: String,
+    pub merged: bool,
 }
 
 /// `{"key": "SHOP-20", "target": "SHOP-18", "question": "…"}`.
@@ -2390,6 +2407,7 @@ impl Request {
             Self::TicketPrBranchCheck(_) => "ticket.pr_branch_check",
             Self::TicketMarkMerged(_) => "ticket.mark_merged",
             Self::TicketMarkClosed(_) => "ticket.mark_closed",
+            Self::TicketMarkPr(_) => "ticket.mark_pr",
             Self::DepAdd(_) => "dep.add",
             Self::DepRemove(_) => "dep.remove",
             Self::DepTree(_) => "dep.tree",

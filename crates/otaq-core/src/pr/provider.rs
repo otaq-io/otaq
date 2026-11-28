@@ -180,6 +180,32 @@ impl crate::board::Board {
         Ok(detect(self.git()?, Path::new(&repo), skill, env).await)
     }
 
+    /// Why Approve & open PR can't open a ticket's PRs, if it can't: the built-in Open PR skill needs a detected
+    /// provider. A one-repo ticket's is the project's ([`Self::pr_provider_from_remote`]); with several repos (tuq
+    /// 136, tech spec several-repos decision 8) each repo delivered by a PR is detected from its own `origin`, and the
+    /// refusal names the repo ("frontend: no PR provider detected…"). A home without a remote merges locally (134).
+    pub async fn open_pr_blocked_for(
+        &self,
+        ticket: &crate::board::tickets::Ticket,
+    ) -> Result<Option<String>, crate::board::BoardError> {
+        let project = ticket.key.project.to_string();
+        let Some(repos) = self.delivered_repos(ticket).await? else {
+            return Ok(self
+                .pr_provider_from_remote(&project)
+                .await?
+                .open_pr_blocked()
+                .map(str::to_owned));
+        };
+        let skill = self.delivery_skill(&project, WorkflowStep::OpenPr).await?;
+        for r in repos.iter().filter(|r| r.by_pr()) {
+            let found = detect_from_remote(self.git()?, r.checkout(), skill.clone()).await;
+            if let Some(why) = found.open_pr_blocked() {
+                return Ok(Some(format!("{}: {why}", r.name())));
+            }
+        }
+        Ok(None)
+    }
+
     /// The project's PR provider from its remote URL alone (no CLI runs).
     pub async fn pr_provider_from_remote(
         &self,

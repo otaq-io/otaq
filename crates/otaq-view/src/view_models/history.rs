@@ -277,6 +277,7 @@ fn kind_of(kind: EventKind) -> Kind {
         | EventKind::PrConfirmed
         | EventKind::PrCancelled
         | EventKind::PrOpened
+        | EventKind::PrMarked
         | EventKind::AutoMergeStopped
         | EventKind::HookRefused
         | EventKind::Helper => Kind::Stage,
@@ -1531,6 +1532,11 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
         ),
         // "Merged" · "into main · Your pre-commit hook changed 2 files" when a hook changed what landed (with Show
         // changes); nothing extra otherwise.
+        // Several repos' PRs ended mixed (tuq 136): "Done · partly merged".
+        EventKind::Merged if text(p, "outcome").as_deref() == Some("partly_merged") => (
+            otaq_core::domain::outcome::DONE_PARTLY_MERGED.to_owned(),
+            None,
+        ),
         EventKind::Merged => (
             "Merged".to_owned(),
             text(p, "target").map(|t| match landed_changes(e) {
@@ -1816,6 +1822,14 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
             ),
             None,
         ),
+        // Several repos (tuq 136): "PR #12 opened in backend".
+        EventKind::PrOpened if let Some(repo) = text(p, "repo") => (
+            match p.get("number").and_then(|n| n.as_u64()) {
+                Some(n) => format!("PR #{n} opened in {repo}"),
+                None => format!("PR opened in {repo}"),
+            },
+            text(p, "url"),
+        ),
         EventKind::PrOpened => (
             match p.get("number").and_then(|n| n.as_u64()) {
                 Some(n) => format!("PR #{n} opened"),
@@ -1823,6 +1837,18 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
             },
             text(p, "url"),
         ),
+        // One repo's PR marked (tuq 136): "PR #31 marked closed in frontend".
+        EventKind::PrMarked => {
+            let repo = text(p, "repo").unwrap_or_default();
+            let state = text(p, "state").unwrap_or_default();
+            (
+                match p.get("number").and_then(|n| n.as_u64()) {
+                    Some(n) => format!("PR #{n} marked {state} in {repo}"),
+                    None => format!("PR marked {state} in {repo}"),
+                },
+                None,
+            )
+        }
         // "You sent it back to Product spec", the stage the check's fails go to (d0131, d0093); with line comments
         // "2 comments · round 1".
         EventKind::SentBack => {

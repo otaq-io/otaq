@@ -72,6 +72,7 @@ pub async fn request(app: &App, method: &str, params: Value) -> Result<Value, Re
         "sheet.submit_dialog" => reply(&submit_dialog(app, parse(params)?).await?),
         "sheet.submit" => reply(&submit(app, parse(params)?).await?),
         "sheet.mark_closed" => reply(&mark_closed(app, parse(params)?).await?),
+        "sheet.mark_pr" => reply(&mark_pr(app, parse(params)?).await?),
         "sheet.answer" => reply(&answer(app, parse(params)?).await?),
         "sheet.card" => reply(&card(app, parse(params)?).await?),
         "sheet.send_again" => reply(&send_again(app, parse(params)?).await?),
@@ -1658,6 +1659,37 @@ pub async fn mark_closed(app: &App, params: Params) -> Result<(), RequestError> 
         }
         Err(e) => {
             toast_error(app, format!("Mark closed of {key} failed"), &e);
+            Err(e)
+        }
+    }
+}
+
+/// `sheet.mark_pr`: one repo's PR row of a several-repo ticket (tuq 136), Mark merged (`merged`) or Mark closed.
+#[derive(Debug, Deserialize)]
+pub struct MarkPr {
+    pub key: String,
+    /// The repo's id (the row's `repo`).
+    pub repo: String,
+    pub merged: bool,
+}
+
+/// Mark merged or Mark closed on one PR row (tuq 136): that PR only; the ticket ends once every PR is marked.
+pub async fn mark_pr(app: &App, params: MarkPr) -> Result<(), RequestError> {
+    let key = params.key.clone();
+    let merged = params.merged;
+    match app
+        .service
+        .send(Request::TicketMarkPr(otaq_core::protocol::MarkPrParams {
+            key: params.key,
+            repo: params.repo,
+            merged: params.merged,
+        }))
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let what = if merged { "Mark merged" } else { "Mark closed" };
+            toast_error(app, format!("{what} of {key} failed"), &e);
             Err(e)
         }
     }

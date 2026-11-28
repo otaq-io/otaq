@@ -165,6 +165,12 @@ pub struct TicketRepoInfo {
     /// The pull request the skill reported (`otaq pr opened`), for Open PR in browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    /// That PR's number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u32>,
+    /// That PR's state as the user marked it: `open`, `merged` or `closed` ([`crate::pr::repos`]); `None` without a PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_state: Option<String>,
     /// The ticket changed this repo (123), asked of git when the board is read ([`crate::board::snapshot`]): only
     /// for the cards that show a count of repos (a several-repo project's tickets in its human check); `false`
     /// everywhere else, where `files.repos` says which repos changed.
@@ -193,6 +199,8 @@ impl TicketRepoInfo {
             worktree: row.worktree_path.clone(),
             base_sha: row.base_sha.clone(),
             pr_url: row.pr_url.clone(),
+            pr_number: row.pr_number.and_then(|n| u32::try_from(n).ok()),
+            pr_state: row.pr_state.clone(),
         }
     }
 }
@@ -318,6 +326,9 @@ impl Ticket {
     pub fn status_words(&self) -> &'static str {
         use crate::domain::outcome::{DONE_NOT_MERGED, DONE_NOTHING_TO_MERGE};
         match self.status {
+            Status::Merged if self.flags.partly_merged => {
+                crate::domain::outcome::DONE_PARTLY_MERGED
+            }
             Status::Merged if self.flags.done_without_merge => match self.flags.nothing_to_merge {
                 Some(_) => DONE_NOTHING_TO_MERGE,
                 None => DONE_NOT_MERGED,
@@ -647,6 +658,9 @@ stored_enum! {
         PrProposed = "pr_proposed",
         /// The skill reported the PR (`otaq pr opened <url>`): the payload has `url` and `number`.
         PrOpened = "pr_opened",
+        /// One repo's PR marked merged or closed, on a ticket whose PRs are in several repos (tuq 136): the payload has
+        /// `repo`, `number` and `state` (`merged` or `closed`).
+        PrMarked = "pr_marked",
         /// The user confirmed the PR in the dialog; Otaq applied the edits (REV-10). Payload: kind, branch,
         /// title.
         PrConfirmed = "pr_confirmed",
@@ -1551,6 +1565,9 @@ impl Board {
                         && !delivering.contains(&row.id)
                         && row.start_problem_step.as_deref() == Some(NO_PR_PROVIDER_MARK),
                     done_without_merge: done_without_merge(&row, status),
+                    partly_merged: status == Status::Merged
+                        && row.outcome.as_deref()
+                            == Some(crate::domain::Outcome::PartlyMerged.as_str()),
                     nothing_to_merge: row.nothing_to_merge.clone().filter(|_| {
                         status == Status::ClosedNotMerged || done_without_merge(&row, status)
                     }),

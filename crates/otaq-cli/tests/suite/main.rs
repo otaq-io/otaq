@@ -38,6 +38,7 @@ mod release_scripts;
 mod restore_database;
 mod run;
 mod run_in;
+mod several_prs;
 mod skills;
 mod stage_choices;
 mod stage_path;

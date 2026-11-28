@@ -550,6 +550,9 @@ pub enum PrCommand {
     Opened {
         /// The PR's URL, e.g. https://github.com/acme/shop-web/pull/481
         url: String,
+        /// The repo the PR is in, when the ticket has several (`--repo backend`); report each repo's PR
+        #[arg(long, value_name = "NAME")]
+        repo: Option<String>,
     },
 }
 

@@ -42,6 +42,15 @@ pub struct PrFeedback {
     pub note: Option<String>,
 }
 
+/// One repo's PR part of the feedback, when the ticket's PRs are in several repos (tuq 136).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoPrFeedback {
+    /// The repo's name: `backend`.
+    pub repo: String,
+    #[serde(flatten)]
+    pub feedback: PrFeedback,
+}
+
 /// GitHub's unresolved review threads from `gh api graphql` output.
 pub fn parse_github(json: &str) -> Result<Vec<PrComment>, String> {
     let value: Value = serde_json::from_str(json).map_err(|e| format!("unexpected answer: {e}"))?;
@@ -213,20 +222,60 @@ impl Board {
         let Some(number) = ticket.flags.pr_number else {
             return Ok(None);
         };
+        // Several repos: each PR's comments come per repo ([`Self::pr_feedback_by_repo`]).
+        if ticket.repos.len() > 1 {
+            return Ok(None);
+        }
         let repo = self
             .project(ticket.key.project.as_str())
             .await?
             .one_repo()
             .path
             .clone();
-        let repo = Path::new(&repo);
+        Ok(Some(
+            self.feedback_of(Path::new(&repo), number, path).await?,
+        ))
+    }
+
+    /// A several-repo ticket's unresolved PR comments, per repo whose PR is still open (tuq 136): Send back with PR
+    /// comments works with whichever PRs have them. Empty for a one-repo ticket ([`Self::pr_feedback`]). Never
+    /// fails: problems become each PR's note.
+    pub async fn pr_feedback_by_repo(
+        &self,
+        key: &str,
+        path: &OsString,
+    ) -> Result<Vec<RepoPrFeedback>, BoardError> {
+        let ticket = self.ticket(key).await?;
+        let Some(repos) = self.delivered_repos(&ticket).await? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for r in repos.iter().filter(|r| r.open()) {
+            let Some(number) = r.row.pr_number.and_then(|n| u32::try_from(n).ok()) else {
+                continue;
+            };
+            out.push(RepoPrFeedback {
+                repo: r.name().to_owned(),
+                feedback: self.feedback_of(r.checkout(), number, path).await?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// PR `number`'s unresolved comments in `repo`, read with its own `origin`'s provider.
+    async fn feedback_of(
+        &self,
+        repo: &Path,
+        number: u32,
+        path: &OsString,
+    ) -> Result<PrFeedback, BoardError> {
         let url = origin_url(self.git()?, repo).await;
         let not_fetched = |why: String| {
-            Ok(Some(PrFeedback {
+            Ok(PrFeedback {
                 number,
                 comments: Vec::new(),
                 note: Some(format!("PR #{number} comments weren't fetched: {why}")),
-            }))
+            })
         };
         let Some(url) = url else {
             return not_fetched("the repository has no origin remote".to_owned());
@@ -288,11 +337,11 @@ impl Board {
             }
         };
         match fetched {
-            Ok(comments) => Ok(Some(PrFeedback {
+            Ok(comments) => Ok(PrFeedback {
                 number,
                 comments,
                 note: None,
-            })),
+            }),
             Err(why) => not_fetched(why),
         }
     }

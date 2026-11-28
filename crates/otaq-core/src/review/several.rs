@@ -14,6 +14,10 @@
 //! 4. **Every target still where it was prepared** ([`Git::would_land`]), read only, then **land** each
 //!    ([`Git::land`]), recording each repo landed at once.
 //!
+//! **A home without a remote in a PR delivery** (134) goes this same way, alone ([`Review::merge_without_remote`]):
+//! the repos to merge are given (`only`), and once they land the ticket doesn't end. Its PRs end it when they are
+//! marked ([`crate::pr::repos`]).
+//!
 //! Any refusal in 2–4 lands nothing and maps onto one repo's paths: a conflict or a failed check goes to the agent
 //! (the conflicting files named from the room's root, `frontend/src/Header.tsx`; the check's comment names the
 //! repo); a diverged base, a dirty checkout or a refusing hook (tuq 026) waits with Needs you and Retry. A `land`
@@ -72,6 +76,7 @@ impl Review {
         project: &Project,
         room: &Room,
         message: &str,
+        only: Option<&[String]>,
         actor: &Actor,
     ) -> Result<Merge, BoardError> {
         let inner = &self.inner;
@@ -83,9 +88,10 @@ impl Review {
             .await
             .into_iter()
             .filter(|r| !is_landed(r))
+            .filter(|r| only.is_none_or(|only| only.contains(&r.repo.id)))
             .cloned()
             .collect();
-        if pending.is_empty() && landed_before.is_empty() {
+        if pending.is_empty() && landed_before.is_empty() && only.is_none() {
             // Nothing changed anywhere: merged as one repo merges an empty branch, in the first repo.
             pending.extend(room.repos.first().cloned());
         }
@@ -231,6 +237,28 @@ impl Review {
                 .collect()
         };
         match ended {
+            // Only the repos asked for (a home without a remote in a PR delivery, 134): they landed, and the ticket
+            // goes on to its PRs.
+            Ok(Ended::Landed(all)) if only.is_some() => {
+                let first = all.iter().find_map(|(i, o)| match o {
+                    MergeOutcome::Merged { commit, .. } => Some((*i, commit.clone())),
+                    _ => None,
+                });
+                for (i, _) in &all {
+                    tracing::info!(ticket = %ticket.key, repo = %merges[*i].repo.repo.name, "merged locally");
+                }
+                Ok(LocalMergeOutcome::Merged {
+                    ticket: Box::new(board.ticket_by_id(&ticket.id).await?),
+                    target: first
+                        .as_ref()
+                        .map(|(i, _)| merges[*i].request.target.clone())
+                        .unwrap_or_default(),
+                    commit: first.map(|(_, c)| c).unwrap_or_default(),
+                    started: Vec::new(),
+                    hook_changed: None,
+                }
+                .into())
+            }
             Ok(Ended::Landed(all)) => {
                 self.all_landed(ticket, project, &merges, all, &landed_before, actor)
                     .await

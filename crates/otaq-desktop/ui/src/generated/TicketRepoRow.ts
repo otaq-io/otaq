@@ -23,4 +23,8 @@ status: string,
 /**
  * "Retry" on a repo a partly landed merge left (tuq 136, E4-A5): the sheet's Retry, which lands what is left.
  */
-retry?: string, };
+retry?: string, 
+/**
+ * "Mark merged" and "Mark closed" on a repo whose PR is open (tuq 136, PR-1): that PR only.
+ */
+mark_merged?: string, mark_closed?: string, };

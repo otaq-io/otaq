@@ -2947,6 +2947,7 @@
         "post_merge_hook",
         "pr_cancelled",
         "pr_confirmed",
+        "pr_marked",
         "pr_opened",
         "pr_proposed",
         "question_answered",
@@ -3475,6 +3476,10 @@
         },
         "open_decisions": {
           "ty": "u32",
+          "omittable": true
+        },
+        "partly_merged": {
+          "ty": "bool",
           "omittable": true
         },
         "piece_wait": {
@@ -5109,6 +5114,23 @@
         }
       }
     },
+    "MarkPrParams": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "String",
+          "required": true
+        },
+        "merged": {
+          "ty": "bool",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "MarkedMerged": {
       "kind": "struct",
       "fields": {
@@ -6491,6 +6513,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "url": {
           "ty": "String",
           "required": true
@@ -6702,8 +6728,57 @@
           "ty": "Option<String>",
           "omittable": true
         },
+        "repos": {
+          "ty": "Vec<PrimePrRepo>",
+          "omittable": true
+        },
         "view": {
           "ty": "PrFlowView",
+          "required": true
+        }
+      }
+    },
+    "PrimePrRepo": {
+      "kind": "struct",
+      "fields": {
+        "commits": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
+        "delivery": {
+          "ty": "String",
+          "required": true
+        },
+        "folder": {
+          "ty": "String",
+          "omittable": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "pr_number": {
+          "ty": "Option<u32>",
+          "omittable": true
+        },
+        "pr_url": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "provider": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "remote": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "target": {
+          "ty": "String",
           "required": true
         }
       }
@@ -8479,6 +8554,21 @@
         }
       }
     },
+    "RepoPrFeedback": {
+      "kind": "struct",
+      "fields": {
+        "..feedback": {
+          "ty": "PrFeedback",
+          "attrs": [
+            "flatten"
+          ]
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoRemoveParams": {
       "kind": "struct",
       "fields": {
@@ -9174,6 +9264,9 @@
         "ticket.mark_merged": {
           "newtype": "KeyParams"
         },
+        "ticket.mark_pr": {
+          "newtype": "MarkPrParams"
+        },
         "ticket.merge_check_stop": {
           "newtype": "KeyParams"
         },
@@ -9489,6 +9582,10 @@
         },
         "pr": {
           "ty": "Option<PrFeedback>",
+          "omittable": true
+        },
+        "prs": {
+          "ty": "Vec<RepoPrFeedback>",
           "omittable": true
         },
         "round": {
@@ -11756,6 +11853,14 @@
         "name": {
           "ty": "String",
           "required": true
+        },
+        "pr_number": {
+          "ty": "Option<u32>",
+          "omittable": true
+        },
+        "pr_state": {
+          "ty": "Option<String>",
+          "omittable": true
         },
         "pr_url": {
           "ty": "Option<String>",

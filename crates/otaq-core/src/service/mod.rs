@@ -1084,6 +1084,7 @@ impl Service {
         validation.set_gate(gate.clone());
         validation.set_recovery(recovery.clone());
         prs.set_gate(gate.clone());
+        prs.set_review(review.clone());
         needs_you.set_tools(gate.clone(), connected.clone());
         // A model the tool refused (AGT-05): back to not started, No result, or a failed turn.
         signals.set_refusals(crate::signals::Refusals {

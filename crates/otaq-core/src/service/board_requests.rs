@@ -912,13 +912,14 @@ pub(super) async fn handle(
         // PR comments are fetched only here, while the agent asks for its feedback (REV-05, d0017).
         Request::ReviewFeedback(p) => boxed(move || async move {
             match board.review_feedback(&p.key).await {
-                Ok(mut feedback) => board
-                    .pr_feedback(&p.key, &shared.config.tools.path)
-                    .await
-                    .map(|pr| {
-                        feedback.pr = pr;
-                        Reply::ReviewFeedback(feedback)
-                    }),
+                Ok(mut feedback) => {
+                    feedback.pr = board.pr_feedback(&p.key, &shared.config.tools.path).await?;
+                    // Several repos: each open PR's comments, by repo (tuq 136).
+                    feedback.prs = board
+                        .pr_feedback_by_repo(&p.key, &shared.config.tools.path)
+                        .await?;
+                    Ok(Reply::ReviewFeedback(feedback))
+                }
                 Err(e) => Err(e),
             }
         }),
@@ -1108,9 +1109,15 @@ pub(super) async fn handle(
         }),
         Request::TicketPrOpened(p) => boxed(move || async move {
             let project = project_of(&p.key);
-            mutate(shared, &project, shared.prs.opened(&p.key, &p.url, &actor))
-                .await
-                .map(|t| Reply::Ticket(Box::new(t)))
+            mutate(
+                shared,
+                &project,
+                shared
+                    .prs
+                    .opened_in(&p.key, &p.url, p.repo.as_deref(), &actor),
+            )
+            .await
+            .map(|t| Reply::Ticket(Box::new(t)))
         }),
         Request::TicketOpenPr(p) => boxed(move || async move {
             let project = project_of(&p.key);
@@ -1149,6 +1156,16 @@ pub(super) async fn handle(
             mutate(shared, &project, shared.review.mark_merged(&p.key, &actor))
                 .await
                 .map(Reply::MarkedMerged)
+        }),
+        Request::TicketMarkPr(p) => boxed(move || async move {
+            let project = project_of(&p.key);
+            mutate(
+                shared,
+                &project,
+                shared.review.mark_pr(&p.key, &p.repo, p.merged, &actor),
+            )
+            .await
+            .map(Reply::MarkedMerged)
         }),
         Request::TicketMarkClosed(p) => boxed(move || async move {
             let project = project_of(&p.key);

@@ -7,5 +7,6 @@ pub mod flow;
 pub mod message;
 pub mod proposal;
 pub mod provider;
+pub mod repos;
 pub mod service;
 pub mod verify;

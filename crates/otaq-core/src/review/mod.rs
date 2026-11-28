@@ -395,6 +395,69 @@ impl Review {
         Ok(outcome)
     }
 
+    /// **A home without a remote in a PR delivery** (tuq 134, 136): on the user's confirm of Approve & open PR (or an
+    /// automatic Delivery's), before anything is pushed, the changed home that has no remote is merged locally through
+    /// the local merge's own path (prepare, merge check, land; [`several`]), with `message` (the PR's title and
+    /// description) as its squash message. `None` when there is none to merge (a one-repo ticket, a home with a
+    /// remote, or one merged already). A conflict or a failed merge check goes to the agent, as a local merge's does;
+    /// any refusal lands nothing.
+    pub async fn merge_without_remote(
+        &self,
+        key: &str,
+        message: &str,
+        actor: &Actor,
+    ) -> Result<Option<LocalMergeOutcome>, BoardError> {
+        let inner = &self.inner;
+        let board = &inner.board;
+        let ticket = board.ticket(key).await?;
+        let Some(repos) = board.delivered_repos(&ticket).await? else {
+            return Ok(None);
+        };
+        let only: Vec<String> = repos
+            .iter()
+            .filter(|r| r.merged_locally() && !r.landed())
+            .map(|r| r.row.repo_id.clone())
+            .collect();
+        if only.is_empty() {
+            return Ok(None);
+        }
+        let merged = {
+            let _one_at_a_time = inner.merging.lock().await;
+            let project = board.project(ticket.key.project.as_str()).await?;
+            let room = crate::repos::room::ticket_room(
+                board.store().pool(),
+                &inner.data,
+                &project,
+                &ticket.id,
+                &ticket.key.to_string(),
+            )
+            .await?;
+            match self
+                .merge_repos(&ticket, &project, &room, message, Some(&only), actor)
+                .await
+            {
+                Err(BoardError::Git(e)) if e.is_stopped() => {
+                    let target = board.merge_target(&ticket).await?.target;
+                    Ok(LocalMergeOutcome::Stopped { target }.into())
+                }
+                merged => merged,
+            }
+        };
+        let Merge { outcome, failed } = merged?;
+        match (&outcome, failed) {
+            (LocalMergeOutcome::Conflict { target, .. }, _) => {
+                let ticket = board.ticket(key).await?;
+                self.delivery_conflict(&ticket, target, actor).await?;
+            }
+            (_, Some(failed)) => {
+                let ticket = board.ticket(key).await?;
+                self.delivery_check_failed(&ticket, &failed, actor).await?;
+            }
+            _ => {}
+        }
+        Ok(Some(outcome))
+    }
+
     /// Stops the Merge check `key`'s Local merge runs now (Q475): nothing is merged and the ticket stays where it
     /// was. Refused when it runs none.
     pub async fn stop_merge_check(&self, key: &str) -> Result<(), BoardError> {
@@ -480,7 +543,7 @@ impl Review {
         .await?;
         if room.repos.len() > 1 {
             return self
-                .merge_repos(&ticket, &project, &room, message, actor)
+                .merge_repos(&ticket, &project, &room, message, None, actor)
                 .await;
         }
         let repo = PathBuf::from(&project.one_repo().path);

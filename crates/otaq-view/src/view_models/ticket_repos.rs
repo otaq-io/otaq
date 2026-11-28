@@ -17,6 +17,8 @@
 //! | Approve & merge preparing every repo (piece 10, E4-A) | `backend · 5 files · preparing…`, then `landing…` |
 //! | Landed, all at once | `backend · 5 files · merged into main` |
 //! | Rare: some landed, not all (136) | `frontend · 3 files · not landed` with **Retry** |
+//! | PRs open (piece 11, PR-1, PR-2) | "Pull requests": `backend · 5 files · PR #12 open` with **Mark closed** and **Mark merged**, `backend · PR #12 merged`, `shop · home · merged locally: no remote`; the header's **Mark all merged** |
+//! | Done · partly merged (136, E3-A) | "Pull requests · frontend didn't land": `frontend · PR #31 closed unmerged` |
 //!
 //! **Extending the rows** (pieces 10–13): a later phase is a new [`Phase`] variant, picked in [`phase`] from the
 //! ticket, with its status words in [`status`] ("ready", "merged into main", "PR #12 merged"); per-row facts that
@@ -70,10 +72,22 @@ pub enum Phase {
     Preparing,
     /// Merged: every changed repo landed at once; or, rare, some did and the others wait for Retry (136).
     Delivered,
+    /// Delivered by PRs (tuq 136): a PR per repo, open until marked, and how each ended once the ticket did. A home
+    /// without a remote reads merged locally (134).
+    Prs,
 }
 
 pub fn phase(ticket: &Ticket) -> Phase {
-    if crate::view_models::git_progress::repos_words(ticket).is_some() {
+    use otaq_core::domain::Status;
+    if several(ticket)
+        && ticket.repos.iter().any(|r| r.pr_url.is_some())
+        && matches!(
+            ticket.status,
+            Status::PrOpen | Status::Merged | Status::ClosedNotMerged
+        )
+    {
+        Phase::Prs
+    } else if crate::view_models::git_progress::repos_words(ticket).is_some() {
         Phase::Preparing
     } else if crate::view_models::card::not_landed(ticket).is_some()
         || (ticket.status == otaq_core::domain::Status::Merged
@@ -92,6 +106,16 @@ pub const RETRY: &str = "Retry";
 pub const PREPARING: &str = "preparing\u{2026}";
 pub const LANDING: &str = "landing\u{2026}";
 pub const NOT_LANDED: &str = "not landed";
+/// The PR section's heading once the ticket delivers by PRs (PR-1).
+pub const PULL_REQUESTS: &str = "Pull requests";
+pub const MARK_MERGED: &str = "Mark merged";
+pub const MARK_CLOSED: &str = "Mark closed";
+/// The PR section's header button (PR-1): every PR not marked yet, merged.
+pub const MARK_ALL_MERGED: &str = "Mark all merged";
+/// A home without a remote in a PR delivery (134, DESIGN-AGENT-FOLLOWUP-3 §5).
+pub const MERGED_LOCALLY: &str = "merged locally: no remote";
+/// Under the PR rows while any is open (PR-1).
+pub const NEVER_WATCHES: &str = "Otaq never watches pull requests. Mark each one when it merges or closes; the ticket ends when every PR is marked.";
 
 /// What the rows are built from: the repos the ticket changed (`files.repos`). Later pieces add what git doesn't say
 /// (PRs, landed) here.
@@ -109,6 +133,15 @@ pub struct ReposSection {
     /// "a repo it only read isn’t listed" while it works.
     pub hint: Option<String>,
     pub rows: Vec<RepoRow>,
+    /// "Mark all merged" in the PR section's header while a PR is open (tuq 136, PR-1).
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark_all: Option<String>,
+    /// The line under the PR rows while one is open: Otaq never watches PRs, and a home without a remote merged
+    /// locally ("shop has no remote, so it merged locally on Approve.").
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One changed repo: `backend · 5 files · +158 −3`.
@@ -128,12 +161,22 @@ pub struct RepoRow {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<String>,
+    /// "Mark merged" and "Mark closed" on a repo whose PR is open (tuq 136, PR-1): that PR only.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark_merged: Option<String>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark_closed: Option<String>,
 }
 
 /// The section, or `None`: a one-repo ticket (today's Overview), or one that changed no repo yet.
 pub fn section(ticket: &Ticket, facts: &Facts<'_>) -> Option<ReposSection> {
     let changed = &facts.changed.repos;
     let phase = phase(ticket);
+    if phase == Phase::Prs {
+        return Some(pr_section(ticket, changed));
+    }
     // Once landed, the rows stay though the branches went with the Done cleanup (D1-A4).
     let landed_gone: Vec<&TicketRepoInfo> = match phase {
         Phase::Delivered => ticket
@@ -156,7 +199,7 @@ pub fn section(ticket: &Ticket, facts: &Facts<'_>) -> Option<ReposSection> {
             format!("{noun} \u{b7} {CHANGED_SO_FAR}"),
             Some(ONLY_READ.to_owned()),
         ),
-        Phase::Review | Phase::Preparing | Phase::Delivered => (noun.to_owned(), None),
+        Phase::Review | Phase::Preparing | Phase::Delivered | Phase::Prs => (noun.to_owned(), None),
     };
     let mut rows: Vec<RepoRow> = changed.iter().map(|r| row(ticket, r, phase)).collect();
     rows.extend(landed_gone.into_iter().map(|r| RepoRow {
@@ -166,12 +209,100 @@ pub fn section(ticket: &Ticket, facts: &Facts<'_>) -> Option<ReposSection> {
         files: String::new(),
         status: merged_into(r.base.branch()),
         retry: None,
+        mark_merged: None,
+        mark_closed: None,
     }));
     Some(ReposSection {
         heading,
         hint,
         rows,
+        mark_all: None,
+        note: None,
     })
+}
+
+/// The repos that didn't land once a several-repo ticket's PRs ended mixed (tuq 136): those whose PR was marked
+/// closed. Empty for any other ticket.
+pub fn not_landed_prs(ticket: &Ticket) -> Vec<&str> {
+    if !ticket.flags.partly_merged {
+        return Vec::new();
+    }
+    ticket
+        .repos
+        .iter()
+        .filter(|r| !r.landed && r.pr_state.as_deref() == Some("closed"))
+        .map(|r| r.name.as_str())
+        .collect()
+}
+
+/// "frontend didn't land" (E3-A): the card's note and the PR section's heading end on a partly merged ticket.
+pub fn did_not_land(ticket: &Ticket) -> Option<String> {
+    let left = not_landed_prs(ticket);
+    (!left.is_empty()).then(|| format!("{} didn\u{2019}t land", left.join(", ")))
+}
+
+/// The PR section (tuq 136, frames PR-1, PR-2, E3-A): a row per repo delivered, its PR and how it stands, with Mark
+/// merged and Mark closed on each open one and Mark all merged in the header; a home without a remote reads merged
+/// locally (134). Once the ticket ended mixed, the heading names the repos that didn't land.
+fn pr_section(ticket: &Ticket, changed: &[RepoChanges]) -> ReposSection {
+    let open = ticket.status == otaq_core::domain::Status::PrOpen;
+    let rows: Vec<RepoRow> = ticket
+        .repos
+        .iter()
+        .filter(|r| r.pr_url.is_some() || r.landed || changed.iter().any(|c| c.repo == r.repo))
+        .map(|r| {
+            let files = changed.iter().find(|c| c.repo == r.repo);
+            let pr = |state: &str| match r.pr_number {
+                Some(n) => format!("PR #{n} {state}"),
+                None => format!("PR {state}"),
+            };
+            let is_open =
+                r.pr_url.is_some() && !r.landed && r.pr_state.as_deref() != Some("closed");
+            let status = match () {
+                _ if r.landed && r.pr_url.is_none() => MERGED_LOCALLY.to_owned(),
+                _ if r.landed => pr("merged"),
+                _ if r.pr_state.as_deref() == Some("closed") => pr("closed unmerged"),
+                _ if r.pr_url.is_some() => pr("open"),
+                _ => format!("into {}", r.base.branch()),
+            };
+            RepoRow {
+                repo: r.repo.clone(),
+                name: r.name.clone(),
+                home: files.filter(|c| c.home).map(|_| HOME.to_owned()),
+                files: files.map_or_else(String::new, |c| files_label(c.changes.files.len())),
+                status,
+                retry: None,
+                mark_merged: (open && is_open).then(|| MARK_MERGED.to_owned()),
+                mark_closed: (open && is_open).then(|| MARK_CLOSED.to_owned()),
+            }
+        })
+        .collect();
+    let heading = match did_not_land(ticket) {
+        Some(left) => format!("{PULL_REQUESTS} \u{b7} {left}"),
+        None => PULL_REQUESTS.to_owned(),
+    };
+    let any_open = rows.iter().any(|r| r.mark_merged.is_some());
+    let locally: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.status == MERGED_LOCALLY)
+        .map(|r| r.name.as_str())
+        .collect();
+    let note = any_open.then(|| match locally.as_slice() {
+        [] => NEVER_WATCHES.to_owned(),
+        names => format!(
+            "{NEVER_WATCHES} {} {} no remote, so {} merged locally on Approve.",
+            names.join(", "),
+            if names.len() == 1 { "has" } else { "have" },
+            if names.len() == 1 { "it" } else { "they" },
+        ),
+    });
+    ReposSection {
+        heading,
+        hint: None,
+        rows,
+        mark_all: any_open.then(|| MARK_ALL_MERGED.to_owned()),
+        note,
+    }
 }
 
 fn row(ticket: &Ticket, repo: &RepoChanges, phase: Phase) -> RepoRow {
@@ -192,7 +323,7 @@ fn row(ticket: &Ticket, repo: &RepoChanges, phase: Phase) -> RepoRow {
         // Retry only while the merge waits for it; while preparing, a repo not landed just isn't being prepared.
         Phase::Delivered => (NOT_LANDED.to_owned(), Some(RETRY.to_owned())),
         Phase::Preparing => (NOT_LANDED.to_owned(), None),
-        Phase::Working | Phase::Review => (status(repo, phase), None),
+        Phase::Working | Phase::Review | Phase::Prs => (status(repo, phase), None),
     };
     RepoRow {
         repo: repo.repo.clone(),
@@ -201,6 +332,8 @@ fn row(ticket: &Ticket, repo: &RepoChanges, phase: Phase) -> RepoRow {
         files: files_label(repo.changes.files.len()),
         status,
         retry,
+        mark_merged: None,
+        mark_closed: None,
     }
 }
 
@@ -215,6 +348,7 @@ pub fn status(repo: &RepoChanges, phase: Phase) -> String {
         Phase::Working => counts(repo.changes.added, repo.changes.removed).unwrap_or_default(),
         Phase::Review | Phase::Preparing => format!("into {}", repo.changes.source.base_branch),
         Phase::Delivered => merged_into(&repo.changes.source.base_branch),
+        Phase::Prs => format!("into {}", repo.changes.source.base_branch),
     }
 }
 
@@ -851,6 +985,135 @@ mod tests {
                 .map(|(a, _)| *a),
             Some(crate::view_models::sheet_actions::Action::RetryLanding)
         );
+    }
+
+    /// SHOP-40 delivered by PRs (tuq 136, 134): backend's and frontend's PRs open, the home shop merged locally.
+    fn with_prs(status: Status) -> (Ticket, TicketRepoChanges) {
+        let mut t = three_repos(status);
+        t.repos[2] = info("r0", "shop", "main", "/rooms/SHOP/SHOP-40");
+        t.repos.rotate_right(1);
+        for (i, n) in [(1, 12), (2, 31)] {
+            let r = &mut t.repos[i];
+            r.pr_url = Some(format!("https://github.com/shop/{}/pull/{n}", r.name));
+            r.pr_number = Some(n);
+            r.pr_state = Some("open".into());
+        }
+        t.repos[0].landed = true;
+        t.flags.pr_number = Some(12);
+        let mut changed = backend_and_frontend();
+        let mut home = changes("r0", "shop", "main", vec![file("docs/api.md", 12, 0)]);
+        home.home = true;
+        changed.repos.insert(0, home);
+        (t, changed)
+    }
+
+    fn pr_rows(section: &ReposSection) -> Vec<(&str, &str, &str, bool)> {
+        section
+            .rows
+            .iter()
+            .map(|r| {
+                let marks = r.mark_merged.as_deref() == Some(MARK_MERGED)
+                    && r.mark_closed.as_deref() == Some(MARK_CLOSED);
+                (r.name.as_str(), r.files.as_str(), r.status.as_str(), marks)
+            })
+            .collect()
+    }
+
+    /// PR-1, PR-2: "Pull requests", each open PR with Mark closed and Mark merged, the home merged locally with no
+    /// marks, Mark all merged in the header and the note under the rows; the card counts the PRs open, never "1 of 2".
+    #[test]
+    fn each_open_pr_row_has_its_marks_and_the_home_merged_locally() {
+        let (mut t, changed) = with_prs(Status::PrOpen);
+        assert_eq!(phase(&t), Phase::Prs);
+        let s = section(&t, &Facts { changed: &changed }).unwrap();
+        assert_eq!(s.heading, PULL_REQUESTS);
+        assert_eq!(
+            pr_rows(&s),
+            [
+                ("shop", "1 file", MERGED_LOCALLY, false),
+                ("backend", "2 files", "PR #12 open", true),
+                ("frontend", "1 file", "PR #31 open", true),
+            ]
+        );
+        assert_eq!(s.rows[0].home.as_deref(), Some(HOME));
+        assert_eq!(s.mark_all.as_deref(), Some(MARK_ALL_MERGED));
+        assert_eq!(
+            s.note.as_deref(),
+            Some(
+                "Otaq never watches pull requests. Mark each one when it merges or closes; the ticket ends when every \
+                 PR is marked. shop has no remote, so it merged locally on Approve."
+            )
+        );
+        let card = |t: &Ticket| {
+            crate::view_models::card_line::words(t, t.status, &Default::default(), false)
+                .unwrap()
+                .line
+                .text
+        };
+        assert_eq!(card(&t), "2 PRs open");
+        assert_eq!(
+            crate::view_models::card_line::action(t.status, &t, None).map(|a| a.label.into_owned()),
+            Some(MARK_ALL_MERGED.to_owned())
+        );
+
+        // backend marked merged (PR-2): its row keeps no marks; the card names the PR left.
+        t.repos[1].landed = true;
+        t.repos[1].pr_state = Some("merged".into());
+        let s = section(&t, &Facts { changed: &changed }).unwrap();
+        assert_eq!(
+            pr_rows(&s)[1],
+            ("backend", "2 files", "PR #12 merged", false)
+        );
+        assert!(pr_rows(&s)[2].3);
+        assert_eq!(card(&t), "PR #31 open");
+        assert!(!card(&t).contains(" of "));
+    }
+
+    /// E3-A: once the last PR is marked closed the ticket is Done · partly merged, amber on its card and its pill, the
+    /// card's note and the section's heading naming the repo that didn't land, no marks left.
+    #[test]
+    fn a_partly_merged_ticket_says_which_repo_did_not_land() {
+        let (mut t, changed) = with_prs(Status::Merged);
+        t.repos[1].landed = true;
+        t.repos[1].pr_state = Some("merged".into());
+        t.repos[2].pr_state = Some("closed".into());
+        t.flags.partly_merged = true;
+        let s = section(&t, &Facts { changed: &changed }).unwrap();
+        assert_eq!(
+            s.heading,
+            "Pull requests \u{b7} frontend didn\u{2019}t land"
+        );
+        assert_eq!(
+            pr_rows(&s),
+            [
+                ("shop", "1 file", MERGED_LOCALLY, false),
+                ("backend", "2 files", "PR #12 merged", false),
+                ("frontend", "1 file", "PR #31 closed unmerged", false),
+            ]
+        );
+        assert_eq!(s.mark_all, None);
+        assert_eq!(s.note, None);
+        // The rows stay once the Done cleanup took the worktrees.
+        let gone = TicketRepoChanges {
+            repos: Vec::new(),
+            ..changed.clone()
+        };
+        assert_eq!(
+            section(&t, &Facts { changed: &gone }).unwrap().rows.len(),
+            3
+        );
+
+        let words =
+            crate::view_models::card_line::words(&t, t.status, &Default::default(), false).unwrap();
+        assert_eq!(words.line.text, "Done \u{b7} partly merged");
+        assert_eq!(words.line.tone, crate::view_models::card::Tone::Warning);
+        assert_eq!(
+            crate::view_models::card_line::note(&t, &Default::default()).map(|n| n.text),
+            Some("frontend didn\u{2019}t land".to_owned())
+        );
+        let pill = crate::view_models::status::PillView::of_ticket(&t);
+        assert_eq!(pill.label, "Done \u{b7} partly merged");
+        assert_eq!(pill.palette, crate::theme::Palette::Paused);
     }
 
     #[test]

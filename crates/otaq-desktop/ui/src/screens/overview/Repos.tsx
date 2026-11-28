@@ -4,15 +4,24 @@
 // repo yet, has none. Approve & merge reads `preparing…` on every repo, then `merged into main` on all at once (tuq
 // 136, E4-A); after the rare partial landing a repo left reads `not landed` with Retry after its status (E4-A5), the
 // sheet's own Retry (`onRetry`), which lands what is left.
+//
+// Delivered by PRs (tuq 136, frames PR-1, PR-2, E3-A) the section is PULL REQUESTS: each row's PR and how it stands
+// (`PR #12 open`, `PR #31 closed unmerged`, a home without a remote `merged locally: no remote`), Mark closed and Mark
+// merged on each open PR (`onMarkPr`, that PR only), Mark all merged in the header (`onMarkAll`), and the note under
+// the rows. Once the ticket ended partly merged, the heading names the repos that didn't land.
 import { Button } from "../../components";
 import type { TicketReposSection } from "../../generated/TicketReposSection";
 
 export function Repos({
   view,
   onRetry,
+  onMarkPr,
+  onMarkAll,
 }: {
   view: TicketReposSection | null | undefined;
   onRetry?: () => void;
+  onMarkPr?: (repo: string, merged: boolean) => void;
+  onMarkAll?: () => void;
 }) {
   if (!view) return null;
   return (
@@ -20,6 +29,12 @@ export function Repos({
       <div className="overview-repos-head">
         <span className="editor-section-name">{view.heading.toUpperCase()}</span>
         {view.hint !== null && <span className="in-review-muted">{view.hint}</span>}
+        {view.mark_all !== undefined && onMarkAll !== undefined && (
+          <>
+            <span className="in-review-spacer" />
+            <Button variant="secondary" compact label={view.mark_all} onClick={onMarkAll} />
+          </>
+        )}
       </div>
       <ul className="overview-repos-rows">
         {view.rows.map((row) => (
@@ -32,9 +47,30 @@ export function Repos({
             {row.retry !== undefined && onRetry !== undefined && (
               <Button variant="secondary" compact label={row.retry} onClick={onRetry} />
             )}
+            {row.mark_closed !== undefined && onMarkPr !== undefined && (
+              <Button
+                variant="secondary"
+                compact
+                label={row.mark_closed}
+                onClick={() => {
+                  onMarkPr(row.repo, false);
+                }}
+              />
+            )}
+            {row.mark_merged !== undefined && onMarkPr !== undefined && (
+              <Button
+                compact
+                icon="git-merge"
+                label={row.mark_merged}
+                onClick={() => {
+                  onMarkPr(row.repo, true);
+                }}
+              />
+            )}
           </li>
         ))}
       </ul>
+      {view.note !== undefined && <p className="in-review-muted overview-repos-note">{view.note}</p>}
     </section>
   );
 }

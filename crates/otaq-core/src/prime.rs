@@ -105,6 +105,40 @@ pub struct PrimePr {
     /// The tickets merged into this one's branch, oldest first: the PR's description lists each of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_in: Vec<MergedInTicket>,
+    /// The repos the ticket changed, when it has several (tuq 136): one PR in each repo delivered by a PR, each with
+    /// its own provider, remote and target; a home without a remote is merged locally instead (134). Empty for one
+    /// repo, whose section reads as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<PrimePrRepo>,
+}
+
+/// One changed repo of a several-repo ticket's PR delivery (tuq 136).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrimePrRepo {
+    pub name: String,
+    /// Its folder from the room's root (`backend`); empty for the home, the root itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
+    /// "GitHub", "Azure DevOps"; `None` when its origin matches neither, or it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Its origin, as Settings shows it; `None` without a remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// The branch its PR targets.
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    /// `pr` (open or push to its PR), `merged_locally` (a home without a remote: open no PR for it), `merged` or
+    /// `closed` (its PR was marked: leave it).
+    pub delivery: String,
+    /// The full IDs of its PR's commits, oldest first: which of the section's commits are this repo's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
 }
 
 /// A ticket merged into the PR's ticket: its key, title and What and why.
@@ -566,14 +600,55 @@ impl Board {
             .path
             .clone();
         let url = crate::pr::provider::origin_url(self.git()?, std::path::Path::new(&repo)).await;
+        let provider_of = |url: Option<&str>| {
+            url.and_then(crate::pr::provider::Provider::detect)
+                .map(|p| p.name().to_owned())
+        };
+        let repos = match self.delivered_repos(ticket).await? {
+            None => Vec::new(),
+            Some(repos) => {
+                // Which repo each commit is in (tuq 136): the section lists them all, each with its repo.
+                let mut commits: std::collections::HashMap<String, Vec<String>> =
+                    Default::default();
+                if let Ok(all) = self.pr_commits_all(ticket).await {
+                    for c in all {
+                        if let Some((id, _)) = &c.several {
+                            commits.insert(
+                                id.clone(),
+                                c.commits.iter().map(|c| c.sha.clone()).collect(),
+                            );
+                        }
+                    }
+                }
+                repos
+                    .iter()
+                    .map(|r| PrimePrRepo {
+                        commits: commits.remove(&r.row.repo_id).unwrap_or_default(),
+                        name: r.name().to_owned(),
+                        folder: r.folder.clone(),
+                        home: r.home,
+                        provider: provider_of(r.origin.as_deref()),
+                        remote: r.origin.as_deref().map(crate::pr::provider::display_remote),
+                        target: r.row.base_branch.clone().unwrap_or_default(),
+                        pr_number: r.row.pr_number.and_then(|n| u32::try_from(n).ok()),
+                        pr_url: r.row.pr_url.clone(),
+                        delivery: match () {
+                            _ if r.merged_locally() => "merged_locally",
+                            _ if r.landed() => "merged",
+                            _ if r.closed() => "closed",
+                            _ => "pr",
+                        }
+                        .to_owned(),
+                    })
+                    .collect()
+            }
+        };
         Ok(Some(PrimePr {
-            provider: url
-                .as_deref()
-                .and_then(crate::pr::provider::Provider::detect)
-                .map(|p| p.name().to_owned()),
+            provider: provider_of(url.as_deref()),
             remote: url.as_deref().map(crate::pr::provider::display_remote),
             view: self.pr_flow_view(&ticket.key.to_string()).await?,
             merged_in: self.merged_in_tickets(ticket).await?,
+            repos,
         }))
     }
 
@@ -1082,14 +1157,18 @@ fn render_pr(pr: &PrimePr) -> String {
     use crate::pr::flow::{FlowKind, FlowState};
     let v = &pr.view;
     let mut out = String::from("\n## Pull request\n\n");
-    let remote = pr.remote.as_deref().unwrap_or("none");
-    match &pr.provider {
-        Some(provider) => out.push_str(&format!("- Provider: {provider} (origin {remote})\n")),
-        None => out.push_str(&format!(
-            "- Provider: not detected (origin {remote}): the built-in skills only handle GitHub and Azure DevOps\n"
-        )),
+    if pr.repos.is_empty() {
+        let remote = pr.remote.as_deref().unwrap_or("none");
+        match &pr.provider {
+            Some(provider) => out.push_str(&format!("- Provider: {provider} (origin {remote})\n")),
+            None => out.push_str(&format!(
+                "- Provider: not detected (origin {remote}): the built-in skills only handle GitHub and Azure DevOps\n"
+            )),
+        }
+        out.push_str(&format!("- Target branch: `{}`\n", v.target));
+    } else {
+        render_pr_repos(&mut out, &pr.repos);
     }
-    out.push_str(&format!("- Target branch: `{}`\n", v.target));
     if v.branch_locked {
         out.push_str(&format!(
             "- Branch: `{}` (pushed; it can't be renamed)\n",
@@ -1138,7 +1217,15 @@ fn render_pr(pr: &PrimePr) -> String {
     };
     out.push_str(&format!("\n{lead}\n"));
     for c in v.commits.iter().filter(|c| !c.pushed) {
-        out.push_str(&format!("- {} {}\n", short(&c.sha), subject(&c.message)));
+        match pr.repos.iter().find(|r| r.commits.contains(&c.sha)) {
+            None => out.push_str(&format!("- {} {}\n", short(&c.sha), subject(&c.message))),
+            Some(repo) => out.push_str(&format!(
+                "- {} {} (in {})\n",
+                short(&c.sha),
+                subject(&c.message),
+                repo.name
+            )),
+        }
     }
     if let Some(flow) = &v.flow {
         match (flow.state, &flow.confirmed) {
@@ -1175,6 +1262,50 @@ fn render_pr(pr: &PrimePr) -> String {
 
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
+}
+
+/// The repos of a several-repo ticket's "Pull request" section (tuq 136, 134): one line per changed repo, what it
+/// takes (a PR, with its provider, remote and target, or nothing more), and how to report each PR.
+fn render_pr_repos(out: &mut String, repos: &[PrimePrRepo]) {
+    let cmd = naming::COMMAND_NAME;
+    out.push_str(
+        "- Repos: this ticket changed several. Open one PR in each repo marked **PR** (push to its PR if it has one), \
+         each PR linking the ticket's other PRs; write the order to merge them in the PR text only when it matters \
+         (\"merge after backend #12\"). Run git inside the repo's folder.\n",
+    );
+    for r in repos {
+        let folder = match r.folder.is_empty() {
+            true => "the room's root".to_owned(),
+            false => format!("folder `{}/`", r.folder),
+        };
+        let home = if r.home { ", the home" } else { "" };
+        let line = match r.delivery.as_str() {
+            "merged_locally" => format!(
+                "no remote: {} merged it locally on Approve; open no PR for it",
+                naming::PRODUCT_NAME
+            ),
+            "merged" => "its PR was marked merged: leave it".to_owned(),
+            "closed" => "its PR was marked closed: leave it".to_owned(),
+            _ => {
+                let remote = r.remote.as_deref().unwrap_or("none");
+                let provider = match &r.provider {
+                    Some(p) => format!("{p} (origin {remote})"),
+                    None => format!(
+                        "not detected (origin {remote}): the built-in skills only handle GitHub and Azure DevOps"
+                    ),
+                };
+                let pr = match (r.pr_number, &r.pr_url) {
+                    (Some(n), Some(url)) => format!(", PR #{n} {url}"),
+                    _ => String::new(),
+                };
+                format!(
+                    "**PR** into `{}`; provider {provider}{pr}; report it with `{cmd} pr opened <url> --repo {}`",
+                    r.target, r.name
+                )
+            }
+        };
+        out.push_str(&format!("  - `{}` ({folder}{home}): {line}\n", r.name));
+    }
 }
 
 fn subject(message: &str) -> &str {

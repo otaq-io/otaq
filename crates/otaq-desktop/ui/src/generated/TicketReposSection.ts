@@ -12,4 +12,13 @@ heading: string,
 /**
  * "a repo it only read isn’t listed" while it works.
  */
-hint: string | null, rows: Array<TicketRepoRow>, };
+hint: string | null, rows: Array<TicketRepoRow>, 
+/**
+ * "Mark all merged" in the PR section's header while a PR is open (tuq 136, PR-1).
+ */
+mark_all?: string, 
+/**
+ * The line under the PR rows while one is open: Otaq never watches PRs, and a home without a remote merged
+ * locally ("shop has no remote, so it merged locally on Approve.").
+ */
+note?: string, };
