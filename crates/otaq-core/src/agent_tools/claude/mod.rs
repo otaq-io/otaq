@@ -385,6 +385,16 @@ impl AgentTool for ClaudeCode {
         })
     }
 
+    fn add_repo_servers(
+        &self,
+        plan: &mut LaunchPlan,
+        servers: &[crate::repos::config::RepoServer],
+    ) {
+        if let Some(launch) = &self.context.launch {
+            launch::add_repo_servers(&launch.bin_dir, &mut plan.args, servers);
+        }
+    }
+
     fn effort_levels(&self) -> &'static [&'static str] {
         EFFORT_LEVELS
     }
@@ -1017,5 +1027,61 @@ mod tests {
         let copy = adapters.clone();
         assert_eq!(copy.get(Tool::Claude).tool(), Tool::Claude);
         assert_eq!(adapters.get(Tool::Claude).display_name(), "Claude Code");
+    }
+
+    /// tuq 140: a two-repo room's servers come in one `--mcp-config` before `--plugin-dir`, each named after its repo
+    /// (both `db`s kept), the one switched off left out; Claude Code ignores `cwd`, so one it starts runs through
+    /// `otaq run-in <its repo's folder>`; one at a URL is passed as it is. Nothing else changes.
+    #[test]
+    fn a_two_repo_rooms_servers_start_in_their_repos_through_otaq_run_in() {
+        use crate::agent_tools::test_support::{servers, two_repo_room};
+        let dir = tempfile::tempdir().unwrap();
+        let room = two_repo_room(dir.path());
+        let f = fixture();
+        let before = f.adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        f.adapter
+            .add_repo_servers(&mut plan, &servers(Tool::Claude, &room));
+        let at = plan.args.iter().position(|a| a == "--mcp-config").unwrap();
+        assert_eq!(plan.args[at + 2], "--plugin-dir");
+        let config: serde_json::Value = serde_json::from_str(&plan.args[at + 1]).unwrap();
+        let folder = |repo: &str| room.root.join(repo).display().to_string();
+        let otaq = format!("/opt/cb/bin/otaq{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(
+            config,
+            serde_json::json!({"mcpServers": {
+                "backend-db": {
+                    "command": otaq,
+                    "args": ["run-in", folder("backend"), "--", "node", "tools/db-server.js", "backend"],
+                    "env": {"DB": "backend"},
+                },
+                "frontend-db": {
+                    "command": otaq,
+                    "args": ["run-in", folder("frontend"), "--", "node", "tools/db-server.js", "frontend"],
+                    "env": {"DB": "frontend"},
+                },
+                "frontend-docs": {"type": "http", "url": "https://docs.example/mcp"},
+            }})
+        );
+        let mut without = plan.clone();
+        without.args.drain(at..at + 2);
+        assert_eq!(without.args, before.args);
+        assert_eq!(plan.env, before.env);
+        // Never `--strict-mcp-config`: the user's and the home's own servers still load.
+        assert!(!plan.args.iter().any(|a| a == "--strict-mcp-config"));
+    }
+
+    /// A one-repo launch stays byte for byte as today, whatever the repo's `.mcp.json` holds: the tool loads it itself.
+    #[test]
+    fn a_one_repo_launch_is_unchanged() {
+        use crate::agent_tools::test_support::{one_repo_room, servers};
+        let dir = tempfile::tempdir().unwrap();
+        let room = one_repo_room(dir.path());
+        let f = fixture();
+        let before = f.adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        f.adapter
+            .add_repo_servers(&mut plan, &servers(Tool::Claude, &room));
+        assert_eq!(plan, before);
     }
 }

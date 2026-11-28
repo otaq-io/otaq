@@ -8386,6 +8386,48 @@
         }
       }
     },
+    "RepoMcpServer": {
+      "kind": "struct",
+      "fields": {
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "on": {
+          "ty": "bool",
+          "required": true
+        },
+        "server": {
+          "ty": "String",
+          "required": true
+        },
+        "sources": {
+          "ty": "Vec<String>",
+          "required": true
+        }
+      }
+    },
+    "RepoMcpServerParams": {
+      "kind": "struct",
+      "fields": {
+        "on": {
+          "ty": "bool",
+          "required": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "server": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoRemoveParams": {
       "kind": "struct",
       "fields": {
@@ -8423,6 +8465,10 @@
     "RepoSettingsReply": {
       "kind": "struct",
       "fields": {
+        "mcp_servers": {
+          "ty": "Vec<RepoMcpServer>",
+          "omittable": true
+        },
         "problems": {
           "ty": "Vec<SettingProblem>",
           "required": true
@@ -8846,6 +8892,9 @@
         },
         "project_settings.set_in_repo": {
           "newtype": "RepoSettingsParams"
+        },
+        "project_settings.set_mcp_server": {
+          "newtype": "RepoMcpServerParams"
         },
         "project_terminal.close": {
           "newtype": "SessionIdParams"

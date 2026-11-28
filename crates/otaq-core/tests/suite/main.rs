@@ -141,6 +141,7 @@ mod quiet_turn_ends;
 mod read_gate;
 mod reconcile;
 mod reopen;
+mod repo_mcp;
 mod repo_settings;
 mod repos;
 mod resume;

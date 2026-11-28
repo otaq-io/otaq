@@ -79,6 +79,10 @@ fn sample(method: &str, unit: bool) -> Request {
         if method == "hook" || method == "hook.repos" {
             params["tool"] = json!("claude");
         }
+        if method == "project_settings.set_mcp_server" {
+            params["server"] = json!("db");
+            params["on"] = json!(true);
+        }
         if method == "usage.record_limits" {
             params["tool"] = json!("claude");
             params["windows"] = json!([]);
@@ -343,6 +347,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::ProjectSettingsGet(_)
         | Request::ProjectSettingsSet(_)
         | Request::ProjectRepoSettingsSet(_)
+        | Request::ProjectRepoMcpServerSet(_)
         | Request::ProjectViewSet(_)
         | Request::FlowCurrent(_)
         | Request::FlowVersions(_)

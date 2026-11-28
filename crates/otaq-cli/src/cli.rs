@@ -367,6 +367,17 @@ pub enum Command {
         /// The tool's own event name (`PreToolUse`, Copilot's `preToolUse`)
         event: Option<String>,
     },
+    /// Internal: starts a command in a folder, as if started there (`otaq run-in <dir> -- <command> <args…>`): a repo's
+    /// MCP server in a session started above the repos (tuq 140). Its stdin, stdout and stderr are the command's, and
+    /// so is its exit code.
+    #[command(hide = true)]
+    RunIn {
+        /// The folder the command starts in
+        dir: PathBuf,
+        /// The command and its arguments, after `--`
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
     /// Internal: the status line agents run with (status-line JSON on stdin; runs your own status line)
     #[command(hide = true)]
     Statusline,

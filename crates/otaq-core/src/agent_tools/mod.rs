@@ -957,6 +957,17 @@ pub trait AgentTool: Send + Sync {
         None
     }
 
+    /// Adds a several-repo room's MCP servers (tuq 140, [`crate::repos::config`]) to `plan`, a launch this adapter
+    /// built: each under its name in the session (`backend-db`), started in its repo's folder, the tool's own servers
+    /// and the home's left to load as they do. Called only with servers; a one-repo launch never comes here. The
+    /// default adds nothing.
+    fn add_repo_servers(
+        &self,
+        _plan: &mut LaunchPlan,
+        _servers: &[crate::repos::config::RepoServer],
+    ) {
+    }
+
     /// The tool-wide setup when the tool is connected: Codex records hook trust before the first launch (the
     /// hash from its app-server's `hooks/list`), writes `rules/otaq.rules` and installs Otaq's local plugin.
     /// Claude Code, Copilot and OpenCode need nothing (an empty report): their hooks, pre-approval and skills
@@ -1268,6 +1279,19 @@ impl Adapters {
             theme: request.theme,
         })
     }
+
+    /// Adds a several-repo room's MCP servers to `launched` on its own tool ([`AgentTool::add_repo_servers`]); no
+    /// servers leave it as it was.
+    pub fn add_repo_servers(
+        &self,
+        launched: &mut Launched,
+        servers: &[crate::repos::config::RepoServer],
+    ) {
+        if !servers.is_empty() {
+            self.get(launched.tool)
+                .add_repo_servers(&mut launched.plan, servers);
+        }
+    }
 }
 
 /// A launch ready to spawn, with what the session stores (ADP-04): the tool, its id (empty until a tool that
@@ -1292,6 +1316,82 @@ mod test_support {
     use std::path::Path;
 
     use super::ToolContext;
+    use crate::repos::room::{Room, RoomRepo};
+
+    /// A room without a home in `dir` (`room/backend`, `room/frontend`), each repo with a `db` server in every tool's
+    /// own file; backend also has `stripe`, switched off in its settings, frontend `docs`, reached at a URL (tuq 140).
+    pub fn two_repo_room(dir: &Path) -> Room {
+        let root = dir.join("room");
+        let write = |path: std::path::PathBuf, text: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let repos = ["backend", "frontend"]
+            .into_iter()
+            .map(|name| {
+                let folder = root.join(name);
+                let extra = if name == "backend" {
+                    (
+                        r#""stripe": {"command": "stripe", "args": ["mcp"]}"#,
+                        "[mcp_servers.stripe]\ncommand = \"stripe\"\n",
+                        r#""stripe": {"type": "local", "command": ["stripe", "mcp"]}"#,
+                    )
+                } else {
+                    (
+                        r#""docs": {"type": "http", "url": "https://docs.example/mcp"}"#,
+                        "[mcp_servers.docs]\nurl = \"https://docs.example/mcp\"\n",
+                        r#""docs": {"type": "remote", "url": "https://docs.example/mcp"}"#,
+                    )
+                };
+                write(
+                    folder.join(".mcp.json"),
+                    format!(
+                        r#"{{"mcpServers": {{"db": {{"command": "node", "args": ["tools/db-server.js", "{name}"], "env": {{"DB": "{name}"}}}}, {}}}}}"#,
+                        extra.0
+                    ),
+                );
+                write(
+                    folder.join(".codex").join("config.toml"),
+                    format!(
+                        "[mcp_servers.db]\ncommand = \"node\"\nargs = [\"tools/db-server.js\", \"{name}\"]\n{}",
+                        extra.1
+                    ),
+                );
+                write(
+                    folder.join("opencode.json"),
+                    format!(
+                        r#"{{"mcp": {{"db": {{"type": "local", "command": ["node", "tools/db-server.js", "{name}"]}}, {}}}}}"#,
+                        extra.2
+                    ),
+                );
+                let mut repo = crate::repos::Repo::unsaved("p", folder.display().to_string(), "main");
+                repo.id = format!("r-{name}");
+                repo.name = name.to_owned();
+                if name == "backend" {
+                    repo.mcp_off_json = r#"["stripe"]"#.to_owned();
+                }
+                RoomRepo {
+                    repo,
+                    worktree: folder,
+                    row: None,
+                }
+            })
+            .collect();
+        Room { root, repos }
+    }
+
+    /// [`two_repo_room`] with backend alone: a one-repo room, whose root is the repo.
+    pub fn one_repo_room(dir: &Path) -> Room {
+        let mut room = two_repo_room(dir);
+        room.repos.truncate(1);
+        room.root = room.repos[0].worktree.clone();
+        room
+    }
+
+    /// The servers `tool` gets in `room`, every repo trusted.
+    pub fn servers(tool: super::Tool, room: &Room) -> Vec<crate::repos::config::RepoServer> {
+        crate::repos::config::room_servers(tool, room, |_| true)
+    }
 
     /// A context whose PATH is `bin` only, with `home` as the home folder.
     pub fn context(bin: &Path, home: Option<&Path>) -> ToolContext {

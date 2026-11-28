@@ -827,6 +827,10 @@ pub enum Request {
     /// warm builds; an app name another repo has is refused. Answered with [`Reply::ProjectSettings`].
     #[serde(rename = "project_settings.set_in_repo")]
     ProjectRepoSettingsSet(RepoSettingsParams),
+    /// Switches one of a repo's MCP servers on or off for the project's tickets (140), by its own name in the repo's
+    /// files (`db`). Answered with [`Reply::ProjectSettings`].
+    #[serde(rename = "project_settings.set_mcp_server")]
+    ProjectRepoMcpServerSet(RepoMcpServerParams),
     /// `{"project": "SHOP", "view": {...}}`: stores the project's view preferences (SHB-05), the rest of its
     /// settings unchanged. Answered with [`Reply::Ok`].
     #[serde(rename = "project_view.set")]
@@ -2065,6 +2069,16 @@ pub struct RepoSettingsParams {
     pub settings: Box<ProjectSettings>,
 }
 
+/// One repo server's switch (`project_settings.set_mcp_server`, 140): `server` is its own name (`db`), `repo` the repo's
+/// id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoMcpServerParams {
+    pub project: String,
+    pub repo: String,
+    pub server: String,
+    pub on: bool,
+}
+
 /// A project's view preferences (`project_view.set`, SHB-05).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectViewParams {
@@ -2396,6 +2410,7 @@ impl Request {
             Self::ProjectSettingsGet(_) => "project_settings.get",
             Self::ProjectSettingsSet(_) => "project_settings.set",
             Self::ProjectRepoSettingsSet(_) => "project_settings.set_in_repo",
+            Self::ProjectRepoMcpServerSet(_) => "project_settings.set_mcp_server",
             Self::ProjectViewSet(_) => "project_view.set",
             Self::FlowCurrent(_) => "flow.current",
             Self::FlowVersions(_) => "flow.versions",
@@ -2677,6 +2692,22 @@ pub struct RepoSettingsReply {
     /// The project's settings with this repo's setup command, env files, apps, merge check and warm builds.
     pub settings: ProjectSettings,
     pub problems: Vec<SettingProblem>,
+    /// Its own MCP servers (140), read in place from its checkout in every tool's file, by name: what a ticket's sessions
+    /// above the repos get, unless switched off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<RepoMcpServer>,
+}
+
+/// One of a repo's MCP servers (140) in [`RepoSettingsReply::mcp_servers`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoMcpServer {
+    /// Its own name in the repo's files (`db`).
+    pub server: String,
+    /// Its name in a session (`backend-db`).
+    pub name: String,
+    /// The repo's files that have it (`backend/.mcp.json`).
+    pub sources: Vec<String>,
+    pub on: bool,
 }
 
 /// The answer to `onboarding.state`: the first run, and the banners kept by the service. A change to the folder

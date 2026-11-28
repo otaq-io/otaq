@@ -390,6 +390,75 @@ fn repo_page(
     }
 }
 
+/// The field of a repo server's switch on its repo's page: `mcp_servers.<its own name>` (140).
+pub const MCP_SERVER_FIELD: &str = "mcp_servers.";
+
+/// The server a repo page's edit of `field` switches (`mcp_servers.db` → `db`), if it is one.
+pub fn mcp_server_of(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(MCP_SERVER_FIELD)
+        .filter(|name| !name.is_empty())
+}
+
+/// A repo's MCP servers (140; frame E2-A1) at the end of its page, after warm builds: a row that says what they are,
+/// then one per server ("db", "from backend/.mcp.json · in a session: backend-db") with its switch, on by default. The
+/// home's servers load as each tool loads them, as agents start in it, so its page only says so. A page not in `view`
+/// (one repo) gets nothing.
+pub fn add_mcp_servers(
+    view: &mut View,
+    repo: &otaq_core::repos::RepoInfo,
+    servers: &[otaq_core::protocol::RepoMcpServer],
+) {
+    let Page::Project { sections, .. } = &mut view.page else {
+        return;
+    };
+    let Some(section) = sections
+        .iter_mut()
+        .find(|s| s.id == ProjectSection::Repo(repo.id.clone()))
+    else {
+        return;
+    };
+    let name = &repo.name;
+    let (description, none) = if repo.home {
+        (
+            format!(
+                "{name} is the home: agents start in it, so its own servers load as each tool loads them."
+            ),
+            "",
+        )
+    } else {
+        (
+            format!(
+                "{name}\u{2019}s own servers start in its folder for every ticket, named after it. On by default."
+            ),
+            if servers.is_empty() { "None" } else { "" },
+        )
+    };
+    section.rows.push(row(
+        "",
+        "MCP servers",
+        description,
+        Control::Note {
+            text: none.to_owned(),
+        },
+    ));
+    if repo.home {
+        return;
+    }
+    for server in servers {
+        section.rows.push(row(
+            &format!("{MCP_SERVER_FIELD}{}", server.server),
+            &server.server,
+            format!(
+                "from {} \u{b7} in a session: {}",
+                and_list(&server.sources),
+                server.name
+            ),
+            Control::Toggle { on: server.on },
+        ));
+    }
+}
+
 /// Where else a repo is (138): "frontend is also in SHOP. Each project keeps its own settings and tickets." `None` for a
 /// repo only this project has. A note: nothing is linked or shared between the projects.
 fn also_in_note(repo: &otaq_core::repos::RepoInfo) -> Option<String> {
@@ -1208,6 +1277,134 @@ mod tests {
     }
 
     /// Ticket resources run in the first repo until the project picks another (137).
+    #[test]
+    fn a_repo_page_ends_with_its_mcp_servers_each_with_a_switch() {
+        use otaq_core::protocol::RepoMcpServer;
+        let info = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop/frontend", "main", false),
+                repo("r2", "/code/shop/backend", "main", false),
+            ],
+            ..info()
+        };
+        let mut v = view_of(&info);
+        let server = |server: &str, sources: &[&str], on: bool| RepoMcpServer {
+            server: server.to_owned(),
+            name: format!("backend-{server}"),
+            sources: sources.iter().map(|s| (*s).to_owned()).collect(),
+            on,
+        };
+        add_mcp_servers(
+            &mut v,
+            &info.repos[1],
+            &[
+                server(
+                    "db",
+                    &["backend/.mcp.json", "backend/.codex/config.toml"],
+                    true,
+                ),
+                server("stripe", &["backend/.mcp.json"], false),
+            ],
+        );
+        add_mcp_servers(&mut v, &info.repos[0], &[]);
+        let page = |id: &str| {
+            sections(&v)
+                .iter()
+                .find(|s| s.id == ProjectSection::Repo(id.to_owned()))
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| {
+                    (
+                        r.field.as_str(),
+                        r.label.as_str(),
+                        r.description.as_str(),
+                        &r.control,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let backend = page("r2");
+        // After warm builds.
+        assert_eq!(backend[backend.len() - 4].0, "warm_builds");
+        assert_eq!(
+            backend[backend.len() - 3..],
+            [
+                (
+                    "",
+                    "MCP servers",
+                    "backend\u{2019}s own servers start in its folder for every ticket, named after it. On by default.",
+                    &Control::Note {
+                        text: String::new()
+                    }
+                ),
+                (
+                    "mcp_servers.db",
+                    "db",
+                    "from backend/.mcp.json and backend/.codex/config.toml \u{b7} in a session: backend-db",
+                    &Control::Toggle { on: true }
+                ),
+                (
+                    "mcp_servers.stripe",
+                    "stripe",
+                    "from backend/.mcp.json \u{b7} in a session: backend-stripe",
+                    &Control::Toggle { on: false }
+                ),
+            ]
+        );
+        let frontend = page("r1");
+        assert_eq!(
+            frontend.last().unwrap().3,
+            &Control::Note {
+                text: "None".to_owned()
+            }
+        );
+        assert_eq!(mcp_server_of("mcp_servers.db"), Some("db"));
+        assert_eq!(mcp_server_of("warm_builds"), None);
+        assert_eq!(mcp_server_of("mcp_servers."), None);
+        // A one-repo page has no repo page to add them to.
+        let one = self::info();
+        let mut v = view_of(&one);
+        let before = v.clone();
+        add_mcp_servers(
+            &mut v,
+            &one.repos[0],
+            &[server("db", &["shop/.mcp.json"], true)],
+        );
+        assert_eq!(v, before);
+    }
+
+    #[test]
+    fn the_homes_page_says_its_servers_load_as_the_tools_load_them() {
+        let info = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop", "main", true),
+                repo("r2", "/code/shop/backend", "main", false),
+            ],
+            ..info()
+        };
+        let mut v = view_of(&info);
+        add_mcp_servers(
+            &mut v,
+            &info.repos[0],
+            &[otaq_core::protocol::RepoMcpServer {
+                server: "db".into(),
+                name: "shop-db".into(),
+                sources: vec!["shop/.mcp.json".into()],
+                on: true,
+            }],
+        );
+        let rows = &sections(&v)
+            .iter()
+            .find(|s| s.id == ProjectSection::Repo("r1".into()))
+            .unwrap()
+            .rows;
+        let last = rows.last().unwrap();
+        assert_eq!(last.label, "MCP servers");
+        assert!(last.description.contains("load as each tool loads them"));
+        assert!(rows.iter().all(|r| !r.field.starts_with(MCP_SERVER_FIELD)));
+    }
+
     #[test]
     fn ticket_resources_run_in_the_first_repo_by_default() {
         let info = ProjectInfo {

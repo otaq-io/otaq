@@ -1474,7 +1474,7 @@ impl Validation {
         let board = &inner.board;
         inner.adapters.unavailable(runs_on.tool)?;
         let worktree = Self::worktree_of(ticket)?;
-        let launched = inner.adapters.launch(
+        let mut launched = inner.adapters.launch(
             runs_on.tool,
             &LaunchRequest {
                 role: LaunchRole::Validator,
@@ -1491,6 +1491,18 @@ impl Validation {
             },
         )?;
         let project = board.project(ticket.key.project.as_str()).await?;
+        let root = launched.plan.cwd.clone();
+        // Above several repos, each repo's MCP servers, started in its folder (tuq 140); one repo: nothing.
+        crate::repos::config::add_to_launch(
+            board,
+            &inner.adapters,
+            &mut launched,
+            &project,
+            &ticket.id,
+            &ticket.key.to_string(),
+            &root,
+        )
+        .await;
         let mut prepared = inner.sessions.prepared(launched.prepare);
         // The task skill waits from the session's first instant: a first turn that ends before it is stored would end
         // the check with no result.
