@@ -34,6 +34,9 @@ Rules every piece keeps:
   MCP servers and hooks are read in place.
 - **No delivery order anywhere** (136): no numbered repos, drag handles, "1 of 3 landed" or "Approve & merge 2 repos
   left".
+- **Codex in a room gets `--add-dir` for each repo worktree's git folders** (its `.git/worktrees/<name>` and the
+  checkout's objects, refs and logs; never config or hooks), so `git -C <repo> commit` doesn't ask for approval. A
+  refinement of d0011 the maintainer agreed on 2026-11-29: one-repo launches add no folder, as before.
 
 ## Pieces
 
