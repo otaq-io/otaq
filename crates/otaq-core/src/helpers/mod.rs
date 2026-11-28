@@ -216,8 +216,15 @@ pub fn piece_env_var() -> String {
 /// A helper's first prompt: "You are the helper for piece 3 of SHOP-40, Wishlist page. Work only on this piece in this
 /// worktree. Run `otaq prime`."
 pub fn first_prompt(ticket: &TicketKey, piece: u32, title: &str) -> String {
+    first_prompt_in(ticket, piece, title, false)
+}
+
+/// [`first_prompt`] for a helper whose room holds `several` repos (122): "in this room", whose repos `otaq prime`
+/// lists; one repo's is "in this worktree", as before.
+pub fn first_prompt_in(ticket: &TicketKey, piece: u32, title: &str, several: bool) -> String {
+    let place = if several { "room" } else { "worktree" };
     format!(
-        "You are the helper for piece {piece} of {ticket}, {title}. Work only on this piece in this worktree. Run `{} prime`.",
+        "You are the helper for piece {piece} of {ticket}, {title}. Work only on this piece in this {place}. Run `{} prime`.",
         naming::COMMAND_NAME
     )
 }

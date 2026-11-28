@@ -350,3 +350,59 @@ async fn with_a_home_the_room_has_the_ticket_shape_and_drop_removes_it_all() {
     }
     w.stop().await;
 }
+
+/// A several-repo helper's prime (several-repos piece 6): "in this room", the ticket's branch per repo it merges
+/// into, and the Repos section read in its own room, each repo's skill pointing at its file there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helpers_prime_lists_its_rooms_repos() {
+    let w = TestService::start_with(sh_launch).await;
+    let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    project(&w, &backend, &[&frontend], None).await;
+    let (t, _agent, caller) = at_work(&w).await;
+    let helper = start(&w, &caller, 1, "Avatar").await;
+    let root = PathBuf::from(&helper.worktree);
+    let skill = root.join("frontend/.claude/skills/run-tests");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: run-tests\ndescription: Runs the UI's tests.\n---\nRun them.\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("backend/AGENTS.md"), "API rules.\n").unwrap();
+    let helper_caller = Caller::Helper {
+        ticket: t.key.clone(),
+        ticket_id: t.id.clone(),
+        session: helper.session.clone().unwrap(),
+    };
+    let prime = w.helpers.prime(&helper_caller).await.unwrap();
+    let text = otaq_core::helpers::prime::render(&prime);
+    assert!(
+        text.contains(
+            "Work only on this piece, in this room, on the branch otaq/SHOP-1.1 in every repo. The agent in charge \
+             of SHOP-1 reviews your work and merges it into the ticket's branch of each repo you change: backend \
+             `otaq/SHOP-1`, frontend `otaq/SHOP-1`.\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n## Repos\n\nYour room holds the project's 2 repos"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- backend (`backend/`): read backend/AGENTS.md before changing it.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  - frontend \u{b7} run-tests: Runs the UI's tests. Read frontend/.claude/skills/run-tests/SKILL.md \
+             and follow it when relevant.\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("- Commit your work in each repo you change;"),
+        "{text}"
+    );
+    w.stop().await;
+}

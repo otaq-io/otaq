@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::room::{HelperRoom, InRepo};
 use super::store::{self, NewHelper};
 use super::{
-    Helper, HelperReply, HelperStatus, Helpers, branch_name, first_prompt, folder_name,
+    Helper, HelperReply, HelperStatus, Helpers, branch_name, first_prompt_in, folder_name,
     piece_env_var, piece_label,
 };
 use crate::agent_tools::{FirstPrompt, LaunchRequest, LaunchRole};
@@ -243,7 +243,10 @@ impl Helpers {
         let launched = match made {
             Ok(()) => match store::set_session(pool, &id, Some(&session_id)).await {
                 Ok(()) => match self
-                    .skill_prompt(ticket, first_prompt(&ticket.key, piece, title))
+                    .skill_prompt(
+                        ticket,
+                        first_prompt_in(&ticket.key, piece, title, room.several()),
+                    )
                     .await
                 {
                     Ok(first) => {

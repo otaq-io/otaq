@@ -29,6 +29,10 @@ pub struct ProjectPrime {
     pub tickets: Vec<PrimeTicket>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<Instructions>,
+    /// The project's repos in the user's checkouts, their instructions and skills, when it has several (tuq 121,
+    /// 135); `None` for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<crate::skills::in_repos::ReposSection>,
     /// Every stage of the project's flow, in order, with what it is for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flow: Vec<FlowStage>,
@@ -89,13 +93,18 @@ impl Board {
         let _ = conversation;
         let instructions = self.instructions(&p.key, None).await?;
         let flow = flow_stages(&self.effective_flow(&p.key).await?, None, &[]);
-        let repo_path = p.one_repo().path.clone();
+        // Where Noyan runs: the one repo's checkout, else the home's (or the first repo's).
+        let repo_path = crate::repos::room::project_agent_folder(&p)
+            .to_string_lossy()
+            .into_owned();
+        let repos = self.checkout_repos(&p).await;
         Ok(ProjectPrime {
             project: p.key,
             name: p.name,
             repo_path,
             tickets: tickets.iter().map(PrimeTicket::of).collect(),
             instructions,
+            repos,
             flow,
             choices: Vec::new(),
             long_text_file: None,
@@ -140,6 +149,12 @@ pub fn render(ctx: &ProjectPrime) -> String {
         }
     }
 
+    if let Some(repos) = &ctx.repos {
+        out.push_str(&crate::prime::render_repos(
+            repos,
+            crate::prime::ReposReader::ProjectAgent,
+        ));
+    }
     out.push_str(&render_flow(&ctx.flow, FLOW_LEAD));
     out.push_str(&render_choices(&ctx.choices));
 
@@ -217,6 +232,7 @@ mod tests {
                 project: "shop-web".into(),
                 notes: "Ask before touching the payment code.".into(),
             }),
+            repos: None,
             flow: vec![
                 FlowStage {
                     name: "Dev".into(),
