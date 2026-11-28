@@ -1,7 +1,7 @@
 //! The data folder, `~/.otaq/` on every platform (d0055): the database, `wt/<repo-name>/<KEY>` worktrees,
-//! `warm/<repo-name>` warm builds (d0082), `reports/<repo-name>/<KEY>` comment reports (d0109), `logs/` and the
-//! service socket. Nothing is ever written into the user's repositories (d0023), except a skill the user asks the
-//! Project agent to write ([`crate::flow::write_skill`]).
+//! `warm/<KEY>/<repo-name>` warm builds (d0082, tuq 138), `reports/<repo-name>/<KEY>` comment reports (d0109), `logs/`
+//! and the service socket. Nothing is ever written into the user's repositories (d0023), except a skill the user asks
+//! the Project agent to write ([`crate::flow::write_skill`]).
 //!
 //! `OTAQ_HOME` points the whole folder somewhere else. Tests always set it to a temporary directory, so
 //! they never read or write the real `~/.otaq/`.
@@ -99,22 +99,32 @@ impl DataDir {
         self.root.join("warm")
     }
 
-    /// A project's warm build: `warm/<repo-name>`, for example `warm/shop-web`.
-    pub fn warm_path(&self, repo_name: &str) -> Result<PathBuf, DataDirError> {
-        let repo = warm_component(repo_name)?;
-        Ok(self.warm_dir().join(repo))
+    /// A stock of warm builds: `warm/<KEY>/<repo-name>` for the stock `"<KEY>/<repo-name>"`
+    /// ([`crate::warm::store::stock_key`]), for example `warm/SHOP/shop-web`: one per project and repo (tuq 138). A
+    /// bare `"<repo-name>"` is a stock of the layout before that, `warm/<repo-name>` (only its trash is still emptied).
+    pub fn warm_path(&self, stock: &str) -> Result<PathBuf, DataDirError> {
+        let invalid = || DataDirError::InvalidPathPart(stock.to_owned());
+        let mut path = self.warm_dir();
+        match stock.split_once('/') {
+            Some((key, repo)) => {
+                crate::domain::key::ProjectKey::new(key).map_err(|_| invalid())?;
+                path.push(key);
+                path.push(warm_component(repo).map_err(|_| invalid())?);
+            }
+            None => path.push(warm_component(stock)?),
+        }
+        Ok(path)
     }
 
-    /// One entry of a project's build stock (M19-a, d0085): `warm/<repo-name>/<n>`, for example `warm/shop-web/0`.
-    pub fn warm_entry_path(&self, repo_name: &str, n: u64) -> Result<PathBuf, DataDirError> {
-        Ok(self.warm_path(repo_name)?.join(n.to_string()))
+    /// One entry of a stock (M19-a, d0085): `warm/<KEY>/<repo-name>/<n>`, for example `warm/SHOP/shop-web/0`.
+    pub fn warm_entry_path(&self, stock: &str, n: u64) -> Result<PathBuf, DataDirError> {
+        Ok(self.warm_path(stock)?.join(n.to_string()))
     }
 
-    /// Where a project's stock entries go to be deleted in the background: `warm/<repo-name>.trash`, next to the
+    /// Where a stock's entries go to be deleted in the background: `warm/<KEY>/<repo-name>.trash`, next to the
     /// stock so a rename into it never crosses a disk.
-    pub fn warm_trash_path(&self, repo_name: &str) -> Result<PathBuf, DataDirError> {
-        let repo = warm_component(repo_name)?;
-        Ok(self.warm_dir().join(format!("{repo}.trash")))
+    pub fn warm_trash_path(&self, stock: &str) -> Result<PathBuf, DataDirError> {
+        Ok(warm_sibling(&self.warm_path(stock)?, "trash"))
     }
 
     /// A ticket's own resource folder (d0087): `res/<repo-name>/<KEY>`, for example `res/shop-web/SHOP-18`, set as
@@ -289,7 +299,7 @@ fn path_component(part: &str) -> Result<&str, DataDirError> {
     }
 }
 
-/// The suffixes of the warm store's own folders and files next to a stock: `warm/<repo-name>.incoming`, `.old`,
+/// The suffixes of the warm store's own folders and files next to a stock: `warm/<KEY>/<repo-name>.incoming`, `.old`,
 /// `.trash`, the usage ledger `.usage` (and `.usage.tmp` while it is written), and `.mig` (an older Otaq's
 /// migration, thrown away at start; kept here so no project's stock is named like one).
 pub(crate) const WARM_SIBLING_SUFFIXES: [&str; 6] = [
@@ -300,6 +310,15 @@ pub(crate) const WARM_SIBLING_SUFFIXES: [&str; 6] = [
     ".usage.tmp",
     ".mig",
 ];
+
+/// `<name>.<suffix>` next to the stock folder `stock`: `warm/SHOP/shop-web.trash` for `warm/SHOP/shop-web`.
+pub(crate) fn warm_sibling(stock: &Path, suffix: &str) -> PathBuf {
+    let name = stock
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    stock.with_file_name(format!("{name}.{suffix}"))
+}
 
 /// A repository name for `warm/`: a [`path_component`] that doesn't end with one of [`WARM_SIBLING_SUFFIXES`] (any
 /// case, as Windows and macOS compare names), so a stock never shares a folder with another project's trash or
@@ -425,10 +444,18 @@ mod tests {
         assert_eq!(data.warm_dir(), root.join("warm"));
         assert_eq!(data.warm_dir().parent(), data.worktrees_dir().parent());
         assert_eq!(
-            data.warm_path("shop-web").unwrap(),
-            root.join("warm").join("shop-web")
+            data.warm_path("SHOP/shop-web").unwrap(),
+            root.join("warm").join("SHOP").join("shop-web")
         );
-        for bad in ["", ".", "..", "a/b", "a\\b", "x\0y"] {
+        assert_eq!(
+            data.warm_path("shop-web").unwrap(),
+            root.join("warm").join("shop-web"),
+            "a stock of the layout before tuq 138"
+        );
+        for bad in [
+            "", ".", "..", "a/b", "a\\b", "x\0y", "SHOP/", "SHOP/..", "SHOP/a/b", "shop/web",
+            "/web",
+        ] {
             assert_eq!(
                 data.warm_path(bad),
                 Err(DataDirError::InvalidPathPart(bad.to_owned()))
@@ -441,12 +468,16 @@ mod tests {
         let (tmp, data) = temp_data_dir();
         let warm = tmp.path().join("home").join("warm");
         assert_eq!(
-            data.warm_entry_path("shop-web", 0).unwrap(),
-            warm.join("shop-web").join("0")
+            data.warm_entry_path("SHOP/shop-web", 0).unwrap(),
+            warm.join("SHOP").join("shop-web").join("0")
         );
         assert_eq!(
-            data.warm_entry_path("shop-web", 12).unwrap(),
-            warm.join("shop-web").join("12")
+            data.warm_entry_path("SHOP/shop-web", 12).unwrap(),
+            warm.join("SHOP").join("shop-web").join("12")
+        );
+        assert_eq!(
+            data.warm_trash_path("SHOP/shop-web").unwrap(),
+            warm.join("SHOP").join("shop-web.trash")
         );
         assert_eq!(
             data.warm_trash_path("shop-web").unwrap(),
@@ -466,6 +497,8 @@ mod tests {
             "app.usage.tmp",
             "app.incoming",
             "app.old",
+            "SHOP/app.trash",
+            "SHOP/app.usage",
         ] {
             assert_eq!(
                 data.warm_entry_path(bad, 0),

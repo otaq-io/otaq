@@ -599,7 +599,7 @@ mod tests {
         let leftover = data.worktrees_dir().join("shop-web").join("SHOP-99");
         std::fs::create_dir_all(&leftover).unwrap();
         // Two warm builds no project owns (Remove project leaves them), the bigger one first.
-        for (repo, bytes) in [("old-app", 3000), ("legacy", 9000)] {
+        for (repo, bytes) in [("OLD/old-app", 3000), ("OLD/legacy", 9000)] {
             let folder = data.warm_entry_path(repo, 0).unwrap();
             std::fs::create_dir_all(folder.join("out")).unwrap();
             std::fs::write(folder.join("out").join("built.bin"), vec![0u8; bytes]).unwrap();
@@ -611,8 +611,8 @@ mod tests {
         assert_eq!(page["count"], "1 item", "warm builds aren't leftovers");
         let warm = &page["warm"];
         assert_eq!(warm["count"], "2");
-        assert_eq!(warm["rows"][0]["name"], "legacy");
-        assert_eq!(warm["rows"][1]["name"], "old-app");
+        assert_eq!(warm["rows"][0]["name"], "OLD/legacy");
+        assert_eq!(warm["rows"][1]["name"], "OLD/old-app");
         assert_eq!(warm["rows"][0]["built_at"], Value::Null);
         assert_eq!(
             warm["rows"][0]["confirm"]["confirm"],
@@ -628,37 +628,37 @@ mod tests {
         assert!(!leftover.exists());
         assert_eq!(page["empty"]["title"], "Nothing to clean up");
         assert_eq!(page["warm"]["count"], "2");
-        assert!(data.warm_path("legacy").unwrap().exists());
+        assert!(data.warm_path("OLD/legacy").unwrap().exists());
 
         // Clear… on legacy: cleared at once (nothing copies from it), the toast, focus on the next row.
-        let page = table(&h.app, "recovery.warm_clear", json!({ "repo": "legacy" }))
+        let page = table(&h.app, "recovery.warm_clear", json!({ "repo": "OLD/legacy" }))
             .await
             .unwrap();
         assert_eq!(page["warm"]["count"], "1");
-        assert_eq!(page["warm"]["focus"]["repo"], "old-app");
+        assert_eq!(page["warm"]["focus"]["repo"], "OLD/old-app");
         assert_eq!(page["warm"]["total"], format!("{} on disk", cleanup::size(3000)));
-        toast_titled(&h, "Cleared legacy’s warm build").await;
+        toast_titled(&h, "Cleared OLD/legacy’s warm build").await;
         // Re-listed on warm_build_changed: the same section.
         let page = table(&h.app, "recovery.cleanup", json!({ "warm": true }))
             .await
             .unwrap();
-        assert_eq!(page["warm"]["rows"][0]["repo"], "old-app");
+        assert_eq!(page["warm"]["rows"][0]["repo"], "OLD/old-app");
         assert_eq!(page["warm"]["focus"], Value::Null);
 
         // A Clear that waited: the toast once it is gone, even with Cleanup closed. (Gone before the follow
         // subscribed: its first look finds it.)
-        std::fs::remove_dir_all(data.warm_path("old-app").unwrap()).unwrap();
-        follow_clear(&h.app, "old-app", "old-app", warm_build::cleared_toast("old-app"));
-        toast_titled(&h, "Cleared old-app’s warm build").await;
+        std::fs::remove_dir_all(data.warm_path("OLD/old-app").unwrap()).unwrap();
+        follow_clear(&h.app, "OLD/old-app", "OLD/old-app", warm_build::cleared_toast("OLD/old-app"));
+        toast_titled(&h, "Cleared OLD/old-app’s warm build").await;
         let page = table(&h.app, "recovery.cleanup", json!({ "warm": true }))
             .await
             .unwrap();
         assert_eq!(page["warm"], Value::Null, "none left: the section is hidden");
 
         // One that ended without clearing (still there, no longer clearing) says so.
-        std::fs::create_dir_all(data.warm_entry_path("kept", 0).unwrap()).unwrap();
-        follow_clear(&h.app, "kept", "kept", warm_build::cleared_toast("kept"));
-        toast_titled(&h, "Couldn’t clear kept’s warm build").await;
+        std::fs::create_dir_all(data.warm_entry_path("OLD/kept", 0).unwrap()).unwrap();
+        follow_clear(&h.app, "OLD/kept", "OLD/kept", warm_build::cleared_toast("OLD/kept"));
+        toast_titled(&h, "Couldn’t clear OLD/kept’s warm build").await;
         h.service.stop_all().await;
     }
 

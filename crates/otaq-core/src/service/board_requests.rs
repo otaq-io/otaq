@@ -1337,7 +1337,7 @@ pub(super) async fn handle(
                 None => None,
             };
             let repo = match (&project, p.repo) {
-                (Some(project), _) => crate::warm::store::repo_name(project),
+                (Some(project), _) => crate::warm::store::stock_key(project),
                 (None, Some(repo)) => repo,
                 (None, None) => {
                     return Err(BoardError::refused(
@@ -1743,7 +1743,7 @@ pub(super) async fn handle(
                     // the app's. A Clear that waits for a copy goes on in the background.
                     if !p.settings.warm_builds {
                         let project = board.project(&p.project).await?;
-                        let repo = crate::warm::store::repo_name(&project);
+                        let repo = crate::warm::store::stock_key(&project);
                         shared.warm.start_clear(Some(&project), &repo).await;
                     }
                     project_settings(board, &p.project).await

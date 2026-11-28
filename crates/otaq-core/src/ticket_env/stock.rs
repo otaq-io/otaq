@@ -1,4 +1,5 @@
-//! The stock of builds per repository (M19-a, d0085), on top of the warm build store ([`WarmBuilds`]):
+//! The stock of builds per project and repository (M19-a, d0085, tuq 138), on top of the warm build store
+//! ([`WarmBuilds`]):
 //!
 //! - **The limit** ([`Stock::limit`]): where builds are renamed ([`HandoffMode::Move`]), a stock keeps as many
 //!   builds as the repository's tickets that could start soon: those waiting to begin whose dependencies are done and
@@ -25,7 +26,9 @@ use crate::scheduler;
 use crate::store::projects::Project;
 use crate::ticket_env::handoff::HandoffMode;
 use crate::warm::seed::split_z;
-use crate::warm::store::{Claim, Entry, Incoming, WarmBuilds, WarmError, WarmRecord, repo_name};
+use crate::warm::store::{
+    Claim, Entry, Incoming, WarmBuilds, WarmError, WarmRecord, owner_of, stock_key,
+};
 
 /// What [`Stock::add`] (and [`WarmBuilds::replace`]) did with a new build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,33 +82,25 @@ pub(crate) fn evictions(entries: &[(u64, Option<usize>, i64)], limit: usize) -> 
     order.into_iter().take(over).map(|(n, _, _)| *n).collect()
 }
 
-/// The stock limit of `warm/<repo>` ([`Stock::limit`]) for a disk handing builds over by `mode`.
+/// The stock limit of the stock `stock` ([`stock_key`], [`Stock::limit`]) for a disk handing builds over by `mode`.
 pub(crate) async fn limit_of(
     board: &Board,
     mode: HandoffMode,
-    repo: &str,
+    stock: &str,
 ) -> Result<usize, BoardError> {
     if mode == HandoffMode::Clone {
         return Ok(1);
     }
-    let mut tickets = Vec::new();
-    for project in repo_projects(board, repo).await? {
-        tickets.extend(board.tickets(&project.key).await?);
-    }
-    // Readiness only looks at a ticket's own project, and keys carry the project, so one list does for all.
+    let tickets = match stock_project(board, stock).await? {
+        Some(project) => board.tickets(&project.key).await?,
+        None => Vec::new(),
+    };
     Ok(scheduler::stock_limit(&tickets, &tickets))
 }
 
-/// The projects whose stock is `warm/<repo>`, by key.
-async fn repo_projects(board: &Board, repo: &str) -> Result<Vec<Project>, BoardError> {
-    let mut projects: Vec<Project> = board
-        .projects()
-        .await?
-        .into_iter()
-        .filter(|p| repo_name(p) == repo)
-        .collect();
-    projects.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok(projects)
+/// The project whose stock `stock` is, as seen from that repo ([`owner_of`]); `None` for a stock no project owns.
+async fn stock_project(board: &Board, stock: &str) -> Result<Option<Project>, BoardError> {
+    Ok(owner_of(&board.projects().await?, stock))
 }
 
 /// The stock of builds of every repository. Cheap to clone.
@@ -128,8 +123,8 @@ impl Stock {
         Self { warm, board }
     }
 
-    /// How many builds `warm/<repo>` keeps: 1 where builds are cloned; else the tickets that could start soon
-    /// ([`scheduler::stock_limit`]) across every project whose stock it is, at least 1.
+    /// How many builds the stock `repo` ([`stock_key`]) keeps: 1 where builds are cloned; else the tickets of its
+    /// project that could start soon ([`scheduler::stock_limit`]), at least 1.
     pub async fn limit(&self, repo: &str) -> Result<usize, BoardError> {
         limit_of(&self.board, self.warm.mode(), repo).await
     }
@@ -150,7 +145,7 @@ impl Stock {
         target: &str,
         own: bool,
     ) -> Option<Claim> {
-        let repo = repo_name(project);
+        let repo = stock_key(project);
         let entries = self.warm.entries(project).await;
         let order = self
             .rank_entries(project, &entries, target, own.then_some(ticket))
@@ -173,12 +168,12 @@ impl Stock {
         if self.warm.mode() == HandoffMode::Clone {
             return self.warm.replace(project, incoming, record).await;
         }
-        if !self.warm.enabled(&project.key).await? {
+        if !self.warm.enabled(project).await? {
             tracing::info!(project = %project.key, from = %record.from, "warm builds are off: the build isn't kept");
             return Ok(Added::Dropped);
         }
         let entry = self.warm.add_entry(project, incoming, record).await?;
-        let repo = repo_name(project);
+        let repo = stock_key(project);
         match self.enforce_limit(&repo).await {
             Ok(evicted) if evicted.contains(&entry) => Ok(Added::Evicted { entry }),
             Ok(_) => Ok(Added::Kept { entry }),
@@ -189,10 +184,10 @@ impl Stock {
         }
     }
 
-    /// Gets `warm/<repo>` down to its [`limit`](Self::limit) where builds are renamed: the entries no ticket has
-    /// claimed that are farthest from the base branch's tip go to the trash ([`evictions`]). Where builds are cloned,
-    /// nothing (the stock holds one). Returns the entries evicted; while another pass runs, it only asks that one to
-    /// go once more and returns none.
+    /// Gets the stock `repo` ([`stock_key`]) down to its [`limit`](Self::limit) where builds are renamed: the entries
+    /// no ticket has claimed that are farthest from the base branch's tip go to the trash ([`evictions`]). Where builds
+    /// are cloned, nothing (the stock holds one). Returns the entries evicted; while another pass runs, it only asks
+    /// that one to go once more and returns none.
     pub async fn enforce_limit(&self, repo: &str) -> Result<Vec<u64>, WarmError> {
         if self.warm.mode() == HandoffMode::Clone || !self.warm.begin_limit_pass(repo) {
             return Ok(Vec::new());
@@ -230,31 +225,22 @@ impl Stock {
         if entries.len() <= limit {
             return Ok(Vec::new());
         }
-        let projects = repo_projects(&self.board, repo).await?;
-        let mut tips: HashMap<String, (Git, Option<String>)> = HashMap::new();
+        let project = stock_project(&self.board, repo).await?;
+        let tip = match &project {
+            Some(project) => Some(self.base_tip(project).await?),
+            None => None,
+        };
         let mut distances: HashMap<u64, (Option<usize>, i64)> = HashMap::new();
         for entry in &entries {
             let Some(record) = &entry.record else {
                 distances.insert(entry.n, (None, 0));
                 continue;
             };
-            let project = projects
-                .iter()
-                .find(|p| p.id == record.project)
-                .or(projects.first());
-            let distance = match project {
-                Some(project) => {
-                    if !tips.contains_key(&project.id) {
-                        let tip = self.base_tip(project).await?;
-                        tips.insert(project.id.clone(), tip);
-                    }
-                    let (git, tip) = &tips[&project.id];
-                    match tip {
-                        Some(tip) => changed_files(git, project, &record.built_at, tip).await,
-                        None => None,
-                    }
+            let distance = match (&project, &tip) {
+                (Some(project), Some((git, Some(tip)))) => {
+                    changed_files(git, project, &record.built_at, tip).await
                 }
-                None => None,
+                _ => None,
             };
             distances.insert(entry.n, (distance, record.kept_at));
         }

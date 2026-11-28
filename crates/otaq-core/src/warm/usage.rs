@@ -12,8 +12,8 @@
 //! - **The read probe** ([`ReadProbe`]): at service start, next to the clone probe, a file in `<app-data>/warm/.probe`
 //!   is armed and read; where its access time didn't move (`noatime`, NTFS with last-access updates off), nothing is
 //!   measured, recorded or left out: builds are handed on whole, as before.
-//! - **The ledger** ([`Ledger`]), `warm/<repo>.usage` beside the stock: the last [`RECENT_TICKETS`] tickets, newest
-//!   first, and per path a bit mask of the tickets that used it. Its paths are the keep set.
+//! - **The ledger** ([`Ledger`]), `warm/<KEY>/<repo>.usage` beside the stock: the last [`RECENT_TICKETS`] tickets,
+//!   newest first, and per path a bit mask of the tickets that used it. Its paths are the keep set.
 //! - **Applying it**: [`hand_on`] (a build entering the stock: measure, record, leave out, arm) and [`trim_copy`] (a
 //!   worktree's copy of the user's checkout: leave out, arm; the checkout itself is never touched, 055). Left-out files
 //!   go to the stock's trash, a folder with no kept file as one rename. Neither ever fails what calls it.
@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-use super::store::{WarmBuilds, record_file_name, repo_name, times_file_name};
+use super::store::{WarmBuilds, record_file_name, stock_key, times_file_name};
 use crate::data_dir::DataDir;
 use crate::domain::TicketKey;
 use crate::store::projects::Project;
@@ -51,7 +51,7 @@ pub enum Trimmed {
 // The ledger
 // ---------------------------------------------------------------------------------------------------------------
 
-/// The paths the last [`RECENT_TICKETS`] tickets used, in `warm/<repo>.usage`. NUL-separated entries: the format
+/// The paths the last [`RECENT_TICKETS`] tickets used, in `warm/<KEY>/<repo>.usage`. NUL-separated entries: the format
 /// ([`USAGE_FORMAT`]), the tickets newest first (space-separated), then one `<mask> <path>` per path: relative to the
 /// worktree, `/`-separated, a file or symlink; bit *i* of the mask is the *i*-th ticket. A path whose mask is 0 isn't
 /// written.
@@ -539,7 +539,7 @@ pub async fn hand_on(
     since: Option<SystemTime>,
 ) -> Trimmed {
     let (warm, ticket, incoming) = (warm.clone(), ticket.to_string(), incoming.to_owned());
-    let (repo, ledger_path) = (repo_name(project), warm.usage_path(project));
+    let (repo, ledger_path) = (stock_key(project), warm.usage_path(project));
     tokio::task::spawn_blocking(move || {
         if !warm.reads_recorded() {
             return Trimmed::Whole;
@@ -619,7 +619,7 @@ pub async fn trim_copy(
     cloned: &[PathBuf],
 ) -> Trimmed {
     let (warm, worktree, cloned) = (warm.clone(), worktree.to_owned(), cloned.to_vec());
-    let (repo, ledger_path) = (repo_name(project), warm.usage_path(project));
+    let (repo, ledger_path) = (stock_key(project), warm.usage_path(project));
     tokio::task::spawn_blocking(move || {
         if !warm.reads_recorded() {
             return Trimmed::Whole;
@@ -1132,7 +1132,7 @@ mod tests {
         let ledger = Ledger::read(&warm.usage_path(&w.project).unwrap());
         assert_eq!(ledger.tickets(), ["SHOP-2", "SHOP-1"]);
         assert!(
-            w.data.warm_trash_path("shop").unwrap().is_dir(),
+            w.data.warm_trash_path("SHOP/shop").unwrap().is_dir(),
             "dropped files went to the trash"
         );
     }

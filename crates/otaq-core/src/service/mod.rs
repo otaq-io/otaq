@@ -765,7 +765,9 @@ impl Service {
                 Box::pin(async move { board.theme_in_use().await })
             }));
         }
-        // Warm builds (d0082): what a crash left half-done goes first, then the disk is probed once.
+        // Warm builds (d0082): stocks of the layout before tuq 138 move to their project's folder, what a crash left
+        // half-done goes, then the disk is probed once.
+        crate::warm::store::carry_over_old_stocks(data, &board).await;
         let trash = recovery::remove_interrupted_warm_work(data).await;
         let warm = crate::warm::store::WarmBuilds::with_probes(
             config.data.clone(),

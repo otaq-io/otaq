@@ -222,7 +222,7 @@ fn ago(secs: u64) -> SystemTime {
 }
 
 fn trash_empty(w: &TestService) -> bool {
-    std::fs::read_dir(w.data.warm_trash_path("shop-web").unwrap())
+    std::fs::read_dir(w.data.warm_trash_path("SHOP/shop-web").unwrap())
         .map(|mut d| d.next().is_none())
         .unwrap_or(true)
 }
@@ -547,7 +547,7 @@ async fn move_mode_keeps_both_then_applies_the_limit() {
         .unwrap();
     w.force_status(waiting, Status::Working).await;
     let stock = Stock::new(w.warm.clone(), w.board.clone());
-    assert_eq!(stock.enforce_limit("shop-web").await.unwrap(), [0]);
+    assert_eq!(stock.enforce_limit("SHOP/shop-web").await.unwrap(), [0]);
     assert_eq!(entries(&w, &project), [1]);
     assert_eq!(WarmRecord::read(&warm(&w, &project)).unwrap().from, second);
     until("the evicted build deleted", || trash_empty(&w)).await;

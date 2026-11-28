@@ -1,15 +1,19 @@
-//! The warm build store (WRM-02, WRM-05…WRM-07, d0082, d0085): a project's build stock at
-//! `<app-data>/warm/<repo-name>/<n>/`, each entry's record, the lock that lets a Clear wait for a running copy,
-//! replace (forward only), the trash, and Clear.
+//! The warm build store (WRM-02, WRM-05…WRM-07, d0082, d0085): a project's build stock for each of its repos at
+//! `<app-data>/warm/<KEY>/<repo-name>/<n>/` (tuq 138), each entry's record, the lock that lets a Clear wait for a
+//! running copy, replace (forward only), the trash, and Clear.
 //!
-//! - **The stock** is `warm/<repo-name>/`, marked by its marker file ([`stock_marker_name`]). Each numbered child
-//!   `<n>/` is one **entry**: a worktree's gitignored files as laid out there, plus the record file
+//! - **The stock** is `warm/<KEY>/<repo-name>/` ([`stock_key`]: the project's key and its repo's name), so two
+//!   projects on one repo, and two repos whose folders share a name, never share one. The API takes a [`Project`]:
+//!   the stock of a project is the stock of its [`one_repo`](Project::one_repo); another repo's is that of the
+//!   project's view [`for_repo`](Project::for_repo). Each stock is marked by its marker file ([`stock_marker_name`]).
+//!   Each numbered child `<n>/` is one **entry**: a worktree's gitignored files as laid out there, plus the record file
 //!   ([`record_file_name`]): built at, base, from, kept at, and the project it was kept for; and the times file
 //!   ([`times_file_name`], [`TrackedTimes`]): the tracked files' modified times in the kept worktree (Q71). Seeding
 //!   skips both. They move with the entry. Entry numbers only grow ([`WarmBuilds::next_entry`]). On a disk that can
 //!   clone the stock holds one entry (M19-a: behaviour as before).
-//! - **Warm builds on** for a project ([`WarmBuilds::enabled`]): its switch is on. The data folder's disk decides only
-//!   how a build is handed over ([`WarmBuilds::mode`]): cloned where it can clone, renamed where it can't (M19-b).
+//! - **Warm builds on** for a project's repo ([`WarmBuilds::enabled`]): that repo's switch is on ([`repo_settings`]).
+//!   The data folder's disk decides only how a build is handed over ([`WarmBuilds::mode`]): cloned where it can clone,
+//!   renamed where it can't (M19-b).
 //! - **The lock**, one per stock: a seed holds a **reader** slot, named by its ticket, while it clones the newest
 //!   entry ([`WarmBuilds::read`]). Replace and Clear take the **writer** slot and wait for the readers; while a writer
 //!   waits, no new reader starts, so a Clear never waits for more than the copies already running.
@@ -17,19 +21,22 @@
 //! - **Claims** ([`WarmBuilds::claim`]): a ticket that takes an entry claims it first, so two tickets never share one.
 //!   A Clear waits for the claims too. Once its build is renamed into the worktree, the rest of the entry goes to the
 //!   trash ([`WarmBuilds::taken`]).
-//! - **Replace** ([`WarmBuilds::replace`]): the caller moves the new files into `<repo-name>.incoming/`
+//! - **Replace** ([`WarmBuilds::replace`]): the caller moves the new files into `<KEY>/<repo-name>.incoming/`
 //!   ([`WarmBuilds::incoming`], one keep at a time per stock), then, under the writer slot, an older build is dropped
 //!   and a newer one is renamed in as the next entry; the entries before it go to the trash.
 //! - **Add and evict** ([`WarmBuilds::add_entry`], [`WarmBuilds::evict`]): where builds are renamed, not cloned, a
 //!   build is always added as the next entry, and the stock ([`crate::ticket_env::stock`]) moves the entries over its
 //!   limit that no ticket has claimed to the trash.
-//! - **The trash** is `<repo-name>.trash/`: entries are renamed into it ([`WarmBuilds::to_trash`]) and deleted in the
-//!   background, one pass at a time per stock.
+//! - **The trash** is `<KEY>/<repo-name>.trash/`: entries are renamed into it ([`WarmBuilds::to_trash`]) and deleted in
+//!   the background, one pass at a time per stock.
 //! - **Clear** ([`WarmBuilds::clear`]) renames the whole stock into the trash under the writer slot. It never turns the
 //!   switch off.
-//! - At service start ([`remove_interrupted`]): warm builds kept before today's stock format (an older marker, no
-//!   marker, a `.mig` folder) are thrown away once (056); children of a stock that aren't entries, and `.incoming` and `.old` folders left by a crash, are deleted; the
-//!   trash is emptied in the background.
+//! - At service start, first [`carry_over`]: a stock of today's format kept in the layout before tuq 138
+//!   (`warm/<repo-name>/`) moves to `warm/<KEY>/<repo-name>/` of the project whose repo it is, with its ledger. Then
+//!   [`remove_interrupted`]: warm builds kept before today's stock format (an older marker, no marker, a `.mig`
+//!   folder) and old-layout stocks no project claimed are thrown away once (056); children of a stock that aren't
+//!   entries, and `.incoming` and `.old` folders left by a crash, are deleted; the trash is emptied in the
+//!   background.
 //! - Each change (kept, replaced, cleared, a Clear starting to wait) publishes one [`Event::WarmBuildChanged`].
 //!
 //! Nothing here knows any build tool: every gitignored file is treated the same.
@@ -46,8 +53,10 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, oneshot};
 
 use super::clone::{CloneProbe, CloneSupport, remove_tree};
 use super::usage::ReadProbe;
+use crate::board::settings::ProjectSettings;
 use crate::board::{Board, BoardError};
-use crate::data_dir::{DataDir, DataDirError};
+use crate::data_dir::{DataDir, DataDirError, warm_sibling};
+use crate::domain::key::ProjectKey;
 use crate::naming;
 use crate::protocol::Event;
 use crate::service::EventBus;
@@ -73,7 +82,7 @@ pub struct WarmRecord {
     pub from: String,
     /// When it was kept, in milliseconds since the epoch.
     pub kept_at: i64,
-    /// The id of the project it was kept for (two projects whose folders share a name share `warm/<repo-name>`).
+    /// The id of the project it was kept for (what [`carry_over`] goes by for a stock of the layout before tuq 138).
     #[serde(default)]
     pub project: String,
 }
@@ -177,16 +186,39 @@ impl TrackedTimes {
     }
 }
 
-/// The folder name a project's worktrees and warm build go under: its repository folder's name, as in `wt/`.
+/// The folder name a project's worktrees go under: its repository folder's name, as in `wt/`, `res/` and
+/// `reports/`. (Its warm builds go by [`stock_key`].)
 pub fn repo_name(project: &Project) -> String {
-    Path::new(&project.one_repo().path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| project.name.clone())
+    folder_name(&project.one_repo().path).unwrap_or_else(|| project.name.clone())
 }
 
-/// The marker file of a stock: `warm/<repo-name>/.otaq-stock`. A folder in `warm/` without it is a warm build from
-/// before the stock, thrown away at start (056).
+/// The last component of `path`: a repo folder's name.
+fn folder_name(path: &str) -> Option<String> {
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+}
+
+/// The stock of the project's repo ([`Project::one_repo`]; another repo's through [`Project::for_repo`]):
+/// `"<KEY>/<repo name>"`, `SHOP/shop-web`. Its folder is `warm/<KEY>/<repo name>/` ([`DataDir::warm_path`]); the
+/// store keys its lock, claims and events by it.
+pub fn stock_key(project: &Project) -> String {
+    format!("{}/{}", project.key, project.one_repo().name)
+}
+
+/// The settings of the project's repo ([`Project::one_repo`]) as warm builds read them: its switch, env files and
+/// setup command (137). For a one-repo project they are its settings.
+pub async fn repo_settings(
+    board: &Board,
+    project: &Project,
+) -> Result<ProjectSettings, BoardError> {
+    board
+        .settings_in_repo(&project.key, &project.one_repo().id)
+        .await
+}
+
+/// The marker file of a stock: `warm/<KEY>/<repo-name>/.otaq-stock`. A folder in `warm/` without it is a warm build
+/// from before the stock, thrown away at start (056).
 pub fn stock_marker_name() -> String {
     format!(".{}-stock", naming::COMMAND_NAME)
 }
@@ -195,11 +227,9 @@ pub fn stock_marker_name() -> String {
 /// stock of any other format is thrown away once at start ([`remove_interrupted`]).
 const STOCK_FORMAT: &str = "stock 2";
 
-/// `<repo-name>.incoming`, `<repo-name>.old` or `<repo-name>.usage`, next to the stock.
-fn sibling(data: &DataDir, repo: &str, suffix: &str) -> Result<PathBuf, DataDirError> {
-    Ok(data
-        .warm_path(repo)?
-        .with_file_name(format!("{repo}.{suffix}")))
+/// `<repo-name>.incoming`, `<repo-name>.old` or `<repo-name>.usage`, next to the stock in `warm/<KEY>/`.
+fn sibling(data: &DataDir, stock: &str, suffix: &str) -> Result<PathBuf, DataDirError> {
+    Ok(warm_sibling(&data.warm_path(stock)?, suffix))
 }
 
 /// Whether a folder in `warm/` is one of the store's own temporary folders, or the probe's, never a stock.
@@ -216,7 +246,7 @@ fn entry_number(name: &str) -> Option<u64> {
     (n.to_string() == name).then_some(n)
 }
 
-/// One entry of a stock, `warm/<repo-name>/<n>`.
+/// One entry of a stock, `warm/<KEY>/<repo-name>/<n>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub n: u64,
@@ -270,12 +300,13 @@ fn make_stock(parent: &Path) -> io::Result<()> {
 /// What [`remove_interrupted`] found at service start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Interrupted {
-    /// Folders (and a half-written ledger) a crash left, deleted.
+    /// Folders (and a half-written ledger, or an old-layout stock's ledger) a crash or an older Otaq left, deleted.
     pub removed: usize,
-    /// Warm builds kept before this format (056): stocks of an older format, builds from before the stock and
-    /// `<repo>.mig` folders, renamed into their repo's trash.
+    /// Warm builds kept before this format (056): stocks of an older format, builds from before the stock,
+    /// `<repo>.mig` folders and stocks of the layout before tuq 138 no project claimed, renamed into their trash.
     pub thrown_away: usize,
-    /// The repos whose trash still holds something: [`WarmBuilds::empty_trash_later`] empties them in the background.
+    /// The stocks whose trash still holds something ([`stock_key`]s; a bare repo name for the trash of the layout
+    /// before tuq 138): [`WarmBuilds::empty_trash_later`] empties them in the background.
     pub trash: Vec<String>,
 }
 
@@ -285,10 +316,29 @@ fn is_current_stock(parent: &Path) -> bool {
         .is_ok_and(|format| format.trim() == STOCK_FORMAT)
 }
 
-/// Renames `folder` into `warm/<repo>.trash/` at start (056). False when it couldn't (left as it is, logged).
-fn throw_away(data: &DataDir, repo: &str, folder: &Path) -> bool {
+/// Whether `path`, the folder `name` in `warm/`, is a project's folder holding its stocks (`warm/SHOP/`, tuq 138):
+/// named like a project key, and not itself a stock (a stock of the layout before, kept for a repo folder named like
+/// a key, has its marker).
+fn is_project_folder(path: &Path, name: &str) -> bool {
+    ProjectKey::new(name).is_ok() && path.is_dir() && !path.join(stock_marker_name()).exists()
+}
+
+/// The names in `dir`, sorted; none when it can't be read.
+fn sorted_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Renames `folder` into the trash of `stock` at start (056). False when it couldn't (left as it is, logged).
+fn throw_away(data: &DataDir, stock: &str, folder: &Path) -> bool {
     let renamed = data
-        .warm_trash_path(repo)
+        .warm_trash_path(stock)
         .map_err(io::Error::other)
         .and_then(|trash| {
             DataDir::ensure_dir(&trash)?;
@@ -296,91 +346,203 @@ fn throw_away(data: &DataDir, repo: &str, folder: &Path) -> bool {
         });
     match renamed {
         Ok(()) => {
-            tracing::info!(warm_build = %repo, folder = %folder.display(), "an old warm build thrown away");
+            tracing::info!(warm_build = %stock, folder = %folder.display(), "an old warm build thrown away");
             true
         }
         Err(e) => {
-            tracing::warn!(warm_build = %repo, error = %e, "can't throw an old warm build away; left as it is");
+            tracing::warn!(warm_build = %stock, error = %e, "can't throw an old warm build away; left as it is");
             false
         }
     }
 }
 
-/// Puts the warm build in `warm/` in order before anything uses the store, once at service start:
+/// Moves the stocks kept in the layout before tuq 138 (`warm/<repo folder name>/`, of today's format) to
+/// `warm/<KEY>/<repo name>/`, the stock of the project whose repo it is, once at service start before
+/// [`remove_interrupted`]: the project its newest entry's record names ([`WarmRecord::project`]) when that project
+/// has a repo of that folder name, else the only project that has one. Its usage ledger `<name>.usage` moves with
+/// it. A stock no project claims, or whose new place is taken already, is left for [`remove_interrupted`] to throw
+/// away. A move that fails is logged and left the same way. Returns how many moved. Blocking.
+pub fn carry_over(data: &DataDir, projects: &[Project]) -> usize {
+    let warm = data.warm_dir();
+    let mut moved = 0;
+    for name in sorted_names(&warm) {
+        let from = warm.join(&name);
+        if is_temporary(&name) || !from.is_dir() || !is_current_stock(&from) {
+            continue;
+        }
+        let claiming: Vec<(&Project, &crate::repos::Repo)> = projects
+            .iter()
+            .flat_map(|p| p.repos.iter().map(move |r| (p, r)))
+            .filter(|(_, r)| folder_name(&r.path).as_deref() == Some(name.as_str()))
+            .collect();
+        let named = entries_in(&from)
+            .iter()
+            .rev()
+            .filter_map(|e| e.record.as_ref())
+            .find_map(|record| claiming.iter().find(|(p, _)| p.id == record.project));
+        let only = match claiming.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        };
+        let Some((project, repo)) = named.or(only) else {
+            continue;
+        };
+        let stock = format!("{}/{}", project.key, repo.name);
+        let Ok(to) = data.warm_path(&stock) else {
+            continue;
+        };
+        if to.exists() {
+            continue;
+        }
+        match move_stock(&warm, &name, &to) {
+            Ok(()) => {
+                moved += 1;
+                tracing::info!(warm_build = %stock, from = %from.display(), "a warm build stock moved to its project's folder");
+                let (ledger, new_ledger) = (
+                    warm.join(format!("{name}.usage")),
+                    warm_sibling(&to, "usage"),
+                );
+                if ledger.is_file()
+                    && !new_ledger.exists()
+                    && let Err(e) = std::fs::rename(&ledger, &new_ledger)
+                {
+                    tracing::warn!(warm_build = %stock, error = %e, "can't move the stock's usage ledger; it starts again");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(warm_build = %stock, error = %e, "can't move a warm build stock to its project's folder");
+            }
+        }
+    }
+    moved
+}
+
+/// Renames the stock `warm/<name>` to `to`, `warm/<KEY>/<repo name>`; through `warm/.carry-<name>` when `<name>` is
+/// the key, so the project's folder can take its place (a crash in between leaves a temporary folder, deleted at
+/// start).
+fn move_stock(warm: &Path, name: &str, to: &Path) -> io::Result<()> {
+    let project_dir = to.parent().expect("a stock is in its project's folder");
+    let mut from = warm.join(name);
+    if project_dir == from {
+        let hop = warm.join(format!(".carry-{name}"));
+        std::fs::rename(&from, &hop)?;
+        from = hop;
+    }
+    DataDir::ensure_dir(project_dir)?;
+    std::fs::rename(&from, to)
+}
+
+/// [`carry_over`] with the board's projects, off the async threads: what the service runs at start before
+/// [`remove_interrupted`].
+pub async fn carry_over_old_stocks(data: &DataDir, board: &Board) {
+    let projects = match board.projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            tracing::warn!(error = %e, "can't read the projects; old warm build stocks aren't carried over");
+            return;
+        }
+    };
+    let data = data.clone();
+    let moved = tokio::task::spawn_blocking(move || carry_over(&data, &projects))
+        .await
+        .unwrap_or(0);
+    if moved > 0 {
+        tracing::info!(moved, "warm build stocks moved to their projects' folders");
+    }
+}
+
+/// Puts `warm/` in order before anything uses the store, once at service start (after [`carry_over`]). In each
+/// project's folder `warm/<KEY>/` (tuq 138):
 ///
 /// 1. Warm builds kept before this format are thrown away, once (056): a stock whose marker isn't [`STOCK_FORMAT`],
-///    a warm build from before the stock (`warm/<repo>` without the marker) and a `<repo>.mig` folder an older
-///    start left are renamed into `<repo>.trash/`. A stock made after that is of today's format and never thrown
-///    away again, so no "done" flag is needed. A rename that fails leaves the folder as it is (logged). Worktrees
-///    aren't touched.
+///    a warm build from before the stock (no marker) and a `<repo>.mig` folder an older start left are renamed into
+///    `<repo>.trash/`. A stock made after that is of today's format and never thrown away again, so no "done" flag
+///    is needed. A rename that fails leaves the folder as it is (logged). Worktrees aren't touched.
 /// 2. Children of a stock that are neither entries nor the marker (half-made entries) are deleted.
-/// 3. The `<repo>.incoming/` and `<repo>.old/` folders a crash left (and a probe's) are deleted. They are Otaq's own
-///    temporary folders, not leftovers to confirm. The usage ledger `<repo>.usage` stays; a half-written
-///    `<repo>.usage.tmp` is deleted.
-/// 4. The trash is **not** emptied here (it may be large): its repos are returned, to empty in the background.
+/// 3. The `<repo>.incoming/` and `<repo>.old/` folders a crash left are deleted. They are Otaq's own temporary
+///    folders, not leftovers to confirm. The usage ledger `<repo>.usage` stays; a half-written `<repo>.usage.tmp` is
+///    deleted.
+/// 4. The trash is **not** emptied here (it may be large): its stocks are returned, to empty in the background.
+///
+/// Directly in `warm/`, the layout before tuq 138: every warm build (a stock [`carry_over`] didn't move, of any
+/// format) is thrown away into `warm/<repo>.trash/`, a ledger left there is deleted, and the temporary folders (and
+/// the probe's) are deleted as above.
 pub fn remove_interrupted(data: &DataDir) -> Interrupted {
     let mut found = Interrupted::default();
     let warm = data.warm_dir();
-    if !warm.is_dir() {
-        return found;
-    }
-    let mut names: Vec<String> = std::fs::read_dir(&warm)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    for name in names {
+    for name in sorted_names(&warm) {
         let path = warm.join(&name);
-        let own = !name.starts_with('.');
-        if own && name.ends_with(".usage.tmp") {
-            if path.is_file() && std::fs::remove_file(&path).is_ok() {
-                found.removed += 1;
+        if is_project_folder(&path, &name) {
+            for child in sorted_names(&path) {
+                tidy(data, Some(&name), &path.join(&child), &child, &mut found);
             }
-            continue;
-        }
-        if is_temporary(&name) {
-            if own && name.ends_with(".usage") {
-                // The usage ledger: a file beside the stock, kept.
-            } else if let Some(repo) = name.strip_suffix(".trash").filter(|_| own) {
-                if std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_some()) {
-                    found.trash.push(repo.to_owned());
-                }
-            } else if let Some(repo) = name.strip_suffix(".mig").filter(|_| own) {
-                if throw_away(data, repo, &path) {
-                    found.thrown_away += 1;
-                    found.trash.push(repo.to_owned());
-                }
-            } else {
-                remove_tree(&path);
-                found.removed += 1;
-            }
-            continue;
-        }
-        if !path.is_dir() {
-            continue;
-        }
-        if !is_current_stock(&path) {
-            if throw_away(data, &name, &path) {
-                found.thrown_away += 1;
-                found.trash.push(name);
-            }
-            continue;
-        }
-        let marker = stock_marker_name();
-        for child in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-            let child_name = child.file_name().to_string_lossy().into_owned();
-            let entry = entry_number(&child_name).is_some() && child.path().is_dir();
-            if !entry && child_name != marker {
-                remove_tree(&child.path());
-                found.removed += 1;
-            }
+        } else {
+            tidy(data, None, &path, &name, &mut found);
         }
     }
     found.trash.sort();
     found.trash.dedup();
     found
+}
+
+/// [`remove_interrupted`] for `name` at `path`, in the project folder `warm/<key>/`, or (`None`) directly in `warm/`.
+fn tidy(data: &DataDir, key: Option<&str>, path: &Path, name: &str, found: &mut Interrupted) {
+    let stock_of = |repo: &str| match key {
+        Some(key) => format!("{key}/{repo}"),
+        None => repo.to_owned(),
+    };
+    let own = !name.starts_with('.');
+    if own && name.ends_with(".usage.tmp") {
+        if path.is_file() && std::fs::remove_file(path).is_ok() {
+            found.removed += 1;
+        }
+        return;
+    }
+    if is_temporary(name) {
+        if own && name.ends_with(".usage") {
+            // The usage ledger: a file beside the stock, kept; one left directly in `warm/` lost its stock.
+            if key.is_none() && path.is_file() && std::fs::remove_file(path).is_ok() {
+                found.removed += 1;
+            }
+        } else if let Some(repo) = name.strip_suffix(".trash").filter(|_| own) {
+            if std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) {
+                found.trash.push(stock_of(repo));
+            } else if key.is_none() {
+                // An emptied trash of the layout before tuq 138: nothing comes into it any more.
+                let _ = std::fs::remove_dir(path);
+            }
+        } else if let Some(repo) = name.strip_suffix(".mig").filter(|_| own) {
+            let stock = stock_of(repo);
+            if throw_away(data, &stock, path) {
+                found.thrown_away += 1;
+                found.trash.push(stock);
+            }
+        } else {
+            remove_tree(path);
+            found.removed += 1;
+        }
+        return;
+    }
+    if !path.is_dir() {
+        return;
+    }
+    if key.is_none() || !is_current_stock(path) {
+        let stock = stock_of(name);
+        if throw_away(data, &stock, path) {
+            found.thrown_away += 1;
+            found.trash.push(stock);
+        }
+        return;
+    }
+    let marker = stock_marker_name();
+    for child in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        let child_name = child.file_name().to_string_lossy().into_owned();
+        let entry = entry_number(&child_name).is_some() && child.path().is_dir();
+        if !entry && child_name != marker {
+            remove_tree(&child.path());
+            found.removed += 1;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -458,7 +620,7 @@ pub struct WarmEntryInfo {
 /// fields are its newest entry's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WarmBuildInfo {
-    /// The folder's name: `shop-web`.
+    /// The stock ([`stock_key`]): `SHOP/shop-web`, its folder `warm/SHOP/shop-web`. It names it in `warm.clear`.
     pub repo: String,
     pub path: String,
     /// The key of the project it belongs to; `None` for a folder no project owns.
@@ -614,9 +776,10 @@ impl WarmBuilds {
         self.inner.reads.recorded(&self.inner.data)
     }
 
-    /// The project's usage ledger, `warm/<repo-name>.usage`, beside the stock ([`super::usage::Ledger`]).
+    /// The usage ledger of the project's stock, `warm/<KEY>/<repo-name>.usage`, beside it
+    /// ([`super::usage::Ledger`]).
     pub fn usage_path(&self, project: &Project) -> Result<PathBuf, DataDirError> {
-        sibling(&self.inner.data, &repo_name(project), "usage")
+        sibling(&self.inner.data, &stock_key(project), "usage")
     }
 
     /// How builds are handed over on the data folder's disk.
@@ -624,58 +787,37 @@ impl WarmBuilds {
         HandoffMode::of(self.support())
     }
 
-    /// Warm builds on for the project (key): its switch is on, whatever the disk (M19-b). Off means no seeding, no
-    /// keeping, and Done deletes as before. How a build is handed over is [`mode`](Self::mode).
-    pub async fn enabled(&self, project: &str) -> Result<bool, BoardError> {
-        Ok(self
-            .inner
-            .board
-            .project_settings(project)
-            .await?
-            .warm_builds)
+    /// Warm builds on for the project's repo ([`Project::one_repo`]): that repo's switch is on ([`repo_settings`]),
+    /// whatever the disk (M19-b). Off means no seeding, no keeping, and Done deletes as before. How a build is handed
+    /// over is [`mode`](Self::mode).
+    pub async fn enabled(&self, project: &Project) -> Result<bool, BoardError> {
+        Ok(repo_settings(&self.inner.board, project).await?.warm_builds)
     }
 
-    /// The project's stock folder, `warm/<repo-name>` (it may not exist). Its entries are numbered folders in it.
+    /// The project's stock folder, `warm/<KEY>/<repo-name>` (it may not exist). Its entries are numbered folders in
+    /// it.
     pub fn path(&self, project: &Project) -> Result<PathBuf, DataDirError> {
-        self.inner.data.warm_path(&repo_name(project))
+        self.inner.data.warm_path(&stock_key(project))
     }
 
-    /// The record of the project's newest entry, when it has one that is its own.
+    /// The record of the project's newest entry, when it has one.
     pub async fn record(&self, project: &Project) -> Option<WarmRecord> {
         let folder = self.path(project).ok()?;
-        let record = newest_in(&folder)?.record?;
-        let owner = self.owner(&repo_name(project), Some(&record)).await?;
-        (owner.id == project.id).then_some(record)
+        newest_in(&folder)?.record
     }
 
-    /// The project's entries, by number: those whose record names it, or, without a record, when it is the stock's
-    /// owner by name.
+    /// The entries of the project's stock, by number.
     pub async fn entries(&self, project: &Project) -> Vec<Entry> {
-        let repo = repo_name(project);
-        let entries = {
-            let (data, repo) = (self.inner.data.clone(), repo.clone());
-            tokio::task::spawn_blocking(move || entries_blocking(&data, &repo))
-                .await
-                .unwrap_or_default()
-        };
-        let Some(projects) = self.projects().await else {
-            return Vec::new();
-        };
-        entries
-            .into_iter()
-            .filter(|e| {
-                owner_among(&projects, &repo, e.record.as_ref()).is_some_and(|o| o.id == project.id)
-            })
-            .collect()
+        self.all_entries(&stock_key(project)).await
     }
 
-    /// Claims entry `n` of `warm/<repo>` for `ticket`, so no other ticket takes it. False when it is claimed
+    /// Claims entry `n` of `warm/<KEY>/<repo>` for `ticket`, so no other ticket takes it. False when it is claimed
     /// already, or a Clear waits. [`unclaim`](Self::unclaim) releases it.
     pub fn claim(&self, repo: &str, n: u64, ticket: &str) -> bool {
         self.with(repo, |s| s.claim(n, ticket))
     }
 
-    /// Releases the claim on entry `n` of `warm/<repo>`.
+    /// Releases the claim on entry `n` of `warm/<KEY>/<repo>`.
     pub fn unclaim(&self, repo: &str, n: u64) {
         self.release(repo, |s| {
             s.claimed.remove(&n);
@@ -712,7 +854,7 @@ impl WarmBuilds {
         self.publish(&repo, Some(project));
     }
 
-    /// The next entry number of `warm/<repo>`: higher than every one on disk and every one handed out before.
+    /// The next entry number of `warm/<KEY>/<repo>`: higher than every one on disk and every one handed out before.
     pub fn next_entry(&self, repo: &str) -> u64 {
         let on_disk = entries_blocking(&self.inner.data, repo)
             .last()
@@ -724,7 +866,7 @@ impl WarmBuilds {
         })
     }
 
-    /// Renames `folder` (an entry, or a whole stock) into `warm/<repo>.trash/` and empties the trash in the
+    /// Renames `folder` (an entry, or a whole stock) into `warm/<KEY>/<repo>.trash/` and empties the trash in the
     /// background.
     pub fn to_trash(&self, repo: &str, folder: &Path) -> Result<(), WarmError> {
         self.trash_as(repo, folder, "")
@@ -740,8 +882,8 @@ impl WarmBuilds {
         Ok(())
     }
 
-    /// Empties `warm/<repo>.trash/` off the async threads: one pass at a time per stock; something trashed during a
-    /// pass makes it go once more. Outside a runtime it empties it here.
+    /// Empties `warm/<KEY>/<repo>.trash/` off the async threads: one pass at a time per stock; something trashed during
+    /// a pass makes it go once more. Outside a runtime it empties it here.
     pub fn empty_trash_later(&self, repo: &str) {
         let Ok(trash) = self.inner.data.warm_trash_path(repo) else {
             return;
@@ -782,7 +924,7 @@ impl WarmBuilds {
         }
     }
 
-    /// Who is copying from (or has claimed an entry of) the stock in `warm/<repo>`, and whether a Clear waits.
+    /// Who is copying from (or has claimed an entry of) the stock in `warm/<KEY>/<repo>`, and whether a Clear waits.
     pub fn status(&self, repo: &str) -> WarmStatus {
         self.with(repo, |s| {
             let mut claimed: Vec<(&u64, &String)> = s.claimed.iter().collect();
@@ -802,9 +944,9 @@ impl WarmBuilds {
 
     /// A reader slot on the project's newest entry, named by the ticket being seeded (T-0298), held while it clones.
     /// Waits while a replace or Clear holds or waits for the writer slot. `None` when, by then, the project has no
-    /// warm build of its own; the slot is released then.
+    /// warm build; the slot is released then.
     pub async fn read(&self, project: &Project, ticket: &str) -> Option<ReadSlot> {
-        let repo = repo_name(project);
+        let repo = stock_key(project);
         let parent = self.inner.data.warm_path(&repo).ok()?;
         let id = self.inner.next_reader.fetch_add(1, Ordering::Relaxed);
         self.wait_until(&repo, |s| {
@@ -825,15 +967,14 @@ impl WarmBuilds {
         };
         let newest = newest_in(&parent)?;
         (slot.entry, slot.path, slot.record) = (newest.n, newest.path, newest.record);
-        let owner = self.owner(&slot.repo, slot.record.as_ref()).await?;
-        (owner.id == project.id).then_some(slot)
+        Some(slot)
     }
 
-    /// The project's `<repo-name>.incoming/` folder for a keep (T-0297), held until [`replace`](Self::replace) takes
-    /// it or it is dropped (then deleted in the background). Waits for another keep of the same warm build. The
+    /// The project's `<KEY>/<repo-name>.incoming/` folder for a keep (T-0297), held until [`replace`](Self::replace)
+    /// takes it or it is dropped (then deleted in the background). Waits for another keep of the same warm build. The
     /// folder is empty: anything a crash left there is removed first.
     pub async fn incoming(&self, project: &Project) -> Result<Incoming, WarmError> {
-        let repo = repo_name(project);
+        let repo = stock_key(project);
         let path = sibling(&self.inner.data, &repo, "incoming")?;
         let lock = self.with(&repo, |s| s.incoming.clone());
         let guard = lock.lock_owned().await;
@@ -855,16 +996,16 @@ impl WarmBuilds {
 
     /// Makes the files in `incoming` the project's warm build, **forward only**: when a warm build exists and its
     /// base isn't an ancestor of (or equal to) `record.base`, the new one is dropped, since an older build never
-    /// replaces a newer one. Also dropped when the stock belongs to another project, or warm builds were turned off
-    /// meanwhile. Waits for the copies running from the old one. A kept build is renamed in as the next entry, and
-    /// the entries before it that no ticket has claimed go to the trash; a dropped one is deleted in the background.
+    /// replaces a newer one. Also dropped when warm builds were turned off meanwhile. Waits for the copies running from
+    /// the old one. A kept build is renamed in as the next entry, and the entries before it that no ticket has claimed
+    /// go to the trash; a dropped one is deleted in the background.
     pub async fn replace(
         &self,
         project: &Project,
         mut incoming: Incoming,
         record: WarmRecord,
     ) -> Result<Added, WarmError> {
-        let repo = repo_name(project);
+        let repo = stock_key(project);
         let parent = self.inner.data.warm_path(&repo)?;
         let record = WarmRecord {
             project: project.id.clone(),
@@ -875,8 +1016,8 @@ impl WarmBuilds {
             .map_err(io_at(&incoming.path))?;
         let writer = self.write(&repo, false).await;
         let before = entries_in(&parent);
-        let keep = self.enabled(&project.key).await?
-            && self.is_newer(project, before.last(), &record).await?;
+        let keep =
+            self.enabled(project).await? && self.is_newer(project, before.last(), &record).await?;
         if !keep {
             drop(writer);
             tracing::info!(project = %project.key, from = %record.from, "an older warm build isn't kept");
@@ -926,7 +1067,7 @@ impl WarmBuilds {
         mut incoming: Incoming,
         record: WarmRecord,
     ) -> Result<u64, WarmError> {
-        let repo = repo_name(project);
+        let repo = stock_key(project);
         let parent = self.inner.data.warm_path(&repo)?;
         let record = WarmRecord {
             project: project.id.clone(),
@@ -950,7 +1091,7 @@ impl WarmBuilds {
         Ok(n)
     }
 
-    /// Every entry of `warm/<repo>`, whichever project it was kept for, by number.
+    /// Every entry of `warm/<KEY>/<repo>`, whichever project it was kept for, by number.
     pub(crate) async fn all_entries(&self, repo: &str) -> Vec<Entry> {
         let (data, repo) = (self.inner.data.clone(), repo.to_owned());
         tokio::task::spawn_blocking(move || entries_blocking(&data, &repo))
@@ -958,9 +1099,9 @@ impl WarmBuilds {
             .unwrap_or_default()
     }
 
-    /// Moves to the trash the entries of `warm/<repo>` that `pick` chooses among the ones no ticket has claimed (and
-    /// none is moving to the trash), under the writer slot. `pick` runs under the slots' lock, so no claim slips in
-    /// between choosing and moving. Returns the entries moved; one that can't move is logged and left.
+    /// Moves to the trash the entries of `warm/<KEY>/<repo>` that `pick` chooses among the ones no ticket has claimed
+    /// (and none is moving to the trash), under the writer slot. `pick` runs under the slots' lock, so no claim slips
+    /// in between choosing and moving. Returns the entries moved; one that can't move is logged and left.
     pub(crate) async fn evict(
         &self,
         repo: &str,
@@ -1007,7 +1148,8 @@ impl WarmBuilds {
         Ok(evicted)
     }
 
-    /// Starts a pass applying the stock limit of `warm/<repo>`: false when one runs already (it then goes once more).
+    /// Starts a pass applying the stock limit of `warm/<KEY>/<repo>`: false when one runs already (it then goes once
+    /// more).
     pub(crate) fn begin_limit_pass(&self, repo: &str) -> bool {
         self.with(repo, |s| {
             if s.limit_busy {
@@ -1042,13 +1184,14 @@ impl WarmBuilds {
     /// Clears the project's stock (WRM-06): waits for the copies running from it and the claims on it, renames it
     /// into the trash and empties that in the background. Returns once it is cleared. The switch stays as it is.
     pub async fn clear(&self, project: &Project) -> Result<ClearOutcome, WarmError> {
-        self.clear_repo(&repo_name(project), Some(project), None)
+        self.clear_repo(&stock_key(project), Some(project), None)
             .await
     }
 
     /// [`clear`](Self::clear) for a request: answers at once, either done or "waiting for SHOP-21's copy" (the Clear
     /// then goes on in the background and publishes [`Event::WarmBuildChanged`] when done), so the app's other
-    /// requests on the same connection don't wait behind it.
+    /// requests on the same connection don't wait behind it. `repo` is the stock ([`stock_key`]; `project`'s, when
+    /// given, which only names it in the event).
     pub async fn start_clear(&self, project: Option<&Project>, repo: &str) -> ClearOutcome {
         let (tx, rx) = oneshot::channel();
         let store = self.clone();
@@ -1077,18 +1220,9 @@ impl WarmBuilds {
             }
         };
         let folder = self.inner.data.warm_path(repo)?;
-        let owned = match project {
-            Some(project) => {
-                let record = newest_in(&folder).and_then(|e| e.record);
-                self.owner(repo, record.as_ref())
-                    .await
-                    .is_some_and(|owner| owner.id == project.id)
-            }
-            None => true,
-        };
         // A second Clear while one waits joins it.
         let already = self.with(repo, |s| std::mem::replace(&mut s.clearing, true));
-        if !folder.is_dir() || !owned || already {
+        if !folder.is_dir() || already {
             if !already {
                 self.with(repo, |s| s.clearing = false);
             }
@@ -1127,39 +1261,27 @@ impl WarmBuilds {
         Ok(ClearOutcome::Cleared)
     }
 
-    /// Every stock in `warm/` (WRM-07), by folder name, with its entries. The store's temporary folders, and a folder
-    /// without entries, aren't listed; an entry without a record lists with its size only.
+    /// Every stock in `warm/<KEY>/` (WRM-07), by [`stock_key`], with its entries. The store's temporary folders, and
+    /// a folder without entries, aren't listed; an entry without a record lists with its size only.
     pub async fn list(&self) -> Result<WarmList, BoardError> {
-        let dir = self.inner.data.warm_dir();
-        let stocks = {
-            let dir = dir.clone();
-            tokio::task::spawn_blocking(move || {
-                let mut repos: Vec<String> = std::fs::read_dir(&dir)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| e.path().is_dir())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .filter(|name| !is_temporary(name))
-                    .collect();
-                repos.sort();
-                repos
-                    .into_iter()
-                    .map(|repo| {
-                        let entries = entries_in(&dir.join(&repo));
-                        (repo, entries)
-                    })
-                    .filter(|(_, entries)| !entries.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default()
-        };
+        let data = self.inner.data.clone();
+        let stocks = tokio::task::spawn_blocking(move || {
+            stock_keys_blocking(&data)
+                .into_iter()
+                .filter_map(|stock| {
+                    let path = data.warm_path(&stock).ok()?;
+                    let entries = entries_in(&path);
+                    (!entries.is_empty()).then_some((stock, path, entries))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let projects = self.projects().await.unwrap_or_default();
         let mut builds = Vec::with_capacity(stocks.len());
-        for (repo, entries) in stocks {
-            let path = dir.join(&repo);
+        for (repo, path, entries) in stocks {
             let newest = entries.last().and_then(|e| e.record.clone());
-            let project = self.owner(&repo, newest.as_ref()).await.map(|p| p.key);
+            let project = owner_of(&projects, &repo).map(|p| p.key);
             let sizes = self.sizes(&repo, &entries).await;
             let claimed = self.with(&repo, |s| s.claimed.clone());
             let limit = stock::limit_of(&self.inner.board, self.mode(), &repo)
@@ -1204,16 +1326,9 @@ impl WarmBuilds {
         Some(projects)
     }
 
-    /// The project a warm build belongs to: the one its record names, else (no record, or that project is gone)
-    /// the first project, by key, whose folder has that name.
-    async fn owner(&self, repo: &str, record: Option<&WarmRecord>) -> Option<Project> {
-        let projects = self.projects().await?;
-        owner_among(&projects, repo, record).cloned()
-    }
-
-    /// Whether `record` may replace `current`, the stock's newest entry: there is none, or it is the project's own
-    /// and has a base that is an ancestor of (or equal to) the new base. A base git can't resolve (history
-    /// rewritten) can't be compared, so the new build wins.
+    /// Whether `record` may replace `current`, the stock's newest entry: there is none, or it has a base that is an
+    /// ancestor of (or equal to) the new base. A base git can't resolve (history rewritten) can't be compared, so the
+    /// new build wins.
     async fn is_newer(
         &self,
         project: &Project,
@@ -1223,12 +1338,7 @@ impl WarmBuilds {
         let Some(current) = current else {
             return Ok(true);
         };
-        let old = current.record.as_ref();
-        let owner = self.owner(&repo_name(project), old).await;
-        if owner.is_some_and(|owner| owner.id != project.id) {
-            return Ok(false);
-        }
-        let Some(old) = old else {
+        let Some(old) = current.record.as_ref() else {
             return Ok(true);
         };
         let git = self.inner.board.project_git(&project.key).await?;
@@ -1242,8 +1352,8 @@ impl WarmBuilds {
         Ok(code != 1)
     }
 
-    /// The apparent size of each of `entries` of `warm/<repo>`, measured off the async threads in one pass and cached
-    /// until the stock changes.
+    /// The apparent size of each of `entries` of `warm/<KEY>/<repo>`, measured off the async threads in one pass and
+    /// cached until the stock changes.
     async fn sizes(&self, repo: &str, entries: &[Entry]) -> Vec<u64> {
         let wanted: Vec<u64> = entries.iter().map(|e| e.n).collect();
         let (generation, cached) = self.with(repo, |s| (s.generation, s.size.clone()));
@@ -1343,16 +1453,33 @@ impl WarmBuilds {
     }
 }
 
-/// [`WarmBuilds::owner`] among `projects` (sorted by key).
-fn owner_among<'a>(
-    projects: &'a [Project],
-    repo: &str,
-    record: Option<&WarmRecord>,
-) -> Option<&'a Project> {
-    if let Some(named) = record.and_then(|r| projects.iter().find(|p| p.id == r.project)) {
-        return Some(named);
+/// The project whose stock `stock` (`"<KEY>/<repo name>"`, [`stock_key`]) is, as seen from that repo
+/// ([`Project::for_repo`]): the project with that key, when it has a repo of that name. `None` for a stock no project
+/// owns (its project or repo was removed).
+pub(crate) fn owner_of(projects: &[Project], stock: &str) -> Option<Project> {
+    let (key, name) = stock.split_once('/')?;
+    let project = projects.iter().find(|p| p.key == key)?;
+    let repo = project.repos.iter().find(|r| r.name == name)?;
+    project.for_repo(&repo.id)
+}
+
+/// Every stock folder in `warm/`, as [`stock_key`]s, sorted: the folders in each project's folder `warm/<KEY>/` that
+/// aren't the store's temporary ones. Blocking.
+pub(crate) fn stock_keys_blocking(data: &DataDir) -> Vec<String> {
+    let warm = data.warm_dir();
+    let mut stocks = Vec::new();
+    for key in sorted_names(&warm) {
+        let folder = warm.join(&key);
+        if !is_project_folder(&folder, &key) {
+            continue;
+        }
+        for name in sorted_names(&folder) {
+            if !is_temporary(&name) && folder.join(&name).is_dir() {
+                stocks.push(format!("{key}/{name}"));
+            }
+        }
     }
-    projects.iter().find(|p| repo_name(p) == repo)
+    stocks
 }
 
 /// A claim on one stock entry ([`WarmBuilds::claim_entry`]), so no other ticket takes it. Released when dropped.
@@ -1598,8 +1725,8 @@ mod tests {
     fn temporary_folders_are_told_apart_from_warm_builds() {
         let data = DataDir::new("/data");
         assert_eq!(
-            sibling(&data, "shop-web", "incoming").unwrap(),
-            Path::new("/data/warm/shop-web.incoming")
+            sibling(&data, "SHOP/shop-web", "incoming").unwrap(),
+            Path::new("/data/warm/SHOP/shop-web.incoming")
         );
         assert!(sibling(&data, "../x", "old").is_err());
         for temporary in [
@@ -1652,7 +1779,7 @@ mod tests {
         assert_eq!(newest_in(&parent).unwrap().n, 10);
     }
 
-    /// The names in `warm/`, sorted.
+    /// The names in `dir`, sorted.
     fn names_in(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
@@ -1668,12 +1795,13 @@ mod tests {
         let data = DataDir::new(tmp.path());
         assert_eq!(remove_interrupted(&data), Interrupted::default());
         let warm = data.warm_dir();
-        make_stock(&warm.join("shop-web")).unwrap();
+        let shop = warm.join("SHOP");
+        make_stock(&shop.join("shop-web")).unwrap();
         for folder in [
-            "shop-web/0/deep",
-            "shop-web/1.part",
-            "shop-web.incoming/deep",
-            "shop-web.old",
+            "SHOP/shop-web/0/deep",
+            "SHOP/shop-web/1.part",
+            "SHOP/shop-web.incoming/deep",
+            "SHOP/shop-web.old",
             ".probe",
         ] {
             std::fs::create_dir_all(warm.join(folder)).unwrap();
@@ -1681,9 +1809,10 @@ mod tests {
         let found = remove_interrupted(&data);
         assert_eq!((found.removed, found.thrown_away), (4, 0));
         assert!(found.trash.is_empty());
-        assert_eq!(names_in(&warm), ["shop-web"]);
+        assert_eq!(names_in(&warm), ["SHOP"]);
+        assert_eq!(names_in(&shop), ["shop-web"]);
         assert!(
-            data.warm_entry_path("shop-web", 0)
+            data.warm_entry_path("SHOP/shop-web", 0)
                 .unwrap()
                 .join("deep")
                 .is_dir()
@@ -1696,25 +1825,25 @@ mod tests {
     fn old_warm_builds_are_thrown_away_once_and_the_ledger_stays() {
         let tmp = tempfile::tempdir().unwrap();
         let data = DataDir::new(tmp.path());
-        let warm = data.warm_dir();
+        let shop = data.warm_dir().join("SHOP");
         // A stock of the first format.
-        let old = warm.join("old-app");
+        let old = shop.join("old-app");
         std::fs::create_dir_all(old.join("0").join("out")).unwrap();
         std::fs::write(old.join(stock_marker_name()), "stock 1").unwrap();
         // A warm build from before the stock, and a migration an older start left.
-        std::fs::create_dir_all(warm.join("legacy").join("out")).unwrap();
-        std::fs::create_dir_all(warm.join("half.mig").join("out")).unwrap();
+        std::fs::create_dir_all(shop.join("legacy").join("out")).unwrap();
+        std::fs::create_dir_all(shop.join("half.mig").join("out")).unwrap();
         // Today's stock, its ledger and a half-written ledger.
-        make_stock(&warm.join("shop-web")).unwrap();
-        std::fs::create_dir_all(warm.join("shop-web").join("3").join("out")).unwrap();
-        std::fs::write(warm.join("shop-web.usage"), "usage 1\0").unwrap();
-        std::fs::write(warm.join("shop-web.usage.tmp"), "usage 1\0half").unwrap();
+        make_stock(&shop.join("shop-web")).unwrap();
+        std::fs::create_dir_all(shop.join("shop-web").join("3").join("out")).unwrap();
+        std::fs::write(shop.join("shop-web.usage"), "usage 1\0").unwrap();
+        std::fs::write(shop.join("shop-web.usage.tmp"), "usage 1\0half").unwrap();
 
         let found = remove_interrupted(&data);
         assert_eq!((found.removed, found.thrown_away), (1, 3));
-        assert_eq!(found.trash, ["half", "legacy", "old-app"]);
+        assert_eq!(found.trash, ["SHOP/half", "SHOP/legacy", "SHOP/old-app"]);
         assert_eq!(
-            names_in(&warm),
+            names_in(&shop),
             [
                 "half.trash",
                 "legacy.trash",
@@ -1725,9 +1854,9 @@ mod tests {
         );
         for (repo, inside) in [("half", "out"), ("legacy", "out"), ("old-app", "0/out")] {
             let [thrown] =
-                <[String; 1]>::try_from(names_in(&warm.join(format!("{repo}.trash")))).unwrap();
+                <[String; 1]>::try_from(names_in(&shop.join(format!("{repo}.trash")))).unwrap();
             assert!(
-                warm.join(format!("{repo}.trash"))
+                shop.join(format!("{repo}.trash"))
                     .join(thrown)
                     .join(inside)
                     .is_dir(),
@@ -1735,20 +1864,188 @@ mod tests {
             );
         }
         assert!(
-            data.warm_entry_path("shop-web", 3)
+            data.warm_entry_path("SHOP/shop-web", 3)
                 .unwrap()
                 .join("out")
                 .is_dir()
         );
         assert_eq!(
-            std::fs::read(warm.join("shop-web.usage")).unwrap(),
+            std::fs::read(shop.join("shop-web.usage")).unwrap(),
             b"usage 1\0"
         );
 
         // Once: the next start only finds the trash to empty.
         let again = remove_interrupted(&data);
         assert_eq!((again.removed, again.thrown_away), (0, 0));
-        assert_eq!(again.trash, ["half", "legacy", "old-app"]);
+        assert_eq!(again.trash, ["SHOP/half", "SHOP/legacy", "SHOP/old-app"]);
+    }
+
+    #[test]
+    fn what_is_left_of_the_layout_before_projects_folders_is_thrown_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let warm = data.warm_dir();
+        // A stock of today's format no project claimed, its ledger, a build from before the stock, an emptied
+        // trash and one still full.
+        make_stock(&warm.join("shop-web")).unwrap();
+        std::fs::create_dir_all(warm.join("shop-web").join("0").join("out")).unwrap();
+        std::fs::write(warm.join("shop-web.usage"), "usage 1\0").unwrap();
+        std::fs::create_dir_all(warm.join("legacy").join("out")).unwrap();
+        std::fs::create_dir_all(warm.join("gone.trash")).unwrap();
+        std::fs::create_dir_all(warm.join("full.trash").join("1-1")).unwrap();
+        // A stock of a repo folder named like a key: the marker says it is a stock, not a project's folder.
+        make_stock(&warm.join("APP")).unwrap();
+
+        let found = remove_interrupted(&data);
+        assert_eq!((found.removed, found.thrown_away), (1, 3));
+        assert_eq!(found.trash, ["APP", "full", "legacy", "shop-web"]);
+        assert_eq!(
+            names_in(&warm),
+            ["APP.trash", "full.trash", "legacy.trash", "shop-web.trash"]
+        );
+    }
+
+    fn project(id: &str, key: &str, paths: &[&str]) -> Project {
+        Project {
+            id: id.into(),
+            key: key.into(),
+            name: key.to_lowercase(),
+            next_ticket_number: 1,
+            settings_json: "{}".into(),
+            created_at: 0,
+            paused_since: None,
+            paused_by: None,
+            repos: paths
+                .iter()
+                .enumerate()
+                .map(|(n, path)| crate::repos::Repo {
+                    id: format!("{id}-repo{n}"),
+                    ..crate::repos::Repo::unsaved(id, (*path).to_owned(), "main")
+                })
+                .collect(),
+        }
+    }
+
+    /// A stock of today's format in the layout before tuq 138, `warm/<name>/0`, its entry kept for `project`.
+    fn old_stock(data: &DataDir, name: &str, project: Option<&str>) -> PathBuf {
+        let stock = data.warm_dir().join(name);
+        make_stock(&stock).unwrap();
+        std::fs::create_dir_all(stock.join("0").join("out")).unwrap();
+        if let Some(project) = project {
+            WarmRecord {
+                built_at: "3e1f9a2".into(),
+                base: "3e1f9a2".into(),
+                from: "X-1".into(),
+                kept_at: 1,
+                project: project.into(),
+            }
+            .write(&stock.join("0"))
+            .unwrap();
+        }
+        stock
+    }
+
+    #[test]
+    fn stocks_are_keyed_by_project_and_repo() {
+        let shop = project("p1", "SHOP", &["/a/shop-web", "/a/api"]);
+        // Another project on the same repo, and one whose repo's folder shares the name.
+        let pay = project("p2", "PAY", &["/a/shop-web"]);
+        let bill = project("p3", "BILL", &["/b/shop-web"]);
+        assert_eq!(stock_key(&shop), "SHOP/shop-web");
+        assert_eq!(stock_key(&pay), "PAY/shop-web");
+        assert_eq!(stock_key(&bill), "BILL/shop-web");
+        let api = shop.for_repo(&shop.repos[1].id).unwrap();
+        assert_eq!(stock_key(&api), "SHOP/api");
+        let data = DataDir::new("/data");
+        assert_eq!(
+            data.warm_path(&stock_key(&api)).unwrap(),
+            Path::new("/data/warm/SHOP/api")
+        );
+        // Each stock's owner is the project with that key, seen from that repo.
+        let projects = [shop.clone(), pay, bill];
+        assert_eq!(
+            owner_of(&projects, "SHOP/api").unwrap().one_repo().name,
+            "api"
+        );
+        assert_eq!(owner_of(&projects, "PAY/shop-web").unwrap().key, "PAY");
+        assert_eq!(owner_of(&projects, "BILL/api"), None);
+        assert_eq!(owner_of(&projects, "GONE/shop-web"), None);
+        assert_eq!(owner_of(&projects, "shop-web"), None);
+    }
+
+    #[test]
+    fn old_stocks_move_to_the_project_whose_repo_they_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let warm = data.warm_dir();
+        let shop = project("p1", "SHOP", &["/a/shop-web"]);
+        // Two projects with a repo folder named `app`: the record says whose it is.
+        let pay = project("p2", "PAY", &["/a/app"]);
+        let bill = project("p3", "BILL", &["/b/app"]);
+        // A repo folder named like its project's key.
+        let key_named = project("p4", "API", &["/c/API"]);
+        let projects = [shop, pay, bill, key_named];
+        old_stock(&data, "shop-web", None);
+        std::fs::write(warm.join("shop-web.usage"), "usage 1\0").unwrap();
+        old_stock(&data, "app", Some("p3"));
+        old_stock(&data, "API", Some("p4"));
+        // No record and two projects with that folder: nobody claims it. Nor anybody a folder no repo has.
+        old_stock(&data, "web", None);
+        let both = [
+            project("p5", "WEBA", &["/a/web"]),
+            project("p6", "WEBB", &["/b/web"]),
+        ];
+        old_stock(&data, "gone", Some("p9"));
+        // A stock of an older format isn't carried over.
+        let older = data.warm_dir().join("shop-old");
+        std::fs::create_dir_all(older.join("0")).unwrap();
+        std::fs::write(older.join(stock_marker_name()), "stock 1").unwrap();
+        let all: Vec<Project> = projects.iter().chain(&both).cloned().collect();
+
+        assert_eq!(carry_over(&data, &all), 3);
+        for stock in ["SHOP/shop-web", "BILL/app", "API/API"] {
+            assert!(
+                data.warm_entry_path(stock, 0).unwrap().join("out").is_dir(),
+                "{stock}"
+            );
+            assert!(is_current_stock(&data.warm_path(stock).unwrap()), "{stock}");
+        }
+        assert_eq!(
+            std::fs::read(warm.join("SHOP").join("shop-web.usage")).unwrap(),
+            b"usage 1\0"
+        );
+        assert!(!warm.join("PAY").exists());
+        assert_eq!(names_in(&warm.join("API")), ["API"]);
+        assert_eq!(
+            names_in(&warm),
+            ["API", "BILL", "SHOP", "gone", "shop-old", "web"]
+        );
+        // Once: nothing left to move; the start throws the rest away and keeps the moved stocks.
+        assert_eq!(carry_over(&data, &all), 0);
+        let found = remove_interrupted(&data);
+        assert_eq!(found.thrown_away, 3);
+        assert_eq!(found.trash, ["gone", "shop-old", "web"]);
+        let stocks = stock_keys_blocking(&data);
+        assert_eq!(stocks, ["API/API", "BILL/app", "SHOP/shop-web"]);
+        for stock in &stocks {
+            assert_eq!(
+                entries_in(&data.warm_path(stock).unwrap()).len(),
+                1,
+                "{stock}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_stock_whose_place_is_taken_stays_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let projects = [project("p1", "SHOP", &["/a/shop-web"])];
+        old_stock(&data, "shop-web", Some("p1"));
+        make_stock(&data.warm_path("SHOP/shop-web").unwrap()).unwrap();
+        assert_eq!(carry_over(&data, &projects), 0);
+        assert!(data.warm_entry_path("shop-web", 0).unwrap().is_dir());
+        assert!(!data.warm_entry_path("SHOP/shop-web", 0).unwrap().exists());
     }
 
     #[test]

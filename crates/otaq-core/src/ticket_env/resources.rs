@@ -462,7 +462,8 @@ pub(crate) fn trash_resource_dir(
     if !dir.exists() {
         return;
     }
-    if let Err(e) = warm.to_trash(&repo, &dir) {
+    // Into the trash of the project's warm build stock, on the same disk (`warm/<KEY>/<repo>.trash`).
+    if let Err(e) = warm.to_trash(&crate::warm::store::stock_key(project), &dir) {
         tracing::warn!(ticket = %key, error = %e, "can't move the ticket's resource folder to the trash");
     }
 }

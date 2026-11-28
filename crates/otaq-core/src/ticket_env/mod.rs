@@ -48,7 +48,7 @@ use crate::ticket_env::handoff::HandoffMode;
 use crate::ticket_env::resources::Resources;
 use crate::ticket_env::stock::Stock;
 use crate::warm::seed::Seeder;
-use crate::warm::store::{WarmBuilds, repo_name};
+use crate::warm::store::{WarmBuilds, stock_key};
 
 /// How often [`TicketEnv::run`] sweeps for builds to free (the scheduler's slow tick).
 pub const SWEEP_TICK: Duration = crate::scheduler::DEFAULT_TICK;
@@ -361,7 +361,7 @@ impl TicketEnv {
         let Ok(project) = self.0.board.project(key.project.as_str()).await else {
             return;
         };
-        let repo = repo_name(&project);
+        let repo = stock_key(&project);
         if let Err(e) = self.0.stock.enforce_limit(&repo).await {
             tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");
         }
@@ -375,7 +375,7 @@ impl TicketEnv {
         let Ok(projects) = self.0.board.projects().await else {
             return;
         };
-        let repos: HashSet<String> = projects.iter().map(repo_name).collect();
+        let repos: HashSet<String> = projects.iter().map(stock_key).collect();
         for repo in repos {
             if let Err(e) = self.0.stock.enforce_limit(&repo).await {
                 tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");

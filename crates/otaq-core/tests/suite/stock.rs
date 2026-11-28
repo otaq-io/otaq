@@ -101,7 +101,7 @@ fn entries(w: &TestService, shop: &Project) -> Vec<(u64, String)> {
 }
 
 fn trash_empty(w: &TestService) -> bool {
-    std::fs::read_dir(w.data.warm_trash_path("shop-web").unwrap())
+    std::fs::read_dir(w.data.warm_trash_path("SHOP/shop-web").unwrap())
         .map(|mut d| d.next().is_none())
         .unwrap_or(true)
 }
@@ -143,7 +143,7 @@ async fn move_mode_always_adds_then_enforces_the_limit() {
     let (w, shop, stock) = world(false).await;
     let made = commits(&shop, 4);
     // Nothing waits: the limit is 1.
-    assert_eq!(stock.limit("shop-web").await.unwrap(), 1);
+    assert_eq!(stock.limit("SHOP/shop-web").await.unwrap(), 1);
 
     assert_eq!(
         add(&w, &stock, &shop, &made[0], "SHOP-10", 10).await,
@@ -163,7 +163,13 @@ async fn move_mode_always_adds_then_enforces_the_limit() {
     assert_eq!(entries(&w, &shop), [(1, "SHOP-11".into())]);
     until("the evicted builds deleted", || trash_empty(&w)).await;
     // Within the limit nothing more goes.
-    assert!(stock.enforce_limit("shop-web").await.unwrap().is_empty());
+    assert!(
+        stock
+            .enforce_limit("SHOP/shop-web")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // Turned off, nothing is added.
     let mut settings = w.board.project_settings("SHOP").await.unwrap();
@@ -184,7 +190,7 @@ async fn move_mode_always_adds_then_enforces_the_limit() {
 async fn the_limit_follows_waiting_for_slot_tickets() {
     let (w, shop, stock) = world(false).await;
     waiting_for_a_slot(&w, 2).await;
-    assert_eq!(stock.limit("shop-web").await.unwrap(), 2);
+    assert_eq!(stock.limit("SHOP/shop-web").await.unwrap(), 2);
 
     // Two builds stay; Settings and Cleanup see the limit.
     let made = commits(&shop, 3);
@@ -215,13 +221,13 @@ async fn the_limit_follows_waiting_for_slot_tickets() {
         .find(|t| t.status == Status::WaitingForSlot)
         .unwrap();
     w.force_status(started, Status::Working).await;
-    assert_eq!(stock.limit("shop-web").await.unwrap(), 1);
+    assert_eq!(stock.limit("SHOP/shop-web").await.unwrap(), 1);
     // A pass whose caller gives up midway doesn't stop the next one.
-    let evicted = match tokio::time::timeout(Duration::ZERO, stock.enforce_limit("shop-web")).await
-    {
-        Ok(done) => done.unwrap(),
-        Err(_cancelled) => stock.enforce_limit("shop-web").await.unwrap(),
-    };
+    let evicted =
+        match tokio::time::timeout(Duration::ZERO, stock.enforce_limit("SHOP/shop-web")).await {
+            Ok(done) => done.unwrap(),
+            Err(_cancelled) => stock.enforce_limit("SHOP/shop-web").await.unwrap(),
+        };
     assert_eq!(evicted, [1]);
     assert_eq!(entries(&w, &shop), [(2, "SHOP-22".into())]);
     w.stop().await;
@@ -238,7 +244,7 @@ async fn a_ticket_waiting_for_a_dependency_is_not_counted() {
         .await
         .unwrap();
     w.force_status(&child, Status::WaitingForSlot).await;
-    assert_eq!(stock.limit("shop-web").await.unwrap(), 2);
+    assert_eq!(stock.limit("SHOP/shop-web").await.unwrap(), 2);
     let tickets = w.board.tickets("SHOP").await.unwrap();
     let waiting: HashSet<String> = tickets
         .iter()
@@ -322,10 +328,16 @@ async fn concurrent_claims_never_share_an_entry() {
     {
         w.force_status(t, Status::Working).await;
     }
-    assert!(stock.enforce_limit("shop-web").await.unwrap().is_empty());
+    assert!(
+        stock
+            .enforce_limit("SHOP/shop-web")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // Released, the one farther from the tip goes.
     drop(claims);
-    assert_eq!(stock.enforce_limit("shop-web").await.unwrap(), [0]);
+    assert_eq!(stock.enforce_limit("SHOP/shop-web").await.unwrap(), [0]);
     assert!(
         stock
             .claim_nearest(&shop, "SHOP-53", &tip, false)
@@ -340,7 +352,7 @@ async fn clone_mode_keeps_one_entry_forward_only() {
     let (w, shop, stock) = world(true).await;
     // Tickets waiting don't matter where builds are cloned: one entry.
     waiting_for_a_slot(&w, 3).await;
-    assert_eq!(stock.limit("shop-web").await.unwrap(), 1);
+    assert_eq!(stock.limit("SHOP/shop-web").await.unwrap(), 1);
     let made = commits(&shop, 2);
     assert_eq!(
         add(&w, &stock, &shop, &made[0], "SHOP-60", 1).await,
@@ -356,7 +368,13 @@ async fn clone_mode_keeps_one_entry_forward_only() {
         Added::Dropped
     );
     assert_eq!(entries(&w, &shop), [(1, "SHOP-61".into())]);
-    assert!(stock.enforce_limit("shop-web").await.unwrap().is_empty());
+    assert!(
+        stock
+            .enforce_limit("SHOP/shop-web")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let listed = w.warm.list().await.unwrap();
     assert_eq!(listed.mode, HandoffMode::Clone);
     assert_eq!(listed.builds[0].limit, Some(1));

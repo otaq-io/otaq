@@ -318,7 +318,7 @@ async fn sizes_are_counted_without_following_symlinks() {
         .unwrap()
         .set_len(1 << 34)
         .unwrap();
-    let warm = w.data.warm_dir().join("shop-web");
+    let warm = w.data.warm_dir().join("SHOP").join("shop-web");
     std::fs::create_dir_all(&warm).unwrap();
     std::fs::write(warm.join("lib.rlib"), vec![0u8; 1000]).unwrap();
     let link = warm.join("outside");

@@ -131,11 +131,7 @@ async fn move_out(
         return Ok(None);
     }
     let warm = env.warm();
-    if !warm
-        .enabled(&project.key)
-        .await
-        .map_err(|e| e.to_string())?
-    {
+    if !warm.enabled(&project).await.map_err(|e| e.to_string())? {
         keep::move_to_trash(warm, &project, worktree, collected)
             .await
             .map_err(|e| e.to_string())?;
