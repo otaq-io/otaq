@@ -16,7 +16,10 @@
 //!
 //! **Relaying.** Exit 2 from any hook (a refusal) is the answer's exit code, with every hook's stderr, so the reason
 //! reaches the agent; else the first other non-zero code. The stdout is the strongest decision any hook printed (a
-//! deny or block, then an ask, then the first other output), so one tool reads one answer.
+//! deny or block, then an ask, then the first other output), so one tool reads one answer. A tool that never shows
+//! the agent the stderr of an exit 2 gets the refusal in its own form instead ([`in_tools_form`]: Copilot's
+//! `preToolUse` deny JSON with the reason, exit 0). A hook line run in PowerShell keeps its own exit code
+//! ([`powershell_args`]), so a Windows refusal is still a 2.
 //!
 //! **It is on the path of every tool use, so it gets out of the way.** Outside a ticket session (`$OTAQ_TICKET`
 //! unset: the user's own sessions, Noyan) it exits 0 at once without reading stdin; it never starts the service;
@@ -220,7 +223,25 @@ fn dispatch(tool: Tool, event: &str, payload: &Value, map: &HookRepoMap) -> Answ
             ran.push(run_hook(hook, repo, &stdin));
         }
     }
-    relay(&ran)
+    in_tools_form(tool, event, relay(&ran))
+}
+
+/// The relayed answer as `tool` reads a refusal: a tool that never shows the agent the stderr of an exit 2 (Copilot's
+/// `preToolUse`) gets its own refusal JSON with the hooks' stderr as the reason, and exit 0
+/// ([`Tool::repo_hook_refusal`]); the stderr is still written, for the tool's log. Any other answer is as relayed.
+pub fn in_tools_form(tool: Tool, event: &str, answer: Answer) -> Answer {
+    if answer.code != REFUSED {
+        return answer;
+    }
+    let reason = String::from_utf8_lossy(&answer.stderr);
+    match tool.repo_hook_refusal(event, &reason, &answer.stdout) {
+        Some(stdout) => Answer {
+            code: 0,
+            stdout,
+            stderr: answer.stderr,
+        },
+        None => answer,
+    }
 }
 
 /// What a tool use touches: the files it names, or no file (a shell command, a search, a web fetch).
@@ -428,10 +449,7 @@ fn run_hook(hook: &RepoHook, repo: &HookRepo, stdin: &[u8]) -> Ran {
             let program = otaq_core::tools::find_on_path("pwsh", &path)
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "powershell.exe".to_owned());
-            let args = ["-NoProfile", "-NonInteractive", "-Command", &hook.command]
-                .map(str::to_owned)
-                .to_vec();
-            (program, args, Vec::new())
+            (program, powershell_args(&hook.command), Vec::new())
         }
     };
     let mut command = Command::new(program);
@@ -534,6 +552,21 @@ fn run_hook(hook: &RepoHook, repo: &HookRepo, stdin: &[u8]) -> Ran {
         stdout: take(&stdout),
         stderr: take(&stderr),
     }
+}
+
+/// The arguments of `pwsh` (or Windows PowerShell) for a repo hook's PowerShell line (Copilot's `powershell`, Codex's
+/// `commandWindows`). `-Command` exits 1 when its last command failed, whatever that command's own code, so a native
+/// hook's refusal (`node guard.js`, exit 2) would arrive as 1. The line runs as written and then, if its last command
+/// failed, exits with that command's own code (1 when it wasn't a program: a cmdlet's error), as Otaq's own hook lines
+/// do with `exit $LASTEXITCODE`. On a line of its own, so a comment at the end of the hook's line can't swallow it;
+/// a line that exits itself exits before it.
+pub fn powershell_args(command: &str) -> Vec<String> {
+    let line = format!(
+        "{command}\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }} else {{ exit 1 }} }}"
+    );
+    ["-NoProfile", "-NonInteractive", "-Command", &line]
+        .map(str::to_owned)
+        .to_vec()
 }
 
 fn stop(child: &mut std::process::Child) {
@@ -721,6 +754,58 @@ mod tests {
         assert_eq!(answer.stdout, ask.as_bytes());
         let answer = relay(&[ran(0, "first", ""), ran(0, "second", "")]);
         assert_eq!(answer.stdout, b"first");
+    }
+
+    #[test]
+    fn a_copilot_refusal_is_its_deny_json_with_the_reason_and_exit_0() {
+        let ran = |code, out: &str, err: &str| Ran {
+            code,
+            stdout: out.as_bytes().to_vec(),
+            stderr: err.as_bytes().to_vec(),
+        };
+        let refused = || {
+            relay(&[
+                ran(0, "", ""),
+                ran(2, "", "never npm publish (backend)"),
+                ran(2, "", "frontend: no publishing\n"),
+            ])
+        };
+        let answer = in_tools_form(Tool::Copilot, "preToolUse", refused());
+        assert_eq!(answer.code, 0);
+        let out: Value = serde_json::from_slice(&answer.stdout).unwrap();
+        assert_eq!(
+            out,
+            json!({"permissionDecision": "deny",
+                "permissionDecisionReason": "never npm publish (backend)\nfrontend: no publishing"})
+        );
+        // A pass prints nothing; Copilot's own deny from a hook is passed on unchanged.
+        let pass = in_tools_form(Tool::Copilot, "preToolUse", relay(&[ran(0, "", "")]));
+        assert_eq!(pass, Answer::default());
+        let own = r#"{"permissionDecision":"deny","permissionDecisionReason":"mine"}"#;
+        let answer = in_tools_form(Tool::Copilot, "preToolUse", relay(&[ran(2, own, "x")]));
+        assert_eq!((answer.code, answer.stdout.as_slice()), (0, own.as_bytes()));
+        let answer = in_tools_form(Tool::Copilot, "preToolUse", relay(&[ran(0, own, "")]));
+        assert_eq!((answer.code, answer.stdout.as_slice()), (0, own.as_bytes()));
+        // Claude Code and Codex show the reason on exit 2: relayed as it is, and so is Copilot's postToolUse.
+        for (tool, event) in [
+            (Tool::Claude, "PreToolUse"),
+            (Tool::Codex, "PreToolUse"),
+            (Tool::Copilot, "postToolUse"),
+        ] {
+            assert_eq!(in_tools_form(tool, event, refused()), refused(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_powershell_hook_line_keeps_its_own_exit_code() {
+        let args = powershell_args("node .hooks/log.js backend copilot # logs");
+        assert_eq!(args[..3], ["-NoProfile", "-NonInteractive", "-Command"]);
+        assert_eq!(
+            args[3],
+            "node .hooks/log.js backend copilot # logs\n\
+             if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"
+        );
+        assert_eq!(args.len(), 4);
     }
 
     #[test]

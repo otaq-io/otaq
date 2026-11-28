@@ -360,6 +360,18 @@ async fn codex_and_copilot_read_their_own_hook_files() {
         "toolArgs": json!({"path": world.folder("frontend").join("a.txt")}).to_string()});
     dispatch(&agent, "copilot", "preToolUse", &view).await;
     assert_eq!(world.log(), ["frontend guard"]);
+    world.clear_log();
+    // Copilot never shows the agent the stderr of an exit 2: a refusal is its own deny JSON with the reason, exit 0.
+    let publish = json!({"sessionId": "p-1", "toolName": "bash", "cwd": root.display().to_string(),
+        "toolArgs": json!({"command": "npm publish"}).to_string()});
+    let (code, out, err) = dispatch(&agent, "copilot", "preToolUse", &publish).await;
+    assert_eq!(code, 0, "{err}");
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["permissionDecision"], "deny");
+    assert_eq!(
+        out["permissionDecisionReason"],
+        "never npm publish (backend)"
+    );
 }
 
 /// Outside a several-repo ticket session the dispatcher does nothing and says nothing: a one-repo ticket's session.

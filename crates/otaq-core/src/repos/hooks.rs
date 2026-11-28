@@ -121,7 +121,8 @@ async fn helper_room(
 pub enum HookShell {
     /// As the tool runs a `command`: `sh -c` on macOS and Linux, Git Bash (else `cmd`) on Windows.
     Posix,
-    /// Copilot's `powershell` entry, on Windows.
+    /// Copilot's `powershell` line or Codex's `commandWindows`, on Windows: `pwsh` (else Windows PowerShell), as the
+    /// tool runs it.
     PowerShell,
 }
 
@@ -157,6 +158,27 @@ pub(crate) fn entries(
     copilot: bool,
     file: &Path,
 ) -> Vec<RepoHook> {
+    entries_in(hooks, event, copilot, None, file)
+}
+
+/// [`entries`] in Claude Code's shape for a tool whose hooks have a line of their own for Windows, run in PowerShell
+/// there (Codex's `commandWindows`): on Windows that line, when a hook has one, else its `command`.
+pub(crate) fn entries_with_windows_line(
+    hooks: Option<&Value>,
+    event: &str,
+    windows_key: &str,
+    file: &Path,
+) -> Vec<RepoHook> {
+    entries_in(hooks, event, false, Some(windows_key), file)
+}
+
+fn entries_in(
+    hooks: Option<&Value>,
+    event: &str,
+    copilot: bool,
+    windows_key: Option<&str>,
+    file: &Path,
+) -> Vec<RepoHook> {
     let Some(hooks) = hooks.and_then(Value::as_object) else {
         return Vec::new();
     };
@@ -179,12 +201,12 @@ pub(crate) fn entries(
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 out.extend(
-                    inner
-                        .iter()
-                        .filter_map(|h| command_hook(h, matcher.clone(), copilot, file)),
+                    inner.iter().filter_map(|h| {
+                        command_hook(h, matcher.clone(), copilot, windows_key, file)
+                    }),
                 );
             }
-            None => out.extend(command_hook(entry, None, copilot, file)),
+            None => out.extend(command_hook(entry, None, copilot, windows_key, file)),
         }
     }
     out
@@ -205,6 +227,7 @@ fn command_hook(
     hook: &Value,
     matcher: Option<String>,
     copilot: bool,
+    windows_key: Option<&str>,
     file: &Path,
 ) -> Option<RepoHook> {
     if hook
@@ -227,6 +250,8 @@ fn command_hook(
             .or_else(|| text("command").map(|c| (c, HookShell::Posix)))?
     } else if copilot {
         (text("bash").or_else(|| text("command"))?, HookShell::Posix)
+    } else if let Some(line) = windows_key.filter(|_| cfg!(windows)).and_then(text) {
+        (line, HookShell::PowerShell)
     } else {
         (text("command")?, HookShell::Posix)
     };
@@ -405,6 +430,34 @@ mod tests {
         assert_eq!(guard.timeout, Some(Duration::from_secs(7)));
         assert_eq!(hooks[1].command, "x");
         assert!(repo_hooks(Tool::OpenCode, repo.path(), "preToolUse").is_empty());
+    }
+
+    /// Codex runs a hook's `commandWindows` in PowerShell on Windows; Claude Code has no such line.
+    #[test]
+    fn a_codex_hooks_windows_line_runs_in_powershell_on_windows() {
+        let repo = tempfile::tempdir().unwrap();
+        let hooks = r#"{"hooks":{"PreToolUse":[{"hooks":[
+            {"type":"command","command":"sh guard.sh","commandWindows":"node guard.js"},
+            {"type":"command","command":"sh only.sh"}]}]}}"#;
+        write(&repo.path().join(".codex/hooks.json"), hooks);
+        write(&repo.path().join(".claude/settings.json"), hooks);
+        let shown = |tool| {
+            repo_hooks(tool, repo.path(), "PreToolUse")
+                .into_iter()
+                .map(|h| (h.command, h.shell))
+                .collect::<Vec<_>>()
+        };
+        let posix = |c: &str| (c.to_owned(), HookShell::Posix);
+        let first = if cfg!(windows) {
+            ("node guard.js".to_owned(), HookShell::PowerShell)
+        } else {
+            posix("sh guard.sh")
+        };
+        assert_eq!(shown(Tool::Codex), [first, posix("sh only.sh")]);
+        assert_eq!(
+            shown(Tool::Claude),
+            [posix("sh guard.sh"), posix("sh only.sh")]
+        );
     }
 
     #[test]

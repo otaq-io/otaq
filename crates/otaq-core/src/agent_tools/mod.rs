@@ -172,6 +172,17 @@ impl Tool {
         }
     }
 
+    /// What `otaq hook-dispatch` prints, with exit 0, when a repo's `event` hook refused (exit 2) with `reason` (the
+    /// hooks' stderr) and `printed` (their strongest stdout), for a tool that doesn't show the agent the stderr of an
+    /// exit 2: Copilot's `preToolUse` deny JSON. `None`: the tool shows the reason on exit 2 (Claude Code, Codex),
+    /// which is relayed as it is.
+    pub fn repo_hook_refusal(self, event: &str, reason: &str, printed: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::Copilot => copilot::repo_config::refusal_answer(event, reason, printed),
+            Self::Claude | Self::Codex | Self::OpenCode => None,
+        }
+    }
+
     /// The project's skills folders the tool also reads in the main checkout from a worktree, committed or not:
     /// Claude Code's `.claude/skills`; none for the others.
     pub fn checkout_skill_folders(self) -> &'static [&'static [&'static str]] {
