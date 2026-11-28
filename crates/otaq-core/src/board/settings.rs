@@ -916,15 +916,20 @@ impl Board {
     /// resources) with its repo's (setup command, env files, apps, merge check, warm builds; 137) while it has one.
     pub async fn project_settings(&self, project: &str) -> Result<ProjectSettings, BoardError> {
         let project = self.project(project).await?;
-        let own: Value = serde_json::from_str(&project.settings_json).unwrap_or_default();
-        let repo: Value =
-            serde_json::from_str(&project.one_repo().settings_json).unwrap_or_default();
-        let value = with_apps(crate::repos::settings::joined(own, repo));
-        let view = read_or_default(value.get("view").cloned().unwrap_or_default());
-        Ok(ProjectSettings {
-            view,
-            ..read_or_default(value)
-        })
+        let repo_id = project.one_repo().id.clone();
+        Ok(settings_with_repo(&project, &repo_id))
+    }
+
+    /// A project's settings as they apply in one of its repos (137): the project's own with that repo's setup
+    /// command, env files, apps, merge check and warm builds. For a one-repo project's repo it is
+    /// [`Self::project_settings`]; an unknown repo reads as the project's first.
+    pub async fn settings_in_repo(
+        &self,
+        project: &str,
+        repo_id: &str,
+    ) -> Result<ProjectSettings, BoardError> {
+        let project = self.project(project).await?;
+        Ok(settings_with_repo(&project, repo_id))
     }
 
     pub async fn set_project_settings(
@@ -1329,6 +1334,23 @@ pub(crate) fn with_apps(mut value: Value) -> Value {
 }
 
 /// Reads a settings document field by field: a bad value reads as its default.
+/// A project's settings with one of its repos' part ([`Board::settings_in_repo`]).
+fn settings_with_repo(project: &crate::store::projects::Project, repo_id: &str) -> ProjectSettings {
+    let own: Value = serde_json::from_str(&project.settings_json).unwrap_or_default();
+    let repo = project
+        .repos
+        .iter()
+        .find(|r| r.id == repo_id)
+        .unwrap_or_else(|| project.one_repo());
+    let repo: Value = serde_json::from_str(&repo.settings_json).unwrap_or_default();
+    let value = with_apps(crate::repos::settings::joined(own, repo));
+    let view = read_or_default(value.get("view").cloned().unwrap_or_default());
+    ProjectSettings {
+        view,
+        ..read_or_default(value)
+    }
+}
+
 pub(crate) fn read_settings<T: Default + serde::de::DeserializeOwned + Serialize>(
     stored: Value,
 ) -> T {

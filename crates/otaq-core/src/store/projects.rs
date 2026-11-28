@@ -30,6 +30,16 @@ impl Project {
             .first()
             .expect("a project has at least one repo (the store refuses one without)")
     }
+
+    /// The project as seen from one of its repos: the same project with only that repo, so what works on a project's
+    /// one repo (its warm build stock, a worktree's seeding) works on that repo. `None` for a repo it doesn't have.
+    pub fn for_repo(&self, repo_id: &str) -> Option<Self> {
+        let repo = self.repos.iter().find(|r| r.id == repo_id)?.clone();
+        Some(Self {
+            repos: vec![repo],
+            ..self.clone()
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
