@@ -533,6 +533,7 @@ async fn action_for(
         R::TicketMarkMerged(_) | R::TicketMarkClosed(_) | R::TicketMarkPr(_) => {
             Action::UserOnly("mark pull requests")
         }
+        R::TicketFollowUp(_) => Action::UserOnly("follow up on closed pull requests"),
         R::TicketKeepMessage(_) => Action::UserOnly("edit merge and pull request messages"),
         R::MessageResume(_) => Action::UserOnly("resume finished tickets to answer"),
         R::TicketOpenPr(_) | R::TicketPrConfirm(_) | R::TicketPrCancel(_) | R::TicketPrRetry(_) => {

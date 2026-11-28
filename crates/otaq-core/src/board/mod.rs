@@ -15,6 +15,7 @@ pub mod deps;
 pub mod diff;
 pub mod files;
 pub mod fixes;
+pub mod follow_up;
 pub mod git_steps;
 pub mod hand_over;
 pub mod human_check;

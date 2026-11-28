@@ -475,3 +475,231 @@ async fn each_open_prs_comments_are_read_from_its_own_repo() {
     assert_eq!(prs[1].feedback.comments[0].author, "aylin");
     w.stop().await;
 }
+
+/// SHOP-1 Done · partly merged: backend's PR marked merged, frontend's closed. Its branch in frontend, by name.
+async fn partly_merged(w: &TestService) -> (Ticket, String) {
+    let t = with_two_prs(w).await;
+    let branch = t
+        .repos
+        .iter()
+        .find(|r| r.name == "frontend")
+        .and_then(|r| r.branch.clone())
+        .unwrap();
+    w.review
+        .mark_pr("SHOP-1", &repo_id(&t, "backend"), true, &me())
+        .await
+        .unwrap();
+    let done = w
+        .review
+        .mark_pr("SHOP-1", &repo_id(&t, "frontend"), false, &me())
+        .await
+        .unwrap()
+        .ticket;
+    assert!(done.flags.partly_merged);
+    (*done, branch)
+}
+
+/// A repo's checkout, from SHOP-1's rows.
+async fn checkout_of(w: &TestService, name: &str) -> PathBuf {
+    let t = w.board.ticket("SHOP-1").await.unwrap();
+    let rows = rows(w, &t).await;
+    PathBuf::from(&row(&rows, name).path)
+}
+
+/// The follow-up once its room is prepared, and its worktree in a repo by name.
+async fn follow_up_started(
+    w: &TestService,
+    key: &str,
+) -> (Ticket, impl Fn(&str) -> PathBuf + use<>) {
+    otaq_core::start::prepare_room(&w.board, &w.data, key)
+        .await
+        .expect("room prepared");
+    let t = w.board.ticket(key).await.unwrap();
+    let worktrees: Vec<(String, PathBuf)> = t
+        .repos
+        .iter()
+        .map(|r| (r.name.clone(), PathBuf::from(r.worktree.clone().unwrap())))
+        .collect();
+    let wt = move |name: &str| {
+        worktrees
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p.clone())
+            .unwrap()
+    };
+    (t, wt)
+}
+
+/// tuq 136, E3-A2: Follow up on frontend files "Follow up on SHOP-1 in frontend" in Backlog, carrying the closed PR's
+/// link and its review comments (read through the PR's own provider); its frontend starts at the PR branch's head and
+/// counts as changed, backend starts at its base. The old ticket stays Done · partly merged, names the follow-up, and
+/// can't follow frontend up twice; a repo that landed can't be followed up.
+#[tokio::test(flavor = "multi_thread")]
+async fn following_up_a_closed_repo_files_a_ticket_from_its_branch() {
+    let w = TestService::start().await;
+    let (old, branch) = partly_merged(&w).await;
+    let frontend = checkout_of(&w, "frontend").await;
+    let backend = checkout_of(&w, "backend").await;
+    let pr_head = git(&frontend, &["rev-parse", &format!("refs/heads/{branch}")]);
+    // main moved on since the PR's branch left it.
+    commit(&frontend, "README.md", "later\n");
+    let main_before = git(&frontend, &["rev-parse", "main"]);
+    let fork = git(&frontend, &["merge-base", "main", pr_head.trim()]);
+
+    // The PR's comments, from the stand-in `gh`.
+    git(
+        &frontend,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:shop/frontend.git",
+        ],
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("threads.json"),
+        r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+          {"isResolved": false, "path": "src/Header.tsx", "line": 42, "originalLine": 42,
+           "comments": {"nodes": [{"author": {"login": "aylin"}, "body": "Use the design system's Avatar."}]}}
+        ]}}}}}"#,
+    )
+    .unwrap();
+    otaq_core::process::testing::stub_command(
+        tmp.path(),
+        "gh",
+        &format!("/bin/cat '{}/threads.json'", tmp.path().display()),
+    );
+    let path = std::ffi::OsString::from(tmp.path());
+
+    // A repo that landed has nothing to follow up.
+    assert!(
+        w.board
+            .follow_up("SHOP-1", &repo_id(&old, "backend"), &path, &me())
+            .await
+            .is_err()
+    );
+    let new = w
+        .board
+        .follow_up("SHOP-1", &repo_id(&old, "frontend"), &path, &me())
+        .await
+        .unwrap();
+    assert_eq!(new.title, "Follow up on SHOP-1 in frontend");
+    assert_eq!(new.status, Status::Backlog);
+    assert!(new.body.contains(&url("frontend", 31)), "{}", new.body);
+    assert!(new.body.contains(&format!("`{branch}`")), "{}", new.body);
+    assert!(
+        new.body
+            .contains("- **aylin** on `src/Header.tsx:42`: Use the design system's Avatar."),
+        "{}",
+        new.body
+    );
+    let in_frontend = new.repos.iter().find(|r| r.name == "frontend").unwrap();
+    assert_eq!(in_frontend.start_from.as_deref(), Some(branch.as_str()));
+    assert_eq!(in_frontend.base.branch(), "main");
+    let in_backend = new.repos.iter().find(|r| r.name == "backend").unwrap();
+    assert!(in_backend.start_from.is_none());
+
+    // The old ticket stays as it ended, and names its follow-up.
+    let old_now = w.board.ticket("SHOP-1").await.unwrap();
+    assert_eq!(old_now.status, Status::Merged);
+    assert!(old_now.flags.partly_merged);
+    let named = old_now.repos.iter().find(|r| r.name == "frontend").unwrap();
+    let new_key = new.key.to_string();
+    assert_eq!(named.followed_up_in.as_deref(), Some(new_key.as_str()));
+    let twice = w
+        .board
+        .follow_up("SHOP-1", &repo_id(&old, "frontend"), &path, &me())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(twice.contains("followed up already"), "{twice}");
+
+    // Started: frontend's worktree is at the PR branch's head, its base where that branch left main, so it counts as
+    // changed; backend's is at its base.
+    let (started, wt) = follow_up_started(&w, &new_key).await;
+    assert_eq!(git(&wt("frontend"), &["rev-parse", "HEAD"]), pr_head);
+    let in_frontend = started.repos.iter().find(|r| r.name == "frontend").unwrap();
+    assert_eq!(in_frontend.base_sha.as_deref(), Some(fork.trim()));
+    assert_eq!(
+        git(&wt("backend"), &["rev-parse", "HEAD"]),
+        git(&backend, &["rev-parse", "main"])
+    );
+    let changed = otaq_core::repos::tickets::changed(
+        w.board.store().pool(),
+        &otaq_core::git::Git::find().unwrap(),
+        &started.id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        changed.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["frontend"]
+    );
+    // Nothing moved in the user's checkout.
+    assert_eq!(git(&frontend, &["rev-parse", "main"]), main_before);
+    w.stop().await;
+}
+
+/// A PR branch only on the remote (the local one deleted, and never fetched here) is fetched from origin at the
+/// start, and the follow-up starts at its head there. A ticket that isn't partly merged has nothing to follow up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_branch_only_on_the_remote_is_fetched_at_the_start() {
+    let w = TestService::start().await;
+    let (old, branch) = partly_merged(&w).await;
+    let frontend = checkout_of(&w, "frontend").await;
+    let head = git(&frontend, &["rev-parse", &format!("refs/heads/{branch}")]);
+    git(&frontend, &["push", "--quiet", "origin", &branch]);
+    // Its worktree, if the Done cleanup left one, then the branch and its remote-tracking ref.
+    if let Some(wt) = old
+        .repos
+        .iter()
+        .find(|r| r.name == "frontend")
+        .and_then(|r| r.worktree.clone())
+        .filter(|wt| Path::new(wt).exists())
+    {
+        git(&frontend, &["worktree", "remove", "--force", &wt]);
+    }
+    git(&frontend, &["worktree", "prune"]);
+    git(&frontend, &["branch", "-D", &branch]);
+    git(
+        &frontend,
+        &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")],
+    );
+
+    // No `gh` found: the comments' note says why, and the follow-up is filed all the same.
+    let new = w
+        .board
+        .follow_up(
+            "SHOP-1",
+            &repo_id(&old, "frontend"),
+            &std::ffi::OsString::new(),
+            &me(),
+        )
+        .await
+        .unwrap();
+    assert!(new.body.contains("weren't fetched"), "{}", new.body);
+    let (_, wt) = follow_up_started(&w, &new.key.to_string()).await;
+    assert_eq!(git(&wt("frontend"), &["rev-parse", "HEAD"]), head);
+    w.stop().await;
+}
+
+/// A ticket whose PRs are still open has nothing to follow up.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_partly_merged_ticket_is_followed_up() {
+    let w = TestService::start().await;
+    let open = with_two_prs(&w).await;
+    let refused = w
+        .board
+        .follow_up(
+            "SHOP-1",
+            &repo_id(&open, "frontend"),
+            &std::ffi::OsString::new(),
+            &me(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("isn\u{2019}t partly merged"), "{refused}");
+    w.stop().await;
+}

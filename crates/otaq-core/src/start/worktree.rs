@@ -270,10 +270,25 @@ async fn prepare_in_repo(
                 .to_owned(),
         }
     } else {
-        git.run(&repo, &["branch", "--no-track", &branch, &base_commit])
+        // A follow-up starts this repo from the closed PR's branch (tuq 136); it still merges into its base, and its
+        // base commit is where that branch left the base, so the PR's work counts as the ticket's.
+        let start_from = placed.row.as_ref().and_then(|row| row.start_from.clone());
+        let (at, base_sha) = match start_from.as_deref().filter(|b| !b.is_empty()) {
+            Some(from) => {
+                let at = start_point(git, &repo, from).await?;
+                let left = git
+                    .run(&repo, &["merge-base", &at, &base_commit])
+                    .await?
+                    .trim()
+                    .to_owned();
+                (at, left)
+            }
+            None => (base_commit.clone(), base_commit.clone()),
+        };
+        git.run(&repo, &["branch", "--no-track", &branch, &at])
             .await?;
-        made.branch_at = Some(base_commit.clone());
-        base_commit.clone()
+        made.branch_at = Some(at);
+        base_sha
     };
 
     let path = placed.worktree.clone();
@@ -506,6 +521,49 @@ pub(crate) async fn branch_commit(
         "the base branch `{branch}` doesn't exist in {}",
         repo.display()
     )))
+}
+
+/// Where a ticket that starts from `branch` (a follow-up's closed PR branch, tuq 136) starts: that branch's head in
+/// the user's checkout, or its remote's (`origin/feature/SHOP-40-avatar`) when that is the only one or holds the
+/// local one (commits pushed to the PR since). Diverged, the user's own branch wins. Found in neither, it is fetched
+/// from `origin` once.
+pub(crate) async fn start_point(
+    git: &Git,
+    repo: &Path,
+    branch: &str,
+) -> Result<String, StartError> {
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let local = git.resolve(repo, &format!("refs/heads/{branch}")).await?;
+    let mut remote = git.resolve(repo, &tracking).await?;
+    if local.is_none() && remote.is_none() {
+        // Only on the remote, never fetched here: fetch it. A failure leaves it missing.
+        let _ = git
+            .run(
+                repo,
+                &[
+                    "fetch",
+                    "--quiet",
+                    "origin",
+                    &format!("+refs/heads/{branch}:{tracking}"),
+                ],
+            )
+            .await;
+        remote = git.resolve(repo, &tracking).await?;
+    }
+    match (local, remote) {
+        (Some(local), Some(remote)) if local != remote => {
+            let pushed_since = git
+                .run(repo, &["merge-base", "--is-ancestor", &local, &remote])
+                .await
+                .is_ok();
+            Ok(if pushed_since { remote } else { local })
+        }
+        (Some(at), _) | (None, Some(at)) => Ok(at),
+        (None, None) => Err(StartError::Other(format!(
+            "the branch `{branch}` to start from is neither in {} nor on its origin",
+            repo.display()
+        ))),
+    }
 }
 
 /// Adds the worktree at `path` on `branch`, or reuses the one already there. `true` when this call added it.

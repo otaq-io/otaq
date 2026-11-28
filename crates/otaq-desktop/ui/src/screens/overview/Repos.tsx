@@ -8,7 +8,9 @@
 // Delivered by PRs (tuq 136, frames PR-1, PR-2, E3-A) the section is PULL REQUESTS: each row's PR and how it stands
 // (`PR #12 open`, `PR #31 closed unmerged`, a home without a remote `merged locally: no remote`), Mark closed and Mark
 // merged on each open PR (`onMarkPr`, that PR only), Mark all merged in the header (`onMarkAll`), and the note under
-// the rows. Once the ticket ended partly merged, the heading names the repos that didn't land.
+// the rows. Once the ticket ended partly merged, the heading names the repos that didn't land, and each of them has
+// Follow up on frontend (`onFollowUp`, E3-A1): it files a ticket that starts from that repo's PR branch; once filed,
+// the row names it instead.
 import { Button } from "../../components";
 import type { TicketReposSection } from "../../generated/TicketReposSection";
 
@@ -17,11 +19,13 @@ export function Repos({
   onRetry,
   onMarkPr,
   onMarkAll,
+  onFollowUp,
 }: {
   view: TicketReposSection | null | undefined;
   onRetry?: () => void;
   onMarkPr?: (repo: string, merged: boolean) => void;
   onMarkAll?: () => void;
+  onFollowUp?: (repo: string) => void;
 }) {
   if (!view) return null;
   return (
@@ -64,6 +68,16 @@ export function Repos({
                 label={row.mark_merged}
                 onClick={() => {
                   onMarkPr(row.repo, true);
+                }}
+              />
+            )}
+            {row.follow_up !== undefined && onFollowUp !== undefined && (
+              <Button
+                variant="secondary"
+                compact
+                label={row.follow_up}
+                onClick={() => {
+                  onFollowUp(row.repo);
                 }}
               />
             )}

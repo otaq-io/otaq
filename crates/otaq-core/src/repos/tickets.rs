@@ -35,6 +35,13 @@ pub struct TicketRepo {
     /// When the repo was removed from the project (133); the ticket keeps its row there. `None` while it is the
     /// project's.
     pub repo_removed_at: Option<i64>,
+    /// The branch the ticket's branch here is made from at its start, in place of its base: a follow-up's closed PR
+    /// branch (tuq 136). It still merges into `base_branch`.
+    pub start_from: Option<String>,
+    /// On a partly merged ticket's row in a repo that didn't land: the ticket its Follow up filed (tuq 136).
+    pub followed_up_by: Option<String>,
+    /// That ticket's number in the project.
+    pub follow_up_number: Option<i64>,
 }
 
 /// A single git value of a ticket's row in one repo.
@@ -63,7 +70,9 @@ impl Field {
     }
 }
 
-const SELECT: &str = "SELECT tr.*, r.name, r.path, r.removed_at AS repo_removed_at FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id";
+const SELECT: &str = "SELECT tr.*, r.name, r.path, r.removed_at AS repo_removed_at,
+    (SELECT f.number FROM tickets f WHERE f.id = tr.followed_up_by) AS follow_up_number
+    FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id";
 
 /// A ticket's rows, in its project's repo order. A repo removed from the project since the ticket started is still
 /// among them (133): the ticket keeps working in it, or keeps its history there, and cleanup finds its worktree.

@@ -331,6 +331,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::TicketMarkMerged(_)
         | Request::TicketMarkClosed(_)
         | Request::TicketMarkPr(_)
+        | Request::TicketFollowUp(_)
         | Request::DepAdd(_)
         | Request::DepRemove(_)
         | Request::DepTree(_)

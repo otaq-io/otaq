@@ -73,6 +73,7 @@ pub async fn request(app: &App, method: &str, params: Value) -> Result<Value, Re
         "sheet.submit" => reply(&submit(app, parse(params)?).await?),
         "sheet.mark_closed" => reply(&mark_closed(app, parse(params)?).await?),
         "sheet.mark_pr" => reply(&mark_pr(app, parse(params)?).await?),
+        "sheet.follow_up" => reply(&follow_up(app, parse(params)?).await?),
         "sheet.answer" => reply(&answer(app, parse(params)?).await?),
         "sheet.card" => reply(&card(app, parse(params)?).await?),
         "sheet.send_again" => reply(&send_again(app, parse(params)?).await?),
@@ -1690,6 +1691,46 @@ pub async fn mark_pr(app: &App, params: MarkPr) -> Result<(), RequestError> {
         Err(e) => {
             let what = if merged { "Mark merged" } else { "Mark closed" };
             toast_error(app, format!("{what} of {key} failed"), &e);
+            Err(e)
+        }
+    }
+}
+
+/// `sheet.follow_up`: Follow up on one repo of a partly merged ticket (tuq 136, E3-A1).
+#[derive(Debug, Deserialize)]
+pub struct FollowUp {
+    pub key: String,
+    /// The repo's id (the row's `repo`).
+    pub repo: String,
+}
+
+/// Follow up on frontend (tuq 136, E3-A2): files the follow-up ticket in Backlog and says so in a toast that opens
+/// it. Answers the new ticket's key.
+pub async fn follow_up(app: &App, params: FollowUp) -> Result<String, RequestError> {
+    let key = params.key.clone();
+    match app
+        .service
+        .send(Request::TicketFollowUp(otaq_core::protocol::FollowUpParams {
+            key: params.key,
+            repo: params.repo,
+        }))
+        .await
+    {
+        Ok(Reply::Ticket(t)) => {
+            let filed = t.key.to_string();
+            app.notices.toast(NewToast {
+                ticket: Some(filed.clone()),
+                ..NewToast::new(
+                    ToastLevel::Success,
+                    format!("Filed {filed} in Backlog"),
+                    Some(t.title.clone()),
+                )
+            });
+            Ok(filed)
+        }
+        Ok(other) => Err(unexpected("ticket.follow_up", &other)),
+        Err(e) => {
+            toast_error(app, format!("Follow up on {key} failed"), &e);
             Err(e)
         }
     }

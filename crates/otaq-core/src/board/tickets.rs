@@ -184,6 +184,13 @@ pub struct TicketRepoInfo {
     /// the Merging dialog's and the card's "preparing backend, frontend".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preparing: bool,
+    /// The branch its branch here starts from in place of its base: on a follow-up ticket, the closed PR's branch it
+    /// picks up from (tuq 136).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_from: Option<String>,
+    /// On a partly merged ticket's repo that didn't land: the ticket its Follow up filed (`SHOP-47`, tuq 136).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followed_up_in: Option<String>,
 }
 
 impl TicketRepoInfo {
@@ -201,6 +208,8 @@ impl TicketRepoInfo {
             pr_url: row.pr_url.clone(),
             pr_number: row.pr_number.and_then(|n| u32::try_from(n).ok()),
             pr_state: row.pr_state.clone(),
+            start_from: row.start_from.clone(),
+            followed_up_in: None,
         }
     }
 }
@@ -813,6 +822,17 @@ impl Board {
         input: &NewTicketInput,
         actor: &Actor,
     ) -> Result<Ticket, BoardError> {
+        self.create_ticket_with(input, actor, None).await
+    }
+
+    /// [`Self::create_ticket`], filed by Follow up on a partly merged ticket's repo (tuq 136): in the same
+    /// transaction, that repo's row starts from the closed PR's branch and the old ticket's row names the new one.
+    pub(crate) async fn create_ticket_with(
+        &self,
+        input: &NewTicketInput,
+        actor: &Actor,
+        follow_up: Option<&super::follow_up::FollowUpOf>,
+    ) -> Result<Ticket, BoardError> {
         let project = self.project(&input.project).await?;
         let title = required_title(&input.title)?;
         // The ticket's pick, else each repo's base branch.
@@ -875,18 +895,21 @@ impl Board {
             base_branch.as_deref(),
         )
         .await?;
-        record_event(
-            &mut tx,
-            &id,
-            EventKind::Created,
-            actor,
-            // A ticket filed with a Plan names its writer, as a Plan edit does.
-            match &plan_by {
-                Some(by) => json!({"title": title, "plan_by": by.to_string()}),
-                None => json!({"title": title}),
-            },
-        )
-        .await?;
+        // A ticket filed with a Plan names its writer, as a Plan edit does.
+        let mut created = match &plan_by {
+            Some(by) => json!({"title": title, "plan_by": by.to_string()}),
+            None => json!({"title": title}),
+        };
+        if let Some(follow_up) = follow_up {
+            let key = key_from_parts(&project.key, number)
+                .ok_or_else(|| BoardError::NotFound(format!("no key for ticket {id}")))?;
+            follow_up
+                .record_in(&mut tx, &id, &key.to_string(), &title, actor)
+                .await?;
+            created["follow_up_of"] = json!(follow_up.key);
+            created["repo"] = json!(follow_up.repo_name);
+        }
+        record_event(&mut tx, &id, EventKind::Created, actor, created).await?;
         let stored = match first_comment {
             Some((body, sources)) => {
                 let key = key_from_parts(&project.key, number)
@@ -1455,6 +1478,10 @@ impl Board {
                     .iter()
                     .map(|r| TicketRepoInfo {
                         preparing: preparing.contains(&r.repo_id),
+                        followed_up_in: r
+                            .follow_up_number
+                            .and_then(|n| key_from_parts(&record.project_key, n))
+                            .map(|k| k.to_string()),
                         ..TicketRepoInfo::of(r)
                     })
                     .collect();

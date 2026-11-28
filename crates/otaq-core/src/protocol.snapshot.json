@@ -3777,6 +3777,19 @@
         }
       }
     },
+    "FollowUpParams": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "FoundRepo": {
       "kind": "struct",
       "fields": {
@@ -9231,6 +9244,9 @@
         "ticket.fail": {
           "newtype": "FailParams"
         },
+        "ticket.follow_up": {
+          "newtype": "FollowUpParams"
+        },
         "ticket.get": {
           "newtype": "KeyParams"
         },
@@ -11846,6 +11862,10 @@
           "ty": "bool",
           "omittable": true
         },
+        "followed_up_in": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "landed": {
           "ty": "bool",
           "omittable": true
@@ -11873,6 +11893,10 @@
         "repo": {
           "ty": "String",
           "required": true
+        },
+        "start_from": {
+          "ty": "Option<String>",
+          "omittable": true
         },
         "worktree": {
           "ty": "Option<String>",

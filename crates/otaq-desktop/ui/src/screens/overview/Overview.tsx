@@ -279,6 +279,10 @@ export function OverviewTab({ ticket }: TicketProps) {
             onMarkAll={() => {
               request("sheet.action", { key: ticket, action: "mark_merged" }).catch(() => undefined);
             }}
+            // Partly merged (tuq 136, E3-A1): a ticket for a repo that didn't land; the service toasts it.
+            onFollowUp={(repo) => {
+              request("sheet.follow_up", { key: ticket, repo }).catch(() => undefined);
+            }}
           />
         )}
         {/* In Review without a home: what it left outside every repo (tuq 141, frame R-2). */}

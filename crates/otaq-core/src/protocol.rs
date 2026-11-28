@@ -501,6 +501,11 @@ pub enum Request {
     /// PR only; the ticket ends once every PR is marked. Answered with [`Reply::MarkedMerged`].
     #[serde(rename = "ticket.mark_pr")]
     TicketMarkPr(MarkPrParams),
+    /// **Follow up on frontend** on a partly merged ticket's repo whose PR was marked closed (tuq 136): files a ticket
+    /// in Backlog that starts that repo from the closed PR's branch, with the PR's link and review comments. Answered
+    /// with [`Reply::Ticket`]: the new ticket.
+    #[serde(rename = "ticket.follow_up")]
+    TicketFollowUp(FollowUpParams),
     /// The ticket's events, newest first (History tab). Answered with [`Reply::History`].
     #[serde(rename = "ticket.history")]
     TicketHistory(KeyParams),
@@ -1761,6 +1766,13 @@ pub struct MarkPrParams {
     pub merged: bool,
 }
 
+/// `{"key": "SHOP-40", "repo": "…"}`: the repo, by id (`Ticket.repos`), whose closed PR the follow-up picks up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowUpParams {
+    pub key: String,
+    pub repo: String,
+}
+
 /// `{"key": "SHOP-20", "target": "SHOP-18", "question": "…"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskTicketParams {
@@ -2408,6 +2420,7 @@ impl Request {
             Self::TicketMarkMerged(_) => "ticket.mark_merged",
             Self::TicketMarkClosed(_) => "ticket.mark_closed",
             Self::TicketMarkPr(_) => "ticket.mark_pr",
+            Self::TicketFollowUp(_) => "ticket.follow_up",
             Self::DepAdd(_) => "dep.add",
             Self::DepRemove(_) => "dep.remove",
             Self::DepTree(_) => "dep.tree",

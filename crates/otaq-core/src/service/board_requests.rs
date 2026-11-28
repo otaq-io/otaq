@@ -1167,6 +1167,17 @@ pub(super) async fn handle(
             .await
             .map(Reply::MarkedMerged)
         }),
+        // The closed PR's comments are read only here, once, for the follow-up (tuq 136).
+        Request::TicketFollowUp(p) => boxed(move || async move {
+            let project = project_of(&p.key);
+            mutate(
+                shared,
+                &project,
+                board.follow_up(&p.key, &p.repo, &shared.config.tools.path, &actor),
+            )
+            .await
+            .map(|t| Reply::Ticket(Box::new(t)))
+        }),
         Request::TicketMarkClosed(p) => boxed(move || async move {
             let project = project_of(&p.key);
             mutate(

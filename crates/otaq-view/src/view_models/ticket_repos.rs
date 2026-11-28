@@ -18,7 +18,7 @@
 //! | Landed, all at once | `backend · 5 files · merged into main` |
 //! | Rare: some landed, not all (136) | `frontend · 3 files · not landed` with **Retry** |
 //! | PRs open (piece 11, PR-1, PR-2) | "Pull requests": `backend · 5 files · PR #12 open` with **Mark closed** and **Mark merged**, `backend · PR #12 merged`, `shop · home · merged locally: no remote`; the header's **Mark all merged** |
-//! | Done · partly merged (136, E3-A) | "Pull requests · frontend didn't land": `frontend · PR #31 closed unmerged` |
+//! | Done · partly merged (136, E3-A) | "Pull requests · frontend didn't land": `frontend · PR #31 closed unmerged` with **Follow up on frontend**, then `· followed up in SHOP-47` |
 //!
 //! **Extending the rows** (pieces 10–13): a later phase is a new [`Phase`] variant, picked in [`phase`] from the
 //! ticket, with its status words in [`status`] ("ready", "merged into main", "PR #12 merged"); per-row facts that
@@ -112,6 +112,10 @@ pub const MARK_MERGED: &str = "Mark merged";
 pub const MARK_CLOSED: &str = "Mark closed";
 /// The PR section's header button (PR-1): every PR not marked yet, merged.
 pub const MARK_ALL_MERGED: &str = "Mark all merged";
+/// On a partly merged ticket's repo that didn't land (tuq 136, E3-A1): "Follow up on frontend".
+pub const FOLLOW_UP_ON: &str = "Follow up on";
+/// That repo once followed up: "PR #31 closed unmerged · followed up in SHOP-47".
+pub const FOLLOWED_UP_IN: &str = "followed up in";
 /// A home without a remote in a PR delivery (134, DESIGN-AGENT-FOLLOWUP-3 §5).
 pub const MERGED_LOCALLY: &str = "merged locally: no remote";
 /// Under the PR rows while any is open (PR-1).
@@ -168,6 +172,11 @@ pub struct RepoRow {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark_closed: Option<String>,
+    /// "Follow up on frontend" on a partly merged ticket's repo whose PR closed (tuq 136, E3-A1), until it is followed
+    /// up: files a ticket that starts from that PR's branch.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<String>,
 }
 
 /// The section, or `None`: a one-repo ticket (today's Overview), or one that changed no repo yet.
@@ -211,6 +220,7 @@ pub fn section(ticket: &Ticket, facts: &Facts<'_>) -> Option<ReposSection> {
         retry: None,
         mark_merged: None,
         mark_closed: None,
+        follow_up: None,
     }));
     Some(ReposSection {
         heading,
@@ -261,7 +271,10 @@ fn pr_section(ticket: &Ticket, changed: &[RepoChanges]) -> ReposSection {
             let status = match () {
                 _ if r.landed && r.pr_url.is_none() => MERGED_LOCALLY.to_owned(),
                 _ if r.landed => pr("merged"),
-                _ if r.pr_state.as_deref() == Some("closed") => pr("closed unmerged"),
+                _ if r.pr_state.as_deref() == Some("closed") => match &r.followed_up_in {
+                    Some(key) => format!("{} \u{b7} {FOLLOWED_UP_IN} {key}", pr("closed unmerged")),
+                    None => pr("closed unmerged"),
+                },
                 _ if r.pr_url.is_some() => pr("open"),
                 _ => format!("into {}", r.base.branch()),
             };
@@ -274,6 +287,9 @@ fn pr_section(ticket: &Ticket, changed: &[RepoChanges]) -> ReposSection {
                 retry: None,
                 mark_merged: (open && is_open).then(|| MARK_MERGED.to_owned()),
                 mark_closed: (open && is_open).then(|| MARK_CLOSED.to_owned()),
+                follow_up: (not_landed_prs(ticket).contains(&r.name.as_str())
+                    && r.followed_up_in.is_none())
+                .then(|| format!("{FOLLOW_UP_ON} {}", r.name)),
             }
         })
         .collect();
@@ -334,6 +350,7 @@ fn row(ticket: &Ticket, repo: &RepoChanges, phase: Phase) -> RepoRow {
         retry,
         mark_merged: None,
         mark_closed: None,
+        follow_up: None,
     }
 }
 
@@ -1114,6 +1131,43 @@ mod tests {
         let pill = crate::view_models::status::PillView::of_ticket(&t);
         assert_eq!(pill.label, "Done \u{b7} partly merged");
         assert_eq!(pill.palette, crate::theme::Palette::Paused);
+    }
+
+    /// E3-A1 (tuq 136): Follow up on frontend shows only on the partly merged ticket's repo that didn't land, until it
+    /// is followed up; a ticket whose PRs all closed, or one still open, has none.
+    #[test]
+    fn follow_up_shows_only_on_a_partly_merged_tickets_closed_repo() {
+        let (mut t, changed) = with_prs(Status::Merged);
+        t.repos[1].landed = true;
+        t.repos[1].pr_state = Some("merged".into());
+        t.repos[2].pr_state = Some("closed".into());
+        let follow_ups = |t: &Ticket| {
+            section(t, &Facts { changed: &changed })
+                .unwrap()
+                .rows
+                .into_iter()
+                .filter_map(|r| r.follow_up.map(|f| (r.name, f)))
+                .collect::<Vec<_>>()
+        };
+        // Not partly merged: no button.
+        assert!(follow_ups(&t).is_empty());
+        t.flags.partly_merged = true;
+        assert_eq!(
+            follow_ups(&t),
+            [("frontend".to_owned(), "Follow up on frontend".to_owned())]
+        );
+        // Followed up: the row names the ticket, the button is gone.
+        t.repos[2].followed_up_in = Some("SHOP-47".into());
+        assert!(follow_ups(&t).is_empty());
+        let s = section(&t, &Facts { changed: &changed }).unwrap();
+        assert_eq!(
+            s.rows[2].status,
+            "PR #31 closed unmerged \u{b7} followed up in SHOP-47"
+        );
+        // Still open: none either.
+        let (open, changed) = with_prs(Status::PrOpen);
+        let s = section(&open, &Facts { changed: &changed }).unwrap();
+        assert!(s.rows.iter().all(|r| r.follow_up.is_none()));
     }
 
     #[test]

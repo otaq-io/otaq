@@ -27,4 +27,9 @@ retry?: string,
 /**
  * "Mark merged" and "Mark closed" on a repo whose PR is open (tuq 136, PR-1): that PR only.
  */
-mark_merged?: string, mark_closed?: string, };
+mark_merged?: string, mark_closed?: string, 
+/**
+ * "Follow up on frontend" on a partly merged ticket's repo whose PR closed (tuq 136, E3-A1), until it is followed
+ * up: files a ticket that starts from that PR's branch.
+ */
+follow_up?: string, };

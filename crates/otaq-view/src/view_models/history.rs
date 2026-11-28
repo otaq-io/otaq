@@ -1398,7 +1398,14 @@ fn event_row_in(e: &HistoryEvent, facts: &Facts) -> Option<HistoryRow> {
         // Drawn by `post_merge_row`; one it can't read has nothing to say.
         EventKind::PostMergeHook => return None,
         // "You created the ticket" (Q432, `s25-07`).
-        EventKind::Created => (format!("{} created the ticket", changed_by(e)), None),
+        // A follow-up of a partly merged ticket's repo (tuq 136, E3-A2): "Filed from SHOP-40 by Follow up on frontend".
+        EventKind::Created => match (text(p, "follow_up_of"), text(p, "repo")) {
+            (Some(from), Some(repo)) => (
+                format!("Filed from {from} by Follow up on {repo}"),
+                Some(who(&e.actor)),
+            ),
+            _ => (format!("{} created the ticket", changed_by(e)), None),
+        },
         // The agent filed another ticket (#47): "Created DEMO-12 Fix the build" · "by DEMO-7's agent · in Backlog".
         EventKind::CreatedTicket => (
             format!(
@@ -2369,6 +2376,21 @@ mod tests {
             Some("by DEMO-7's agent \u{b7} in Backlog")
         );
         assert_eq!(row.kind, Kind::Other);
+    }
+
+    /// E3-A2 (tuq 136): a follow-up's creation names the ticket and repo it was filed from.
+    #[test]
+    fn a_follow_up_says_where_it_was_filed_from() {
+        let row = event_row_in(
+            &event(
+                EventKind::Created,
+                MIN,
+                json!({"title": "Follow up on SHOP-40 in frontend", "follow_up_of": "SHOP-40", "repo": "frontend"}),
+            ),
+            &Facts::default(),
+        )
+        .unwrap();
+        assert_eq!(row.title, "Filed from SHOP-40 by Follow up on frontend");
     }
 
     /// T-0542 (d0129): SHOP-40's agent fixing a ticket it filed reads on both tickets: "Edited SHOP-42" and "Deleted

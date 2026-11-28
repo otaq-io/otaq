@@ -1,6 +1,7 @@
 //! Unresolved PR comments for `otaq review feedback` (REV-05; d0017), fetched **only while that command runs**
-//! with the user's own `gh` or `az` login. Nothing else ever fetches PR data, and PR feedback never re-queues a
-//! ticket: the user presses Send back. A missing provider, a logged-out CLI or a failing call adds a one-line note
+//! with the user's own `gh` or `az` login, and once more when the user presses Follow up on a partly merged ticket's
+//! closed repo, for the follow-up ticket (tuq 136). Nothing else ever fetches PR data, and PR feedback never re-queues
+//! a ticket: the user presses Send back. A missing provider, a logged-out CLI or a failing call adds a one-line note
 //! instead of failing the command.
 //!
 //! - GitHub: `gh api graphql` reads the PR's review threads (`isResolved`, `path`, `line`, comments).
@@ -262,8 +263,9 @@ impl Board {
         Ok(out)
     }
 
-    /// PR `number`'s unresolved comments in `repo`, read with its own `origin`'s provider.
-    async fn feedback_of(
+    /// PR `number`'s unresolved comments in `repo`, read with its own `origin`'s provider: an open PR's for Send back,
+    /// a closed one's for its follow-up ticket ([`crate::board::follow_up`]).
+    pub(crate) async fn feedback_of(
         &self,
         repo: &Path,
         number: u32,
