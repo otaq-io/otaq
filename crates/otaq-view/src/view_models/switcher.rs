@@ -225,9 +225,9 @@ impl SwitcherModel {
                 RailItem {
                     key: p.key.clone(),
                     name: p.name.clone(),
-                    repo_path: p.one_repo().path.clone(),
+                    repo_path: p.folder(),
                     title: format!("{} · {}", p.name, p.key),
-                    path: tilde(&p.one_repo().path),
+                    path: tilde(&p.folder()),
                     agents_working: p.agents_working,
                     needs_you: p.needs_you,
                     selected: self.selected.as_deref() == Some(p.key.as_str()),

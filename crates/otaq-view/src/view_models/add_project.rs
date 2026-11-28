@@ -233,7 +233,8 @@ fn folder_error(
     }
     if code == Some(Refusal::AlreadyAdded.as_str()) {
         let found = projects.iter().enumerate().find(|(_, p)| {
-            folder.starts_with(&p.one_repo().path) || message.starts_with(&format!("{} ", p.name))
+            p.repos.iter().any(|r| folder.starts_with(&r.path))
+                || message.starts_with(&format!("{} ", p.name))
         });
         if let Some((i, p)) = found {
             let switch = (i < 9)

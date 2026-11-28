@@ -217,14 +217,15 @@ fn header_view(
             .iter()
             .find(|p| Some(p.key.as_str()) == shown)
             .map(|p| {
-                let path = tilde(&p.one_repo().path);
+                // The project's folder: a one-repo project's repo; with several, its home, else the folder they share.
+                let folder = p.folder();
                 Project {
                     key: p.key.clone(),
                     name: p.name.clone(),
-                    base_branch: p.one_repo().base_branch.clone(),
+                    base_branch: otaq_view::view_models::ticket_repos::project_bases_short(&p.repos),
                     menu: project_menu::switcher(projects, shown, tilde),
-                    path,
-                    repo_path: p.one_repo().path.clone(),
+                    path: tilde(&folder),
+                    repo_path: folder,
                 }
             }),
         search: Hint::new(search_page::PLACEHOLDER, KeyAction::FilterBoard, keys),

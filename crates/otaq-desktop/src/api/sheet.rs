@@ -655,7 +655,12 @@ pub fn view_of(f: &Facts) -> View {
     // Run shows once the project has a run command (or a Run is up).
     let runnable = session_tab::runnable(f.run);
     let hook_refusal = otaq_view::view_models::card::hook_refusal(ticket)
-        .map(|r| HookRefusal::from(hook_refusals::view(r, ticket.base().branch())));
+        .map(|r| {
+            HookRefusal::from(hook_refusals::view(
+                r,
+                &otaq_view::view_models::ticket_repos::targets_short(ticket),
+            ))
+        });
     let buttons: Vec<Button> = actions::all_buttons_in(ticket, f.custom_flow, f.skippable_check)
         .into_iter()
         .filter(|(a, _)| a.arrives_with().is_none() || *a == Action::Run)
@@ -687,7 +692,7 @@ pub fn view_of(f: &Facts) -> View {
             look,
         })
         .collect();
-    let has_branch = ticket.branch().is_some();
+    let has_branch = ticket.repos.iter().any(|r| r.branch.is_some());
     let signal = ticket.flags.last_signal_at.map(|at| Signal {
         text: format!("{} ago", age_label(f.now - at)),
         stale: otaq_core::signals::is_stale(ticket.status, Some(at), f.now),
@@ -770,7 +775,7 @@ pub fn view_of(f: &Facts) -> View {
             full,
         }),
         copy_branch: "Copy branch name",
-        base: ticket.base().branch().to_owned(),
+        base: otaq_view::view_models::ticket_repos::targets_short(ticket),
         signal,
         tokens,
         previous: sheet::neighbour(f.tickets, &ticket.key, -1).map(|k| k.to_string()),
@@ -1059,7 +1064,10 @@ fn files_count(app: &App, ticket: &Ticket, opened: bool) -> Option<u32> {
 /// own words. Once it went back to its agent (it counts in a row), it also says nothing was merged and the count.
 fn conflict_strip(ticket: &Ticket, conflict: Option<&Conflict>) -> Option<ConflictStrip> {
     let check_failed = ticket.flags.merge_check == Some(otaq_core::domain::MergeCheckState::Failed);
-    let target = conflict.map_or_else(|| ticket.base().branch().to_owned(), |c| c.target.clone());
+    let target = conflict.map_or_else(
+        || otaq_view::view_models::ticket_repos::targets_short(ticket),
+        |c| c.target.clone(),
+    );
     let (line, moved) = if check_failed {
         (format!("Merge check failed on {target}"), None)
     } else {
@@ -1105,8 +1113,8 @@ pub async fn view(app: &App, params: ViewParams) -> Result<Load, RequestError> {
     } else {
         None
     };
-    // The Run, once there is a worktree to run in (T-0232).
-    let run = if ticket.worktree().is_some() {
+    // The Run, once there is a worktree to run in (T-0232): with several repos, once its room is made.
+    let run = if ticket.room_root().is_some() {
         match app
             .service
             .send(Request::RunApps(KeyParams {

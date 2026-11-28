@@ -35,7 +35,7 @@ pub fn pill_label(ticket: &Ticket, custom_flow: bool) -> Option<String> {
         // fixing".
         Status::MergeConflictFixing => Some(crate::view_models::card_line::fixing_line(
             &ticket.flags,
-            Some(ticket.base().branch()),
+            Some(&crate::view_models::ticket_repos::targets_short(ticket)),
         )),
         // A human check in another flow than the default (FLW-14), while it reads as one: a question, a prompt or a
         // Delivery stop shown in place keeps its own label.

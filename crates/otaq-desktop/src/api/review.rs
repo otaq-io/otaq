@@ -167,7 +167,16 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
         Ok(Reply::Projects(list)) => list.into_iter().find(|p| p.key == project),
         _ => None,
     };
-    let (repo, project_base) = info.map_or_else(Default::default, |p| (p.one_repo().path.clone(), p.one_repo().base_branch.clone()));
+    // One repo's folder and base; several repos' shared base, if they share one (the lead names each repo's).
+    let (repo, project_base) = info.map_or_else(Default::default, |p| match p.repos.as_slice() {
+        [only] => (only.path.clone(), only.base_branch.clone()),
+        several => (
+            String::new(),
+            otaq_view::view_models::ticket_repos::project_one_base(several)
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+    });
     // The Merge check the merge would run (d0120); unread, the dialog says there is none.
     let merge_check = match settings {
         Ok(Reply::ProjectSettings(reply)) => reply.settings.merge_check().map(str::to_owned),

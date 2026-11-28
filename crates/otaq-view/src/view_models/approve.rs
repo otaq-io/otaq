@@ -193,7 +193,7 @@ pub fn options(
             .and_then(|p| p.provider)
             .map(|p| format!(" \u{b7} {}", p.name()))
             .unwrap_or_default();
-        let branch = ticket.branch().map(str::to_owned).unwrap_or_default();
+        let branch = crate::view_models::ticket_repos::branches_line(ticket).unwrap_or_default();
         return vec![ApproveOption {
             choice: ApproveChoice::PushToPr,
             title: format!("Push to PR #{n}"),
@@ -426,6 +426,9 @@ pub fn confirm_title(ticket: &Ticket) -> String {
 
 /// "Into (SHOP-18’s base branch)".
 pub fn into_label(ticket: &Ticket) -> String {
+    if crate::view_models::ticket_repos::several(ticket) {
+        return format!("Into ({}\u{2019}s base branches)", ticket.key);
+    }
     format!("Into ({}\u{2019}s base branch)", ticket.key)
 }
 

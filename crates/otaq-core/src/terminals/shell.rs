@@ -179,7 +179,8 @@ impl Shells {
                 ticket: None,
                 program: self.env.shell.clone(),
                 args: self.env.shell_args.clone(),
-                cwd: PathBuf::from(&project.one_repo().path),
+                // "In the project": its one repo; with several, its home's checkout, else the folder they share.
+                cwd: project.folder(),
                 env: self.env.env(&self.data, None, None),
                 size: START_SIZE,
                 tool: None,

@@ -1634,13 +1634,23 @@ fn pr_opened_line(ticket: &Ticket, x: &CardExtras, now_ms: i64) -> String {
     }
 }
 
+/// What a card names as the ticket's base when the conflict doesn't say: the project's base for a one-repo ticket, as
+/// always; with several repos the ticket's own, each once ("main and develop").
+pub(crate) fn its_base(ticket: &Ticket, x: &CardExtras) -> Option<String> {
+    if crate::view_models::ticket_repos::several(ticket) {
+        Some(crate::view_models::ticket_repos::targets_short(ticket))
+    } else {
+        x.project_base.clone()
+    }
+}
+
 /// "Keeps conflicting with main" (FLW-17, `s03-46`).
 fn keeps_conflicting(ticket: &Ticket, x: &CardExtras) -> String {
     let target = ticket
         .flags
         .conflicts_with
-        .as_ref()
-        .or(x.project_base.as_ref());
+        .clone()
+        .or_else(|| its_base(ticket, x));
     match target {
         Some(target) => format!("Keeps conflicting with {target}"),
         None => "Keeps conflicting".to_owned(),
@@ -2474,9 +2484,27 @@ fn fact_parts(ticket: &Ticket, x: &CardExtras) -> Vec<Part> {
             Tone::Muted,
         ));
     }
-    if let (Base::Branch(base), Some(project)) = (&ticket.base(), &x.project_base)
+    let delivered = matches!(ticket.status, Status::Merged | Status::ClosedNotMerged);
+    if crate::view_models::ticket_repos::several(ticket) {
+        // Several repos: those off the base the project's repos share ("frontend on release/2.3"). Repos whose own
+        // bases differ leave `project_base` unset.
+        if let Some(project) = &x.project_base
+            && !delivered
+        {
+            let off: Vec<(&str, &str)> = ticket
+                .repos
+                .iter()
+                .filter(|r| r.base.branch() != project)
+                .map(|r| (r.name.as_str(), r.base.branch()))
+                .collect();
+            if !off.is_empty() {
+                let text = crate::view_models::ticket_repos::repos_by_base(off, "on");
+                parts.push(Part::quiet(text, Tone::Muted));
+            }
+        }
+    } else if let (Base::Branch(base), Some(project)) = (&ticket.base(), &x.project_base)
         && base != project
-        && !matches!(ticket.status, Status::Merged | Status::ClosedNotMerged)
+        && !delivered
     {
         parts.push(Part::quiet(format!("on {base}"), Tone::Muted));
     }
@@ -2993,7 +3021,7 @@ fn action(status: Status, kept: bool, ticket: &Ticket, x: &CardExtras) -> Option
         }
         Status::ToDeliver => Some(CardAction {
             kind: CardActionKind::LocalMerge,
-            label: approve_and_merge_into(ticket.base().branch()).into(),
+            label: approve_and_merge_into(&super::ticket_repos::targets_short(ticket)).into(),
             icon: None,
             primary: true,
         }),
@@ -3168,6 +3196,44 @@ mod tests {
 
     fn card(t: &Ticket) -> CardViewModel {
         CardViewModel::from(t, &main_project(), NOW)
+    }
+
+    /// Two repos on different bases: the card names both bases where it names one for a one-repo ticket (Merged, the
+    /// local merge's button, a conflict), and a repo moved off the base the project's repos share says so.
+    #[test]
+    fn a_two_repo_card_names_each_base() {
+        let text = |vm: &CardViewModel| format!("{vm:?}");
+        let two = |status| card_fixtures::in_two_repos(ticket("SHOP-40", "Profile", status));
+        let merged = card(&two(Status::Merged));
+        assert!(
+            text(&merged).contains("Merged into main and develop"),
+            "{}",
+            text(&merged)
+        );
+        let one = card(&ticket("SHOP-40", "Profile", Status::Merged));
+        assert!(text(&one).contains("Merged into main"));
+        let deliver = card(&two(Status::ToDeliver));
+        assert_eq!(
+            deliver
+                .one_line
+                .action
+                .as_ref()
+                .map(|a| a.label.to_string())
+                .as_deref(),
+            Some("Approve & merge into main and develop")
+        );
+        let fixing = card(&two(Status::MergeConflictFixing));
+        assert!(
+            text(&fixing).contains("Conflicts with main and develop"),
+            "{}",
+            text(&fixing)
+        );
+        // The project's repos share main: frontend moved off it says so; differing project bases leave it unsaid.
+        let mut moved = two(Status::Backlog);
+        moved.repos[1].base = Base::Branch("release/2.3".into());
+        assert!(text(&card(&moved)).contains("frontend on release/2.3"));
+        let differing = CardViewModel::from(&moved, &CardExtras::default(), NOW);
+        assert!(!text(&differing).contains(" on release/2.3"));
     }
 
     /// Frame D2-C (tuq 122): in your check, a several-repo ticket that changed more than one repo counts them on its

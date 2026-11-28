@@ -298,8 +298,16 @@ impl Board {
     ) -> Result<(Homes, ProjectFolders), BoardError> {
         let project = self.project(project).await?;
         let homes = self.skill_homes(Some(&project.id)).await;
-        let checkout = PathBuf::from(&project.one_repo().path);
-        let mut base = project.one_repo().base_branch.clone();
+        // The project's skills are where its agent works (a one-repo project's checkout; with several repos the home's,
+        // else the first repo's), read at that repo's base.
+        let checkout = crate::repos::room::project_agent_folder(&project);
+        let skills_repo = project
+            .repos
+            .iter()
+            .find(|r| PathBuf::from(&r.path) == checkout);
+        let mut base = skills_repo
+            .map(|r| r.base_branch.clone())
+            .unwrap_or_default();
         if let Some(key) = ticket {
             let ticket = self.ticket(key).await?;
             // Where its sessions start: the room's root (a one-repo ticket's worktree).
@@ -314,7 +322,12 @@ impl Board {
                     },
                 ));
             }
-            ticket.base().branch().clone_into(&mut base);
+            // The ticket's base in that repo.
+            if let Some(row) =
+                skills_repo.and_then(|r| ticket.repos.iter().find(|t| t.repo == r.id))
+            {
+                row.base.branch().clone_into(&mut base);
+            }
         }
         let committed = self.committed_skills(&checkout, &base).await;
         Ok((

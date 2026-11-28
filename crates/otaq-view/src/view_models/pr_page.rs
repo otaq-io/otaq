@@ -469,7 +469,7 @@ pub fn open_box(ticket: &Ticket, now_ms: i64) -> Option<OpenBox> {
     }
     let n = ticket.flags.pr_number?;
     let url = ticket.pr_url().map(str::to_owned);
-    let target = ticket.base().branch().to_owned();
+    let target = crate::view_models::ticket_repos::targets_short(ticket);
     let branch = ticket.branch().map(str::to_owned).unwrap_or_default();
     Some(OpenBox {
         label: url
@@ -479,7 +479,7 @@ pub fn open_box(ticket: &Ticket, now_ms: i64) -> Option<OpenBox> {
         opened: ticket
             .status_since
             .map(|since| format!("opened {} ago", age_label(now_ms - since))),
-        branch: format!("{branch} \u{2192} {target}"),
+        branch: crate::view_models::ticket_repos::branch_arrows(ticket, &branch),
         note: pd::pr_open_note(pr_provider_label(ticket).as_deref(), &target),
         mark_merged: "Mark merged",
         mark_closed: "Mark closed",

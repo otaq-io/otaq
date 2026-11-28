@@ -76,7 +76,7 @@ pub fn switcher(
                 SwitchRow {
                     key: p.key.clone(),
                     name: p.name.clone(),
-                    path: tilde(&p.one_repo().path),
+                    path: tilde(&p.folder()),
                     needs_you,
                     current,
                     label,

@@ -611,7 +611,7 @@ pub fn page(
         flow: project.flow,
         tickets,
         visible: visible.as_deref(),
-        project_base: Some(project.base_branch),
+        project_base: (!project.base_branch.is_empty()).then_some(project.base_branch),
         now_ms,
         dev_budget: (!prefs.dev_unfolded).then(|| board::dev_budget(params.height)),
         folded: &prefs.folded_columns,
@@ -949,6 +949,16 @@ pub fn approve_menu(
     flow: &otaq_core::flow::Flow,
 ) -> ApproveMenu {
     let delivers = flow.delivery.delivers;
+    // With several repos the options name the bases of the repos it changed, as the board read them ("Approve & merge
+    // into main and develop"); one repo names the merge's target.
+    let several_targets = crate::view_models::ticket_repos::several(ticket).then(|| {
+        let read = tickets
+            .iter()
+            .find(|t| t.id == ticket.id && t.repos.iter().any(|r| r.changed))
+            .unwrap_or(ticket);
+        crate::view_models::ticket_repos::targets_short(read)
+    });
+    let target = several_targets.as_deref().unwrap_or(target);
     let items: Vec<ApproveItem> = approve::options(ticket, target, tickets, pr, commits, flow)
         .into_iter()
         .zip(1..)

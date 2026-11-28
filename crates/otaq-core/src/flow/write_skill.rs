@@ -201,10 +201,11 @@ fn written_name(dir: &Path) -> Result<String, String> {
 }
 
 impl Board {
-    /// The project's checkout (where a written skill is saved).
+    /// Where a written skill is saved: the project agent's folder ([`crate::repos::room::project_agent_folder`]), a
+    /// one-repo project's checkout; with several repos the home's, else the first repo's, where Noyan works.
     async fn checkout(&self, project: &str) -> Result<PathBuf, BoardError> {
-        Ok(PathBuf::from(
-            self.project(project).await?.one_repo().path.clone(),
+        Ok(crate::repos::room::project_agent_folder(
+            &self.project(project).await?,
         ))
     }
 

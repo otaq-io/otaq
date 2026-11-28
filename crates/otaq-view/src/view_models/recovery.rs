@@ -129,7 +129,7 @@ pub struct ScratchConfirm {
 }
 
 pub fn scratch_confirm(ticket: &Ticket) -> ScratchConfirm {
-    let branch = ticket.branch().map(str::to_owned).map_or_else(
+    let branch = crate::view_models::ticket_repos::branches_line(ticket).map_or_else(
         || "The branch and its commits".to_owned(),
         |b| format!("Branch {b} and its commits"),
     );

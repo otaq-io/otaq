@@ -661,9 +661,7 @@ pub fn middle_truncate(text: &str, max_chars: usize) -> String {
 /// The branch the header shows: the stored one once started, else the temporary name it will get.
 pub fn branch_name(ticket: &Ticket) -> Option<String> {
     let started = ticket.has_started() || !ticket.place.is_backlog();
-    ticket
-        .branch()
-        .map(str::to_owned)
+    crate::view_models::ticket_repos::branches_line(ticket)
         .or_else(|| started.then(|| otaq_core::naming::branch(&ticket.key.to_string())))
 }
 

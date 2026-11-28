@@ -99,7 +99,8 @@ impl Suggester {
         let adapter = self.inner.adapters.of_session(runs_on.tool);
         let question = adapter
             .one_off(&OneOffRequest {
-                cwd: project.one_repo().path.clone().into(),
+                // From the project's folder: a one-repo project's checkout; with several, its home or the folder they share.
+                cwd: project.folder(),
                 prompt: PROMPT.to_owned(),
                 model: runs_on.model,
             })
@@ -152,7 +153,7 @@ impl Suggester {
         tokio::spawn(self.clone().follow(
             runs_on.tool,
             project.key.clone(),
-            project.one_repo().path.clone(),
+            project.folder().display().to_string(),
             number,
             child,
             cancelled,

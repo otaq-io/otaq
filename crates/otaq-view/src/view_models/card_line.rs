@@ -269,7 +269,7 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         ),
         Status::MergeConflictFixing if flags.hand_off.is_some() => None,
         Status::MergeConflictFixing => plain(
-            fixing_line(flags, x.project_base.as_deref()),
+            fixing_line(flags, super::card::its_base(ticket, x).as_deref()),
             Palette::Working,
         ),
         Status::AsksYou => asks(match question() {
@@ -323,9 +323,9 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
                 "Keeps conflicting with {}",
                 flags
                     .conflicts_with
-                    .as_deref()
-                    .or(x.project_base.as_deref())
-                    .unwrap_or("its base")
+                    .clone()
+                    .or_else(|| super::card::its_base(ticket, x))
+                    .unwrap_or_else(|| "its base".to_owned())
             ),
         }),
         Status::Checking => plain(CHECKING, Palette::Working),
@@ -386,7 +386,7 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         Status::Merged if flags.delivered_without_checks => None,
         Status::Merged if flags.done_without_merge => plain(ticket.status_words(), Palette::Done),
         Status::Merged => plain(
-            format!("Merged into {}", ticket.base().branch()),
+            format!("Merged {}", super::ticket_repos::into_short(ticket)),
             Palette::Approved,
         ),
         Status::ClosedNotMerged if flags.nothing_to_merge.is_some() => {
