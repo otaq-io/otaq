@@ -3,6 +3,7 @@ import type { AddProjectBase } from "./AddProjectBase";
 import type { AddProjectDetected } from "./AddProjectDetected";
 import type { AddProjectError } from "./AddProjectError";
 import type { AddProjectFlow } from "./AddProjectFlow";
+import type { AddProjectHome } from "./AddProjectHome";
 import type { AddProjectKey } from "./AddProjectKey";
 import type { FolderLook } from "./FolderLook";
 
@@ -52,4 +53,9 @@ trust_error: string | null, continue_label: string,
 /**
  * The dialog of a project added after the first: which flow it starts on.
  */
-flow: AddProjectFlow | null, };
+flow: AddProjectFlow | null, 
+/**
+ * The folder holds git repos of its own (121; frame D5-A3): it can be the project's home, and then the repos
+ * inside it are offered, ticked. `None` for a folder with none, as today.
+ */
+home?: AddProjectHome, };

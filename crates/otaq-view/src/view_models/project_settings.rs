@@ -6,6 +6,11 @@
 //! resources, finished tickets, warm build), Notes for agents, Remove project. App settings (you and your machine)
 //! are elsewhere, under the rail's gear.
 //!
+//! With several repos (133, 121; frame E2-A), Repos follows Flow: the repos with their folders and base branches and
+//! which is the home, Mark as home and Remove on each, and Add repo; then a page per repo (`ProjectSection::Repo`),
+//! listed under Repos, holding its name and folder until its own settings move there. A one-repo project's page is
+//! today's, with a quiet "Add a repo…" at the end of its Repository card ([`View::add_repo`]).
+//!
 //! The rows are [`super::settings_page`]'s, and an edit goes through [`super::settings_page::edit_project`], except
 //! Deliver as: the delivery is the flow's own setting, so changing it here writes a new flow version ([`deliver_as`]),
 //! as the flow editor does. The PR provider is a fact of the repository, not of the flow: one line, detected from
@@ -23,8 +28,9 @@ use crate::icons::IconName;
 use crate::shell::tilde;
 use crate::view_models::settings::problem_for;
 use crate::view_models::settings_page::{
-    ButtonAction, Choice, Control, Page, ProjectInputs, ProjectSection, Row, Section, app_rows,
-    env_vars_row, merge_check_row, multiline, row, text, ticket_resource_rows, warm_builds_row,
+    AddRepoButton, ButtonAction, Choice, Control, Page, ProjectInputs, ProjectSection, RepoRow,
+    Row, Section, app_rows, env_vars_row, merge_check_row, multiline, row, text,
+    ticket_resource_rows, warm_builds_row,
 };
 
 /// One entry of the section list on the left.
@@ -49,12 +55,19 @@ pub struct View {
     pub app_settings: String,
     /// The cards, as a project page of rows (the Flow card's rows come from `settings.flow`).
     pub page: Page,
+    /// A one-repo project's quiet "Add a repo…" at the end of the Repository card (frame FE); with several repos Add
+    /// repo is in the Repos card instead, so this is `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub add_repo: Option<AddRepoButton>,
 }
 
-/// The section list's words, in the page's order.
-pub fn nav_label(id: ProjectSection) -> &'static str {
+/// The section list's words, in the page's order. A repo's page is listed by the repo's name.
+pub fn nav_label(id: &ProjectSection) -> &'static str {
     match id {
         ProjectSection::Flow => "Flow",
+        ProjectSection::Repos => "Repos",
+        ProjectSection::Repo(_) => "",
         ProjectSection::Repository => "Repository",
         ProjectSection::Run => "Run",
         ProjectSection::Workspace => "Workspace",
@@ -73,8 +86,11 @@ pub fn view(input: &ProjectInputs) -> View {
         Page::Project { sections, .. } => sections
             .iter()
             .map(|s| NavItem {
-                id: s.id,
-                label: nav_label(s.id).to_owned(),
+                id: s.id.clone(),
+                label: match &s.id {
+                    ProjectSection::Repo(_) => s.title.clone().unwrap_or_default(),
+                    other => nav_label(other).to_owned(),
+                },
             })
             .collect(),
         Page::Global { .. } => Vec::new(),
@@ -86,13 +102,14 @@ pub fn view(input: &ProjectInputs) -> View {
         nav,
         app_settings: APP_SETTINGS_LINE.to_owned(),
         page,
+        add_repo: (input.info.repos.len() <= 1).then(|| add_repo(ADD_A_REPO, ADD_A_REPO_HINT)),
     }
 }
 
 fn card(id: ProjectSection, intro: &str, rows: Vec<Row>) -> Section<ProjectSection> {
     Section {
+        title: Some(nav_label(&id).to_owned()),
         id,
-        title: Some(nav_label(id).to_owned()),
         intro: (!intro.is_empty()).then(|| intro.to_owned()),
         rows,
         note: None,
@@ -178,12 +195,146 @@ pub fn page(input: &ProjectInputs) -> Page {
             },
         )],
     );
+    let mut sections = vec![flow];
+    // With several repos, the list and a page per repo come after the flow (frame E2-A); a one-repo project's page is
+    // today's.
+    if info.repos.len() > 1 {
+        sections.push(repos_card(info));
+        sections.extend(info.repos.iter().map(repo_page));
+    }
+    sections.extend([repository, run, workspace, notes, remove]);
     Page::Project {
         key: info.key.clone(),
         title: info.name.clone(),
         intro: String::new(),
-        sections: vec![flow, repository, run, workspace, notes, remove],
+        sections,
     }
+}
+
+/// Add repo's words with several repos (the Repos card) and with one (the Repository card's quiet line).
+pub const ADD_REPO: &str = "Add repo\u{2026}";
+pub const ADD_REPO_HINT: &str =
+    "Pick any git repository on your machine, even one in another project.";
+pub const ADD_A_REPO: &str = "Add a repo\u{2026}";
+pub const ADD_A_REPO_HINT: &str = "For a product kept in several repos.";
+pub const REPO_PICKER_TITLE: &str = "Choose a git repository";
+pub const REPOS_INTRO: &str =
+    "Agents see every repo. Each repo\u{2019}s own settings are on its page.";
+pub const MARK_HOME: &str = "Mark as home";
+pub const UNMARK_HOME: &str = "Not the home";
+
+fn add_repo(label: &str, hint: &str) -> AddRepoButton {
+    AddRepoButton {
+        label: label.to_owned(),
+        hint: hint.to_owned(),
+        picker_title: REPO_PICKER_TITLE.to_owned(),
+    }
+}
+
+/// Repos (133, 121; frame E2-A S-1): each repo's folder, base branch and whether it is the home, with Mark as home
+/// (or Not the home) and Remove; then Add repo. Tickets that started keep the repos they started with.
+fn repos_card(info: &ProjectInfo) -> Section<ProjectSection> {
+    let repos = info
+        .repos
+        .iter()
+        .map(|r| RepoRow {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            folder: tilde(&r.path),
+            base_branch: r.base_branch.clone(),
+            home: r.home.then(|| "home".to_owned()),
+            home_action: if r.home { UNMARK_HOME } else { MARK_HOME }.to_owned(),
+            remove: "Remove\u{2026}".to_owned(),
+            remove_label: format!("Remove {}", r.name),
+        })
+        .collect();
+    card(
+        ProjectSection::Repos,
+        REPOS_INTRO,
+        vec![row(
+            "",
+            "",
+            "",
+            Control::Repos {
+                columns: vec!["Repo".into(), "Folder".into(), "Base branch".into()],
+                repos,
+                add: add_repo(ADD_REPO, ADD_REPO_HINT),
+            },
+        )],
+    )
+}
+
+/// A repo's own page (frame E2-A1), listed under Repos: its name and folder. Its settings (setup command, env files,
+/// apps, merge check, warm builds) move here in piece 4.
+fn repo_page(repo: &otaq_core::repos::RepoInfo) -> Section<ProjectSection> {
+    let description = if repo.home {
+        format!(
+            "{} is the project\u{2019}s home: its own files are the shared ones.",
+            repo.name
+        )
+    } else {
+        String::new()
+    };
+    Section {
+        id: ProjectSection::Repo(repo.id.clone()),
+        title: Some(repo.name.clone()),
+        intro: Some(format!(
+            "These run in {}\u{2019}s folder, in every ticket\u{2019}s copy of it.",
+            repo.name
+        )),
+        rows: vec![row(
+            "",
+            "Folder",
+            description,
+            Control::Value {
+                text: tilde(&repo.path),
+                mono: true,
+                boxed: false,
+            },
+        )],
+        note: None,
+    }
+}
+
+/// Remove repo's question (133; frame E2-A S-3), asked once the service says no open ticket changed the repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "RemoveRepoDialog")]
+pub struct RemoveRepoDialog {
+    pub repo: String,
+    /// "Remove frontend from shop?"
+    pub title: String,
+    pub text: String,
+    /// "Tickets already running keep the repos they started with."
+    pub note: String,
+    pub cancel: String,
+    /// "Remove frontend".
+    pub confirm: String,
+}
+
+pub fn remove_repo_dialog(project: &str, repo: &otaq_core::repos::RepoInfo) -> RemoveRepoDialog {
+    RemoveRepoDialog {
+        repo: repo.id.clone(),
+        title: format!("Remove {} from {project}?", repo.name),
+        text: format!(
+            "No open ticket in {project} changed it. Tickets that start from now on won\u{2019}t see it. Its folder and \
+             branches aren\u{2019}t touched."
+        ),
+        note: "Tickets already running keep the repos they started with.".to_owned(),
+        cancel: "Cancel".to_owned(),
+        confirm: format!("Remove {}", repo.name),
+    }
+}
+
+/// Why Add repo refused a folder, as the page says it: a folder that isn't a git repo is named the way the user knows
+/// it (`~/Downloads`); the other refusals read as the service wrote them.
+pub fn add_repo_refused(code: Option<&str>, message: &str, folder: &str) -> String {
+    if code == Some(otaq_core::board::Refusal::NotAGitRepo.as_str()) {
+        return format!(
+            "{} isn\u{2019}t a git repository. Choose a folder that has one, or run git init in it first.",
+            tilde(folder)
+        );
+    }
+    message.to_owned()
 }
 
 /// Workspace: the setup command, the variables the user sets (none are read from env files), the files to copy
@@ -554,6 +705,176 @@ mod tests {
             ["let_finished_tickets_answer", "warm_builds"]
         );
         assert_eq!(sections(&v)[1].title.as_deref(), Some("Repository"));
+    }
+
+    fn repo(id: &str, path: &str, base: &str, home: bool) -> otaq_core::repos::RepoInfo {
+        otaq_core::repos::RepoInfo {
+            id: id.into(),
+            home,
+            ..otaq_core::repos::RepoInfo::at(path, base)
+        }
+    }
+
+    fn view_of(info: &ProjectInfo) -> View {
+        let settings = ProjectSettings::default();
+        let global = GlobalSettings::default();
+        view(&ProjectInputs {
+            info,
+            settings: &settings,
+            problems: &[],
+            global: &global,
+            warm: None,
+            project_agent: "Noyan",
+            tool_connected: true,
+            delivery: None,
+        })
+    }
+
+    #[test]
+    fn a_one_repo_project_gets_a_quiet_add_a_repo_and_no_repos_card() {
+        let v = page_of(None);
+        assert!(
+            !v.nav
+                .iter()
+                .any(|n| matches!(n.id, ProjectSection::Repo(_) | ProjectSection::Repos))
+        );
+        let add = v.add_repo.expect("Add a repo");
+        assert_eq!(
+            (add.label.as_str(), add.hint.as_str()),
+            (ADD_A_REPO, ADD_A_REPO_HINT)
+        );
+    }
+
+    #[test]
+    fn several_repos_are_listed_with_the_home_and_get_a_page_each() {
+        let info = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop", "main", true),
+                repo("r2", "/code/shop/backend", "main", false),
+                repo("r3", "/code/shop/frontend", "develop", false),
+            ],
+            ..info()
+        };
+        let v = view_of(&info);
+        let nav: Vec<(&str, bool)> = v
+            .nav
+            .iter()
+            .map(|n| (n.label.as_str(), matches!(n.id, ProjectSection::Repo(_))))
+            .collect();
+        assert_eq!(
+            nav,
+            [
+                ("Flow", false),
+                ("Repos", false),
+                ("shop", true),
+                ("backend", true),
+                ("frontend", true),
+                ("Repository", false),
+                ("Run", false),
+                ("Workspace", false),
+                ("Notes for agents", false),
+                ("Remove project", false),
+            ]
+        );
+        assert_eq!(v.nav[3].id, ProjectSection::Repo("r2".into()));
+        assert_eq!(v.add_repo, None);
+
+        let repos = &sections(&v)[1];
+        assert_eq!(repos.intro.as_deref(), Some(REPOS_INTRO));
+        let Control::Repos {
+            columns,
+            repos,
+            add,
+        } = &repos.rows[0].control
+        else {
+            panic!("{:?}", repos.rows)
+        };
+        assert_eq!(columns, &["Repo", "Folder", "Base branch"]);
+        let rows: Vec<(&str, &str, &str, Option<&str>, &str)> = repos
+            .iter()
+            .map(|r| {
+                (
+                    r.name.as_str(),
+                    r.folder.as_str(),
+                    r.base_branch.as_str(),
+                    r.home.as_deref(),
+                    r.home_action.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("shop", "/code/shop", "main", Some("home"), UNMARK_HOME),
+                ("backend", "/code/shop/backend", "main", None, MARK_HOME),
+                (
+                    "frontend",
+                    "/code/shop/frontend",
+                    "develop",
+                    None,
+                    MARK_HOME
+                ),
+            ]
+        );
+        assert_eq!(repos[1].remove_label, "Remove backend");
+        assert_eq!(add.label, ADD_REPO);
+        assert_eq!(add.hint, ADD_REPO_HINT);
+
+        // A repo's page: its name and folder (its settings come later).
+        let backend = &sections(&v)[3];
+        assert_eq!(backend.title.as_deref(), Some("backend"));
+        assert_eq!(
+            backend.intro.as_deref(),
+            Some("These run in backend\u{2019}s folder, in every ticket\u{2019}s copy of it.")
+        );
+        assert!(matches!(
+            &backend.rows[0].control,
+            Control::Value { text, .. } if text == "/code/shop/backend"
+        ));
+    }
+
+    #[test]
+    fn a_section_is_a_word_on_the_wire_and_a_repo_page_names_its_repo() {
+        for section in [
+            ProjectSection::Flow,
+            ProjectSection::Repos,
+            ProjectSection::Repo("abc".into()),
+            ProjectSection::RemoveProject,
+        ] {
+            let json = serde_json::to_value(&section).unwrap();
+            assert!(json.is_string(), "{json}");
+            assert_eq!(
+                serde_json::from_value::<ProjectSection>(json).unwrap(),
+                section
+            );
+        }
+        assert_eq!(ProjectSection::Repo("abc".into()).id(), "repo:abc");
+        assert_eq!(ProjectSection::from_id("nope"), None);
+    }
+
+    #[test]
+    fn removing_a_repo_asks_and_a_refused_folder_reads_as_the_user_knows_it() {
+        let d = remove_repo_dialog("shop", &repo("r3", "/code/shop/frontend", "develop", false));
+        assert_eq!(d.title, "Remove frontend from shop?");
+        assert_eq!(d.confirm, "Remove frontend");
+        assert!(d.text.starts_with("No open ticket in shop changed it."));
+        assert_eq!(
+            d.note,
+            "Tickets already running keep the repos they started with."
+        );
+        assert_eq!(
+            add_repo_refused(Some("not_a_git_repo"), "x", "/tmp/Downloads"),
+            "/tmp/Downloads isn\u{2019}t a git repository. Choose a folder that has one, or run git init in it \
+             first."
+        );
+        assert_eq!(
+            add_repo_refused(
+                Some("already_in_project"),
+                "backend is already in shop",
+                "/x"
+            ),
+            "backend is already in shop"
+        );
     }
 
     #[test]

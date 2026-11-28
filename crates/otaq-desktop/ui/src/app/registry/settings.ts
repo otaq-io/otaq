@@ -34,7 +34,11 @@ export const GLOBAL_SECTIONS = every<GlobalSectionId>()([
   "about",
 ] as const);
 
-export const PROJECT_SECTIONS = every<ProjectSectionId>()([
+/** The project page's cards it draws itself, not registered: Repos and a repo's own page (`repo:<id>`; several-repos,
+ * frame E2-A). */
+type OwnProjectSectionId = "repos" | `repo:${string}`;
+
+export const PROJECT_SECTIONS = every<Exclude<ProjectSectionId, OwnProjectSectionId>>()([
   /** The project's flow: the strip of its stages and its actions (FLW-07). */
   "flow",
   /** Name, base branch, the flow's delivery, the PR provider, the merge check. */
@@ -49,7 +53,7 @@ export const PROJECT_SECTIONS = every<ProjectSectionId>()([
 ] as const);
 
 export type GlobalSection = GlobalSectionId;
-export type ProjectSection = ProjectSectionId;
+export type ProjectSection = Exclude<ProjectSectionId, OwnProjectSectionId>;
 
 export type GlobalSectionEntries = Record<GlobalSection, { Component: ComponentType }>;
 /** A project section is drawn for one project, by key. */

@@ -36,7 +36,22 @@ export function typeBase(form: AddProjectParams, base: string): AddProjectParams
 }
 
 export function pickFolder(form: AddProjectParams, folder: string): AddProjectParams {
-  return { ...form, folder };
+  // Another folder: its own home choice, from scratch.
+  const rest = { ...form, folder };
+  delete rest.home;
+  delete rest.left_out;
+  return rest;
+}
+
+/** "<folder> is the home" (121): on, the git repos found inside it are added with the project. */
+export function markHome(form: AddProjectParams, home: boolean): AddProjectParams {
+  return { ...form, home };
+}
+
+/** Ticks or unticks a repo found inside the home: an unticked one is left out. */
+export function tickFound(form: AddProjectParams, path: string, ticked: boolean): AddProjectParams {
+  const leftOut = (form.left_out ?? []).filter((p) => p !== path);
+  return { ...form, left_out: ticked ? leftOut : [...leftOut, path] };
 }
 
 /** The dialog's Flow choice. */

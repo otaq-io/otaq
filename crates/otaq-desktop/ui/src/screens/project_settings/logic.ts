@@ -47,6 +47,13 @@ export function openProjectSettings(
   projectSettingsWanted.update((w) => ({ project, section, n: (w?.n ?? 0) + 1 }));
 }
 
+/** The cards the page draws itself rather than through the registry: Repos, and a repo's own page (`repo:<id>`;
+ * frame E2-A). `null` for a registered section. */
+export function ownSection(id: ProjectSectionId): "repos" | "repo" | null {
+  if (id === "repos") return "repos";
+  return id.startsWith("repo:") ? "repo" : null;
+}
+
 /** The card the section list marks while the page scrolls: the last one whose top has reached the list's top (a
  * few pixels early), the first before any has; at the very bottom, the last card. */
 export function activeCard(tops: readonly number[], scrollTop: number, atBottom: boolean): number {

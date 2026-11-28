@@ -526,6 +526,42 @@ pub struct AddProjectPage {
     pub continue_label: String,
     /// The dialog of a project added after the first: which flow it starts on.
     pub flow: Option<FlowChoice>,
+    /// The folder holds git repos of its own (121; frame D5-A3): it can be the project's home, and then the repos
+    /// inside it are offered, ticked. `None` for a folder with none, as today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub home: Option<HomeChoice>,
+}
+
+/// "This folder is the home" in Add project (121; frames D5-A2, D5-A3): its own files are the shared ones, and the
+/// git repos inside it are offered as the project's repos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "AddProjectHome")]
+pub struct HomeChoice {
+    /// "shop is the home".
+    pub label: String,
+    /// "Its own files are the shared ones; the repos inside it are offered."
+    pub note: String,
+    pub on: bool,
+    /// "Found inside shop", over the repos while it is on.
+    pub found_title: String,
+    /// Shown while it is on.
+    pub found: Vec<FoundRow>,
+    /// "Untick a repo to leave it out. Folders inside the home that aren't git repos aren't offered."
+    pub foot: String,
+}
+
+/// A git repo found inside the home: added with the project while ticked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "AddProjectFoundRepo")]
+pub struct FoundRow {
+    /// Sent back in `left_out` when unticked.
+    pub path: String,
+    pub name: String,
+    /// "~/code/shop/backend".
+    pub folder: String,
+    pub base_branch: String,
+    pub ticked: bool,
 }
 
 pub const PICKER_TITLE: &str = "Add project";
@@ -689,7 +725,39 @@ pub fn add_project(
         trust_error: Some(model.trust_errors().join(" ")).filter(|e| !e.is_empty()),
         continue_label: "Continue".to_owned(),
         flow: None,
+        home: probe.and_then(|p| home_choice(model, &p.name)),
     }
+}
+
+/// The home choice, for a folder with git repos inside it (121).
+fn home_choice(model: &AddProjectModel, name: &str) -> Option<HomeChoice> {
+    if model.found.is_empty() {
+        return None;
+    }
+    Some(HomeChoice {
+        label: format!("{name} is the home"),
+        note: "Its own files are the shared ones; the repos inside it are offered.".to_owned(),
+        on: model.home,
+        found_title: format!("Found inside {name}"),
+        found: if model.home {
+            model
+                .found
+                .iter()
+                .map(|f| FoundRow {
+                    path: f.path.clone(),
+                    name: f.name.clone(),
+                    folder: tilde(&f.path),
+                    base_branch: f.base_branch.clone(),
+                    ticked: !model.left_out.contains(&f.path),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        foot: "Untick a repo to leave it out. Folders inside the home that aren\u{2019}t git repos aren\u{2019}t \
+               offered."
+            .to_owned(),
+    })
 }
 /// One form of the folder trust gallery.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -1195,6 +1263,49 @@ mod tests {
                 remote: vec!["origin/main".into(), "origin/next".into()],
             },
         }
+    }
+
+    /// 121, frame D5-A3: a folder with git repos inside can be the home, and its repos are offered ticked.
+    #[test]
+    fn a_home_offers_the_repos_inside_it() {
+        let mut m = AddProjectModel::default();
+        m.pick("/code/shop".into());
+        m.probed(
+            Ok(FolderProbe {
+                repo_path: "/code/shop".into(),
+                name: "shop".into(),
+                ..probe()
+            }),
+            &[],
+            &fixtures::base(),
+        );
+        // No repos inside: today's form.
+        assert_eq!(add_project(&m, &[], false).home, None);
+        let found = |name: &str, base: &str| otaq_core::board::projects::FoundRepo {
+            path: format!("/code/shop/{name}"),
+            name: name.into(),
+            base_branch: base.into(),
+        };
+        m.found_inside(vec![found("backend", "main"), found("frontend", "develop")]);
+        let off = add_project(&m, &[], false).home.expect("a home choice");
+        assert_eq!((off.label.as_str(), off.on), ("shop is the home", false));
+        assert!(off.found.is_empty());
+        assert!(m.more_repos().is_empty());
+
+        m.set_home(true, vec!["/code/shop/frontend".into()]);
+        let on = add_project(&m, &[], false).home.unwrap();
+        assert_eq!(on.found_title, "Found inside shop");
+        let rows: Vec<(&str, &str, bool)> = on
+            .found
+            .iter()
+            .map(|f| (f.name.as_str(), f.base_branch.as_str(), f.ticked))
+            .collect();
+        assert_eq!(
+            rows,
+            [("backend", "main", true), ("frontend", "develop", false)]
+        );
+        let more: Vec<&str> = m.more_repos().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(more, ["backend"]);
     }
 
     #[test]

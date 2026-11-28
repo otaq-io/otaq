@@ -94,13 +94,20 @@ pub enum GlobalSection {
     About,
 }
 
-/// A card of the project's Settings page ([`super::project_settings`]), in the page's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(rename = "ProjectSectionId")]
+/// A card of the project's Settings page ([`super::project_settings`]), in the page's order. On the wire a word
+/// (`"flow"`), and a repo's page `"repo:<id>"`, so the page keys, finds and scrolls to every card the same way.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(
+    rename = "ProjectSectionId",
+    type = "\"flow\" | \"repos\" | \"repository\" | \"run\" | \"workspace\" | \"project_notes\" | \"remove_project\" | `repo:${string}`"
+)]
 pub enum ProjectSection {
     /// The project's flow: drawn from `settings.flow` ([`super::flow_settings`]), no rows here.
     Flow,
+    /// The project's repos with several (133, frame E2-A): the list, the home, Add repo, Remove.
+    Repos,
+    /// One repo's own page, by the repo's id (137, frame E2-A: a page per repo); its rows are piece 4's.
+    Repo(String),
     /// Name, base branch, the flow's delivery, the PR provider, the merge check.
     Repository,
     /// The apps: run commands and Open URLs.
@@ -110,6 +117,56 @@ pub enum ProjectSection {
     /// The notes every agent in the project gets (AGM-02).
     ProjectNotes,
     RemoveProject,
+}
+
+/// The prefix of a repo page's id on the wire: `repo:<id>`.
+const REPO_SECTION: &str = "repo:";
+
+impl ProjectSection {
+    /// The id on the wire.
+    pub fn id(&self) -> String {
+        match self {
+            Self::Flow => "flow".to_owned(),
+            Self::Repos => "repos".to_owned(),
+            Self::Repo(id) => format!("{REPO_SECTION}{id}"),
+            Self::Repository => "repository".to_owned(),
+            Self::Run => "run".to_owned(),
+            Self::Workspace => "workspace".to_owned(),
+            Self::ProjectNotes => "project_notes".to_owned(),
+            Self::RemoveProject => "remove_project".to_owned(),
+        }
+    }
+
+    /// The section of a wire id.
+    pub fn from_id(id: &str) -> Option<Self> {
+        if let Some(repo) = id.strip_prefix(REPO_SECTION) {
+            return Some(Self::Repo(repo.to_owned()));
+        }
+        Some(match id {
+            "flow" => Self::Flow,
+            "repos" => Self::Repos,
+            "repository" => Self::Repository,
+            "run" => Self::Run,
+            "workspace" => Self::Workspace,
+            "project_notes" => Self::ProjectNotes,
+            "remove_project" => Self::RemoveProject,
+            _ => return None,
+        })
+    }
+}
+
+impl Serialize for ProjectSection {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectSection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::from_id(&id)
+            .ok_or_else(|| serde::de::Error::custom(format!("not a project section: {id}")))
+    }
 }
 
 /// Where a nav row goes: one topic of the global page. A global topic is its own page: the window shows only its
@@ -295,6 +352,45 @@ pub enum Control {
     },
     /// The About section (`settings.about`; d0071): the page draws it whole.
     About,
+    /// A project's repos (Project settings → Repos, 133; frame E2-A): a row per repo with its folder, base branch and
+    /// whether it is the home, each with Mark as home and Remove, then Add repo. Drawn across the card's width.
+    Repos {
+        /// "Repo", "Folder", "Base branch".
+        columns: Vec<String>,
+        repos: Vec<RepoRow>,
+        add: AddRepoButton,
+    },
+}
+
+/// One repo in Project settings → Repos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "SettingsRepoRow")]
+pub struct RepoRow {
+    pub id: String,
+    pub name: String,
+    /// "~/code/shop/backend".
+    pub folder: String,
+    pub base_branch: String,
+    /// "home" on the project's home.
+    pub home: Option<String>,
+    /// "Mark as home", or "Not the home" on the home.
+    pub home_action: String,
+    /// "Remove…".
+    pub remove: String,
+    /// The Remove button's name: "Remove backend".
+    pub remove_label: String,
+}
+
+/// Add repo: a folder picker for any git repo on the machine (133; another project having it is fine, 138).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "SettingsAddRepo")]
+pub struct AddRepoButton {
+    /// "Add repo…".
+    pub label: String,
+    /// "Pick any git repository on your machine, even one in another project."
+    pub hint: String,
+    /// The folder picker's title.
+    pub picker_title: String,
 }
 
 /// What the OS allows Otaq's notifications, as one line with the one action that fits (ATT-14, d0090).
@@ -2562,7 +2658,7 @@ mod tests {
         }) else {
             panic!()
         };
-        let ids: Vec<ProjectSection> = sections.iter().map(|s| s.id).collect();
+        let ids: Vec<ProjectSection> = sections.iter().map(|s| s.id.clone()).collect();
         assert_eq!(
             ids,
             [

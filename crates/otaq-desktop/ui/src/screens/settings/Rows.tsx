@@ -460,6 +460,9 @@ function Control({ row }: { row: SettingsRow }) {
       return <DeliveryControl row={row} control={c} />;
     case "about":
       return null;
+    // Project settings → Repos draws its list itself (`project_settings/Repos.tsx`).
+    case "repos":
+      return null;
   }
 }
 

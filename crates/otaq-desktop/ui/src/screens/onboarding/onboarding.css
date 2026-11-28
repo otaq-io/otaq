@@ -359,6 +359,29 @@
   font: 400 12px/1.4 var(--font-ui);
 }
 
+/* A folder with git repos inside it can be the home (121; frame D5-A3): the repos found inside, ticked. */
+.add-project-home {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.add-project-home-found {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 24px;
+}
+
+.add-project-home-repo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 /* A later project's Flow choice: Otaq default selected, Same as <project>, Suggest one. */
 .add-project-flow {
   display: flex;

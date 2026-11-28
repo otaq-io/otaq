@@ -165,3 +165,86 @@
   align-items: center;
   gap: 6px;
 }
+
+/* Repos (several-repos, frame E2-A): a repo's page is listed under Repos, indented. */
+.project-settings-nav-item[data-nested] {
+  padding-left: 24px;
+}
+
+.project-settings-repos-table {
+  width: 100%;
+  margin-bottom: 12px;
+  border-collapse: collapse;
+  font: 400 13px var(--font-ui);
+}
+
+.project-settings-repos-table th {
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--border-card);
+  color: var(--text-muted);
+  font: 500 11px var(--font-ui);
+  text-align: left;
+}
+
+.project-settings-repos-table td {
+  padding: 8px 8px 8px 0;
+  border-bottom: 1px solid var(--border-card);
+  vertical-align: top;
+}
+
+.project-settings-repo-name > span:first-child {
+  font-weight: 600;
+}
+
+.project-settings-repo-home {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--text-secondary);
+  font: 500 11px var(--font-ui);
+}
+
+.project-settings-repo-refused {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.project-settings-repo-folder {
+  color: var(--text-secondary);
+  font: 400 12px var(--font-mono);
+}
+
+.project-settings-repo-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.project-settings-repo-remove {
+  color: var(--st-error);
+}
+
+.project-settings-add-repo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0 12px;
+}
+
+.project-settings-add-repo-hint {
+  color: var(--text-muted);
+  font: 400 12px var(--font-ui);
+}
+
+.project-settings-add-repo > .settings-problem {
+  flex-basis: 100%;
+}
+
+.project-settings-remove-repo-note {
+  color: var(--text-muted);
+}

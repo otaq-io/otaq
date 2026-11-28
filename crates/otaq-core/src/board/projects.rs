@@ -2,6 +2,10 @@
 //! its folder. Adding reads the repository with git and writes nothing into it (d0023). The key is suggested
 //! from the folder's name, can be edited while adding, and never changes afterwards (d0029). The base branch is
 //! prefilled from the remote's default (`origin/HEAD`), or the current branch without a remote (d0059).
+//!
+//! A project is one or more git repos (tuq 121): it is added with its first, and Project settings → Repos adds more,
+//! removes them (refused while an open ticket changed one, 133), and marks one as the home. A folder picked as a home
+//! offers the git repos inside it ([`Board::repos_inside`]). The rows are `repos`'s.
 
 use std::path::{Path, PathBuf};
 

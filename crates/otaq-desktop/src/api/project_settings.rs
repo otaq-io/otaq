@@ -6,13 +6,19 @@
 //! (`flow.draft_update`), then applied (`flow.apply`). The PR provider line (`project_settings.provider`) and Remove
 //! project (`project_settings.remove_preview`, `project_settings.remove`) are here too; the Flow card's requests are
 //! `settings.flow*`, the base branch's list `settings.branches`.
+//!
+//! Repos (133, 121, 138; frame E2-A): Add repo (`project_settings.add_repo`, a folder the page picked), Remove
+//! (`project_settings.remove_repo_check` answers the question to ask, or the refusal naming the tickets that changed
+//! it; `project_settings.remove_repo` removes it), and Mark as home / Not the home (`project_settings.set_home`). Each
+//! answers with the fresh view.
 
 use otaq_core::flow::apply::ApplyParams;
 use otaq_core::flow::draft::{Draft, DraftEdit, DraftUpdateParams};
 use otaq_core::flow::model::Delivery;
 use otaq_core::flow::yaml;
 use otaq_core::protocol::{
-    KeyParams, ProjectParams, ProjectSettingsParams, ProjectUpdateParams, Reply, Request,
+    KeyParams, ProjectParams, ProjectSettingsParams, ProjectUpdateParams, Reply, RepoAddParams,
+    RepoHomeParams, RepoRemoveParams, Request,
 };
 use otaq_view::view_models::project_settings::{self as vm, deliver_as, is_delivery_field};
 use otaq_view::view_models::settings_page::{self as page, ProjectChange, ProjectInputs, WarmInputs};
@@ -55,6 +61,42 @@ pub async fn request(app: &App, method: &str, params: Value) -> Result<Value, Re
                 .await?;
             reply(&Value::Null)
         }
+        "project_settings.add_repo" => {
+            let p: ProjectSettingsAddRepo = parse(params)?;
+            let request = Request::ProjectRepoAdd(RepoAddParams {
+                project: p.project.clone(),
+                path: p.path.clone(),
+            });
+            app.service.send(request).await.map_err(|e| RequestError {
+                message: vm::add_repo_refused(e.refusal.as_deref(), &e.message, &p.path),
+                ..e
+            })?;
+            reply(&view(app, &p.project).await?)
+        }
+        "project_settings.remove_repo_check" => {
+            let p: ProjectSettingsRepo = parse(params)?;
+            reply(&remove_repo_check(app, &p).await?)
+        }
+        "project_settings.remove_repo" => {
+            let p: ProjectSettingsRepo = parse(params)?;
+            let request = Request::ProjectRepoRemove(RepoRemoveParams {
+                project: p.project.clone(),
+                repo: p.repo,
+                check: false,
+            });
+            app.service.send(request).await?;
+            reply(&view(app, &p.project).await?)
+        }
+        "project_settings.set_home" => {
+            let p: ProjectSettingsHome = parse(params)?;
+            let request = Request::ProjectRepoHome(RepoHomeParams {
+                project: p.project.clone(),
+                repo: p.repo,
+                home: p.home,
+            });
+            app.service.send(request).await?;
+            reply(&view(app, &p.project).await?)
+        }
         _ => Err(unknown(method)),
     }
 }
@@ -73,13 +115,64 @@ pub struct ProjectSettingsEdit {
     pub value: page::Value,
 }
 
+/// `{"project": "SHOP", "path": "/Users/me/code/backend"}`: the folder Add repo picked.
+#[derive(Debug, Clone, Deserialize, TS)]
+pub struct ProjectSettingsAddRepo {
+    pub project: String,
+    pub path: String,
+}
+
+/// `{"project": "SHOP", "repo": "<id>"}`: one of the project's repos.
+#[derive(Debug, Clone, Deserialize, TS)]
+pub struct ProjectSettingsRepo {
+    pub project: String,
+    pub repo: String,
+}
+
+/// `{"project": "SHOP", "repo": "<id>", "home": true}`: Mark as home, or Not the home.
+#[derive(Debug, Clone, Deserialize, TS)]
+pub struct ProjectSettingsHome {
+    pub project: String,
+    pub repo: String,
+    pub home: bool,
+}
+
+/// Remove on a repo: the question to ask when no open ticket changed it; else the service's refusal ("backend has
+/// changes in SHOP-40 and SHOP-42. …"), which the page shows under the repo's row.
+async fn remove_repo_check(
+    app: &App,
+    p: &ProjectSettingsRepo,
+) -> Result<vm::RemoveRepoDialog, RequestError> {
+    let info = projects(app)
+        .await?
+        .into_iter()
+        .find(|i| i.key == p.project)
+        .ok_or_else(|| RequestError::plain(format!("no project {}", p.project)))?;
+    let repo = info
+        .repos
+        .iter()
+        .find(|r| r.id == p.repo)
+        .ok_or_else(|| RequestError::plain(format!("{} has no such repo", info.name)))?;
+    let request = Request::ProjectRepoRemove(RepoRemoveParams {
+        project: p.project.clone(),
+        repo: p.repo.clone(),
+        check: true,
+    });
+    app.service.send(request).await?;
+    Ok(vm::remove_repo_dialog(&info.name, repo))
+}
+
 /// The types the page reads and sends, for `generated.rs`.
 #[cfg(test)]
 pub fn export_types(cfg: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     vm::View::export_all(cfg)?;
     vm::ProviderView::export_all(cfg)?;
+    vm::RemoveRepoDialog::export_all(cfg)?;
     ProjectSettingsOpen::export_all(cfg)?;
-    ProjectSettingsEdit::export_all(cfg)
+    ProjectSettingsEdit::export_all(cfg)?;
+    ProjectSettingsAddRepo::export_all(cfg)?;
+    ProjectSettingsRepo::export_all(cfg)?;
+    ProjectSettingsHome::export_all(cfg)
 }
 
 /// The project's flow as it is now; `None` when it doesn't read.
@@ -436,6 +529,113 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let view = edit("env_vars.remove", json!(0)).await.unwrap();
         assert_eq!(env_row(&view)["rows"][0]["name"], "DEBUG");
+        h.service.stop_all().await;
+    }
+
+    /// Repos (133, 121; several-repos piece 2): a one-repo project's page offers Add a repo…; a second repo makes the
+    /// Repos card list both with a page each; a non-git folder is refused as the user knows it; Remove asks, then
+    /// removes; Mark as home marks it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repos_are_added_listed_marked_and_removed_from_the_page() {
+        let h = Harness::new(None);
+        h.wait_for("connected", connected).await;
+        let repos = TempRepos::new();
+        let path = repos.repo("shop-web", 1);
+        let project = match h
+            .app
+            .service
+            .send(Request::ProjectAdd(AddProject {
+                path: path.display().to_string(),
+                key: None,
+                base_branch: None,
+            }))
+            .await
+            .unwrap()
+        {
+            Reply::ProjectAdded { project: p, .. } => p.key,
+            other => panic!("{other:?}"),
+        };
+        let one = request(&h.app, "project_settings.view", json!({ "project": project }))
+            .await
+            .unwrap();
+        assert_eq!(one["add_repo"]["label"], "Add a repo\u{2026}");
+        let ids = |view: &Value| -> Vec<String> {
+            view["nav"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(!ids(&one).contains(&"repos".to_owned()));
+
+        let backend = repos.repo("backend", 1);
+        let two = request(
+            &h.app,
+            "project_settings.add_repo",
+            json!({ "project": project, "path": backend.display().to_string() }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(two.get("add_repo"), None);
+        let nav = ids(&two);
+        assert_eq!(nav[1], "repos");
+        assert!(nav[2].starts_with("repo:") && nav[3].starts_with("repo:"), "{nav:?}");
+        let list = two["page"]["sections"][1]["rows"][0]["control"].clone();
+        assert_eq!(list["kind"], "repos");
+        let names: Vec<&str> = list["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["shop-web", "backend"]);
+
+        let plain = repos.plain_folder("notes");
+        let refused = request(
+            &h.app,
+            "project_settings.add_repo",
+            json!({ "project": project, "path": plain.display().to_string() }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refused.message.ends_with(
+                "notes isn\u{2019}t a git repository. Choose a folder that has one, or run git init in it first."
+            ),
+            "{}",
+            refused.message
+        );
+
+        let backend_id = list["repos"][1]["id"].as_str().unwrap().to_owned();
+        let marked = request(
+            &h.app,
+            "project_settings.set_home",
+            json!({ "project": project, "repo": backend_id, "home": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            marked["page"]["sections"][1]["rows"][0]["control"]["repos"][1]["home"],
+            "home"
+        );
+        let asked = request(
+            &h.app,
+            "project_settings.remove_repo_check",
+            json!({ "project": project, "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked["title"], "Remove backend from shop-web?");
+        let back = request(
+            &h.app,
+            "project_settings.remove_repo",
+            json!({ "project": project, "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(back["add_repo"]["label"], "Add a repo\u{2026}");
+        assert!(backend.join(".git").is_dir());
         h.service.stop_all().await;
     }
 

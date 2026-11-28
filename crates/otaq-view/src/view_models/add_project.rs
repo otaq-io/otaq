@@ -7,7 +7,7 @@
 //! project is still added and the form says why, per tool, before it closes.
 
 use otaq_core::board::Refusal;
-use otaq_core::board::projects::FolderProbe;
+use otaq_core::board::projects::{FolderProbe, FoundRepo};
 use otaq_core::board::snapshot::ProjectInfo;
 use otaq_core::domain::ProjectKey;
 use otaq_core::naming;
@@ -47,6 +47,12 @@ pub struct AddProjectModel {
     /// The project was added, but these tools' trust couldn't be recorded for its folder: why (a sentence without
     /// its final period). The form waits for Continue.
     pub trust_failed: Vec<(Tool, String)>,
+    /// The git repos inside the picked folder (121): with some, the form offers the folder as the project's home.
+    pub found: Vec<FoundRepo>,
+    /// The user marked the picked folder as the home: the repos found inside it are added too, but those left out.
+    pub home: bool,
+    /// The found repos the user unticked, by path.
+    pub left_out: Vec<String>,
 }
 
 impl AddProjectModel {
@@ -56,6 +62,8 @@ impl AddProjectModel {
         self.folder_error = None;
         self.add_error = None;
         self.probing = true;
+        self.found.clear();
+        self.home = false;
     }
 
     /// The probe's answer: the detected values, or the refusal (code and message) for the folder.
@@ -85,6 +93,29 @@ impl AddProjectModel {
                 ));
             }
         }
+    }
+
+    /// The git repos found inside the picked folder (`project.repos_inside`).
+    pub fn found_inside(&mut self, found: Vec<FoundRepo>) {
+        self.found = found;
+    }
+
+    /// The user's home choice: the picked folder is the home, with these found repos unticked.
+    pub fn set_home(&mut self, home: bool, left_out: Vec<String>) {
+        self.home = home && !self.found.is_empty();
+        self.left_out = left_out;
+    }
+
+    /// The repos added with the project besides the picked folder: those found inside the home, ticked. None
+    /// without a home.
+    pub fn more_repos(&self) -> Vec<&FoundRepo> {
+        if !self.home {
+            return Vec::new();
+        }
+        self.found
+            .iter()
+            .filter(|f| !self.left_out.contains(&f.path))
+            .collect()
     }
 
     pub fn set_key(&mut self, key: &str) {

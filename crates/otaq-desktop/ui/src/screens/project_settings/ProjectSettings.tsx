@@ -3,9 +3,17 @@
 // jumps to a card on a click, and the line saying where app settings are; on the right one card per section, each
 // drawn by the component registered for its id (`app.settings.project`). Every word and row comes from Rust
 // (`project_settings.view`); an edit (`project_settings.edit`) answers with the fresh view.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentType,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import { useRegistries } from "../../app/registry";
+import { type ProjectSection, useRegistries } from "../../app/registry";
 import type { ProjectSectionId } from "../../generated/ProjectSectionId";
 import type { ProjectSettingsView } from "../../generated/ProjectSettingsView";
 import type { RemoveProjectDialog } from "../../generated/RemoveProjectDialog";
@@ -14,12 +22,22 @@ import type { SettingsButtonAction } from "../../generated/SettingsButtonAction"
 import type { SettingsValue } from "../../generated/SettingsValue";
 import { asRequestError, watchView } from "../../service";
 import { request } from "../../tauri";
-import { SettingsContext, type SettingsContextValue } from "../settings/context";
+import { SettingsContext, type SettingsContextValue, sectionOf } from "../settings/context";
 import { RemoveDialog } from "../settings/Dialogs";
-import { activeCard } from "./logic";
+import { Section } from "../settings/Rows";
+import { activeCard, ownSection } from "./logic";
+import { AddRepo, ReposCard } from "./Repos";
 
 /** The service events after which the page is fetched again: a setting, the project, its warm build, its flow. */
 const REFETCH_ON = ["settings_changed", "projects_changed", "warm_build_changed", "flow_changed"];
+
+/** One card of the page: a registered section's component, or one the page draws itself (Repos, a repo's page). */
+interface Card {
+  id: ProjectSectionId;
+  label: string;
+  section: "repos" | "repo" | null;
+  Component: ComponentType<{ project: string }> | null;
+}
 
 export interface ProjectSettingsProps {
   project: string;
@@ -94,11 +112,14 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
     () => (page ? { page, project, edit, act } : null),
     [page, project, edit, act],
   );
+  // The page's own cards: Repos and a page per repo (frame E2-A); the rest are the registered sections.
   const cards = useMemo(
     () =>
-      (shown?.nav ?? []).flatMap((item) => {
-        const entry = app.settings.project.get(item.id);
-        return entry ? [{ id: item.id, label: item.label, Component: entry.Component }] : [];
+      (shown?.nav ?? []).flatMap((item): Card[] => {
+        const section = ownSection(item.id);
+        if (section !== null) return [{ id: item.id, label: item.label, section, Component: null }];
+        const entry = app.settings.project.get(item.id as ProjectSection);
+        return entry ? [{ id: item.id, label: item.label, section: null, Component: entry.Component }] : [];
       }),
     [shown, app],
   );
@@ -162,6 +183,7 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
             type="button"
             className="project-settings-nav-item"
             data-section={card.id}
+            data-nested={card.section === "repo" || undefined}
             aria-current={i === active || undefined}
             onClick={() => {
               jump(i);
@@ -179,11 +201,19 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
           </p>
         )}
         <SettingsContext value={context}>
-          {cards.map(({ id, Component }) => (
-            <div key={`${project}-${id}`} className="project-settings-card" data-section={id}>
-              <Component project={project} />
-            </div>
-          ))}
+          {cards.map(({ id, section, Component }) => {
+            const own = section === null ? undefined : sectionOf(shown.page, id);
+            return (
+              <div key={`${project}-${id}`} className="project-settings-card" data-section={id}>
+                {Component !== null && <Component project={project} />}
+                {section === "repos" && own && <ReposCard project={project} section={own} onView={setView} />}
+                {section === "repo" && own && <Section section={own} />}
+                {id === "repository" && shown.add_repo !== undefined && (
+                  <AddRepo project={project} add={shown.add_repo} onView={setView} />
+                )}
+              </div>
+            );
+          })}
         </SettingsContext>
       </div>
       {remove !== null && (

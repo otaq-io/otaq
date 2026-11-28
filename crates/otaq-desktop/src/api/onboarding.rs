@@ -17,7 +17,9 @@ use otaq_core::board::projects::AddProject;
 use otaq_core::board::snapshot::ProjectInfo;
 use otaq_core::flow::draft::DraftEdit;
 use otaq_core::flow::apply::{ApplyParams, ProposeFrom};
-use otaq_core::protocol::{OnboardingState, PathParams, Reply, Request};
+use otaq_core::protocol::{
+    OnboardingState, PathParams, Reply, RepoAddParams, RepoHomeParams, Request,
+};
 use otaq_view::view_models::add_project::AddProjectModel;
 use otaq_view::view_models::onboarding::OnboardingModel;
 use otaq_view::view_models::onboarding_page::{self, AddProjectPage, FlowPick, OtherFlow, Texts, Tools};
@@ -117,6 +119,14 @@ pub struct FormParams {
     #[serde(default)]
     #[ts(optional)]
     pub flow: Option<FlowPick>,
+    /// The picked folder is the project's home (121): the git repos found inside it are added too.
+    #[serde(default)]
+    #[ts(optional)]
+    pub home: Option<bool>,
+    /// The found repos the user unticked, by path.
+    #[serde(default)]
+    #[ts(optional)]
+    pub left_out: Option<Vec<String>>,
 }
 
 async fn projects(app: &App) -> Result<Vec<ProjectInfo>, RequestError> {
@@ -154,6 +164,19 @@ async fn form(
             Err(e) => Err((e.refusal, e.message)),
         };
         model.probed(result, &projects, &super::keymap::labels(app).await);
+        // A folder with git repos of its own can be the home (121).
+        if let Some(probe) = &model.probe {
+            let inside = Request::ProjectReposInside(PathParams {
+                path: probe.repo_path.clone(),
+            });
+            if let Ok(Reply::FoundRepos(found)) = app.service.send(inside).await {
+                model.found_inside(found);
+            }
+        }
+        model.set_home(
+            params.home.unwrap_or(false),
+            params.left_out.clone().unwrap_or_default(),
+        );
     }
     if params.key_edited {
         model.set_key(&params.key);
@@ -215,6 +238,9 @@ async fn add(app: &App, params: FormParams) -> Result<AddOutcome, RequestError> 
             // Every project starts on its flow in use (Otaq default); Edit flow changes it.
         }))
         .await;
+    if let Ok(Reply::ProjectAdded { project, .. }) = &added {
+        add_home_repos(app, project, &model).await;
+    }
     if let Ok(Reply::ProjectAdded { project, .. }) = &added
         && let FlowPick::SameAs { project: from } = &pick
     {
@@ -244,6 +270,42 @@ async fn add(app: &App, params: FormParams) -> Result<AddOutcome, RequestError> 
                 form: Box::new(form),
             })
         }
+    }
+}
+
+/// With a home (121): the repos ticked inside it join the project, and the picked folder is marked as its home. A repo
+/// that can't be added is left out and a toast says why; the project stays added, and Project settings → Repos adds
+/// it later.
+async fn add_home_repos(app: &App, project: &ProjectInfo, model: &AddProjectModel) {
+    let more = model.more_repos();
+    if more.is_empty() {
+        return;
+    }
+    for found in more {
+        let added = app
+            .service
+            .send(Request::ProjectRepoAdd(RepoAddParams {
+                project: project.key.clone(),
+                path: found.path.clone(),
+            }))
+            .await;
+        if let Err(e) = added {
+            super::flow_editor::toast_error(app, &format!("{} wasn\u{2019}t added", found.name), &e);
+        }
+    }
+    let Some(home) = project.repos.first() else {
+        return;
+    };
+    let marked = app
+        .service
+        .send(Request::ProjectRepoHome(RepoHomeParams {
+            project: project.key.clone(),
+            repo: home.id.clone(),
+            home: true,
+        }))
+        .await;
+    if let Err(e) = marked {
+        super::flow_editor::toast_error(app, &format!("{} wasn\u{2019}t marked as the home", home.name), &e);
     }
 }
 
@@ -310,6 +372,54 @@ mod tests {
     use super::*;
     use crate::api::request;
     use crate::service::testing::{Harness, connected};
+
+    /// 121, frame D5-A3: a folder with git repos inside can be the home; Add with the home on adds the ticked repos
+    /// and marks the folder as the home.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_home_adds_the_repos_inside_it() {
+        use otaq_core::git::testing::{commit, git};
+
+        let h = Harness::new(None);
+        h.wait_for("connected", connected).await;
+        let repos = TempRepos::new();
+        let home = repos.repo("shop", 1);
+        for inside in ["backend", "frontend"] {
+            let repo = home.join(inside);
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "--quiet", "-b", "main"]);
+            commit(&repo, "README.md", "hi\n");
+        }
+        let form = |on: bool| {
+            json!({ "folder": home.display().to_string(), "key": "", "key_edited": false,
+                    "base_branch": "", "base_edited": false, "first_run": true, "home": on,
+                    "left_out": [home.join("frontend").display().to_string()] })
+        };
+        let off = request(&h.app, "onboarding.form", form(false)).await.unwrap();
+        assert_eq!(off["home"]["label"], "shop is the home");
+        assert_eq!(off["home"]["on"], false);
+        let on = request(&h.app, "onboarding.form", form(true)).await.unwrap();
+        let ticked: Vec<(&str, bool)> = on["home"]["found"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["name"].as_str().unwrap(), f["ticked"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(ticked, [("backend", true), ("frontend", false)]);
+
+        let added = request(&h.app, "onboarding.add", form(true)).await.unwrap();
+        assert_eq!(added["kind"], "added");
+        let project = match h.app.service.send(Request::ProjectList).await.unwrap() {
+            Reply::Projects(p) => p.into_iter().next().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let repos: Vec<(&str, bool)> = project
+            .repos
+            .iter()
+            .map(|r| (r.name.as_str(), r.home))
+            .collect();
+        assert_eq!(repos, [("shop", true), ("backend", false)]);
+        h.service.stop_all().await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn first_run_adds_a_project_from_the_real_service() {
