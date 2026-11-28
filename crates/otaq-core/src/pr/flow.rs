@@ -94,7 +94,7 @@ fn unknown(e: crate::domain::UnknownValue) -> BoardError {
 }
 
 /// One commit of the PR as the dialog shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowCommit {
     pub sha: String,
     /// The current message (the proposal's, while one is shown, comes separately).
@@ -102,6 +102,9 @@ pub struct FlowCommit {
     /// Already on the PR's remote branch: read-only (Push to PR, REV-14).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pushed: bool,
+    /// The repo it was made in, by name, when the ticket's PRs are in several repos (tuq 136); `None` for one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// What the Open PR / Push to PR dialog shows (`ticket.pr_flow`).
@@ -353,6 +356,7 @@ impl Board {
                         sha: c.sha.clone(),
                         message: c.message.clone(),
                         pushed: n < commits.pushed,
+                        repo: commits.several.as_ref().map(|(_, name)| name.clone()),
                     })
                 })
                 .collect(),

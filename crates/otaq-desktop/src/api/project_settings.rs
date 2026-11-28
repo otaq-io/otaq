@@ -56,11 +56,7 @@ pub async fn request(app: &App, method: &str, params: Value) -> Result<Value, Re
         }
         "project_settings.provider" => {
             let p: ProjectSettingsOpen = parse(params)?;
-            let request = Request::ProjectPrProvider(ProjectParams { project: p.project });
-            match app.service.send(request).await? {
-                Reply::PrProvider(provider) => reply(&vm::provider(Some(&provider))),
-                other => Err(unexpected("project.pr_provider", &other)),
-            }
+            reply(&provider(app, &p.project).await?)
         }
         "project_settings.remove_preview" => {
             let p: ProjectSettingsOpen = parse(params)?;
@@ -117,6 +113,43 @@ pub async fn request(app: &App, method: &str, params: Value) -> Result<Value, Re
 #[derive(Debug, Clone, Deserialize, TS)]
 pub struct ProjectSettingsOpen {
     pub project: String,
+}
+
+/// `project_settings.provider`: the project's PR provider from its `origin`; with several repos (137), each repo's
+/// from its own `origin`, named on one line ([`vm::providers`]).
+async fn provider(app: &App, project: &str) -> Result<vm::ProviderView, RequestError> {
+    let ask = |request: Request| async {
+        match app.service.send(request).await? {
+            Reply::PrProvider(provider) => Ok(provider),
+            other => Err(unexpected("project.pr_provider", &other)),
+        }
+    };
+    let repos = match app.service.send(Request::ProjectList).await? {
+        Reply::Projects(list) => list
+            .into_iter()
+            .find(|p| p.key == project)
+            .map(|p| p.repos)
+            .unwrap_or_default(),
+        other => return Err(unexpected("project.list", &other)),
+    };
+    if repos.len() < 2 {
+        let found = ask(Request::ProjectPrProvider(ProjectParams {
+            project: project.to_owned(),
+        }))
+        .await?;
+        return Ok(vm::provider(Some(&found)));
+    }
+    let mut found = Vec::new();
+    for repo in &repos {
+        let request = Request::ProjectRepoPrProvider(otaq_core::protocol::ProjectRepoParams {
+            project: project.to_owned(),
+            repo: repo.id.clone(),
+        });
+        found.push((repo.name.as_str(), ask(request).await.ok()));
+    }
+    let each: Vec<(&str, Option<&otaq_core::pr::provider::PrProvider>)> =
+        found.iter().map(|(name, p)| (*name, p.as_ref())).collect();
+    Ok(vm::providers(&each))
 }
 
 /// One edit on the project's page.

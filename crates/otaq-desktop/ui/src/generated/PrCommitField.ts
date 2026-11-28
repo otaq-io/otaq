@@ -7,4 +7,9 @@ export type PrCommitField = { sha: string, message: string,
 /**
  * It still holds the message the project's commit-msg hook refused at the last confirm: the field is marked.
  */
-refused: boolean, };
+refused: boolean, 
+/**
+ * The repo it was made in, when the ticket's PRs are in several repos (tuq 136): the field's label names it,
+ * "backend · a1b2c3d4". Absent for one repo.
+ */
+repo?: string, };

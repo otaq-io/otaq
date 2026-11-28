@@ -180,6 +180,25 @@ impl crate::board::Board {
         Ok(detect(self.git()?, Path::new(&repo), skill, env).await)
     }
 
+    /// One repo's PR provider and its CLI's login, in a several-repo project (137): detected from that repo's own
+    /// `origin`, for its page in Project settings.
+    pub async fn repo_pr_provider(
+        &self,
+        project: &str,
+        repo: &str,
+        env: &CheckEnv,
+    ) -> Result<PrProvider, crate::board::BoardError> {
+        let found = self.project(project).await?;
+        let path = found
+            .repos
+            .iter()
+            .find(|r| r.id == repo)
+            .map(|r| r.path.clone())
+            .ok_or_else(|| crate::board::BoardError::NotFound(repo.to_owned()))?;
+        let skill = self.delivery_skill(project, WorkflowStep::OpenPr).await?;
+        Ok(detect(self.git()?, Path::new(&path), skill, env).await)
+    }
+
     /// Why Approve & open PR can't open a ticket's PRs, if it can't: the built-in Open PR skill needs a detected
     /// provider. A one-repo ticket's is the project's ([`Self::pr_provider_from_remote`]); with several repos (tuq
     /// 136, tech spec several-repos decision 8) each repo delivered by a PR is detected from its own `origin`, and the

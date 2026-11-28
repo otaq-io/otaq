@@ -397,7 +397,7 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
 
 /// A several-repo ticket's open PRs on its card (tuq 136): "2 PRs open", or "PR #31 open" for the one left; `None`
 /// for a one-repo ticket, whose line is today's.
-fn prs_open_line(ticket: &Ticket) -> Option<String> {
+pub(crate) fn prs_open_line(ticket: &Ticket) -> Option<String> {
     if ticket.repos.len() < 2 {
         return None;
     }

@@ -169,13 +169,16 @@ pub fn page_in_repos(input: &ProjectInputs, repo_inputs: &[RepoInputs]) -> Page 
                 search: crate::view_models::menu::MenuSearch::branches(),
             },
         ),
-        delivery_row(input.delivery, &info.one_repo().base_branch),
-        row(
-            "",
-            PROVIDER_LABEL,
-            "Providers are set up once per computer, in Settings → Git & pull requests.",
-            Control::Provider,
+        // With several repos each merges into its own base branch, and each repo's page says its own origin (137).
+        delivery_row(
+            input.delivery,
+            if several {
+                EACH_REPOS_BASE
+            } else {
+                &info.one_repo().base_branch
+            },
         ),
+        provider_row(),
     ];
     // With several repos the merge check is each repo's, on its page (137).
     if !several {
@@ -469,6 +472,20 @@ fn also_in_note(repo: &otaq_core::repos::RepoInfo) -> Option<String> {
             and_list(&repo.also_in)
         )
     })
+}
+
+/// Delivery's local merge with several repos: "Merge into each repo's base branch".
+pub const EACH_REPOS_BASE: &str = "each repo\u{2019}s base branch";
+
+/// The PR provider row: the repository's `origin`, and how its tool stands here; with several repos, each repo's
+/// ([`providers`]).
+fn provider_row() -> Row {
+    row(
+        "",
+        PROVIDER_LABEL,
+        "Providers are set up once per computer, in Settings → Git & pull requests.",
+        Control::Provider,
+    )
 }
 
 /// The one-repo Repository card's Folder row, only for a repo other projects have too (138; frame FE): its folder
@@ -834,6 +851,49 @@ pub struct ProviderView {
 }
 
 pub const SET_UP: &str = "Set up\u{2026}";
+
+/// The provider line of a project with several repos (137): each repo's own, named, from its own `origin`:
+/// "backend: GitHub · acme/backend · frontend: GitHub · acme/frontend". The status is the one every repo shares
+/// ("gh: signed in"), else each repo's, named; the look and Set up… are the worst repo's.
+pub fn providers(each: &[(&str, Option<&PrProvider>)]) -> ProviderView {
+    let views: Vec<(&str, ProviderView)> =
+        each.iter().map(|(name, p)| (*name, provider(*p))).collect();
+    let Some((_, first)) = views.first() else {
+        return provider(None);
+    };
+    let line = views
+        .iter()
+        .map(|(name, v)| format!("{name}: {}", v.line))
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let status = if views.iter().all(|(_, v)| v.status == first.status) {
+        first.status.clone()
+    } else {
+        views
+            .iter()
+            .filter(|(_, v)| !v.status.is_empty())
+            .map(|(name, v)| format!("{name}: {}", v.status))
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ")
+    };
+    let rank = |look: &ProviderLook| match look {
+        ProviderLook::Ready => 0,
+        ProviderLook::NotDetected => 1,
+        ProviderLook::Attention => 2,
+    };
+    let worst = views
+        .iter()
+        .map(|(_, v)| v)
+        .max_by_key(|v| rank(&v.look))
+        .unwrap_or(first);
+    ProviderView {
+        line,
+        status,
+        icon: worst.icon,
+        look: worst.look,
+        set_up: views.iter().find_map(|(_, v)| v.set_up.clone()),
+    }
+}
 
 /// The provider line from what was detected; `None` while it is being checked.
 pub fn provider(detected: Option<&PrProvider>) -> ProviderView {
@@ -1675,5 +1735,35 @@ mod tests {
         assert_eq!(v.look, ProviderLook::NotDetected);
         assert_eq!(v.set_up, None);
         assert_eq!(provider(None).line, "Checking\u{2026}");
+    }
+
+    /// Several repos (137): each repo's own origin, named; one status when they share it, else each repo's.
+    #[test]
+    fn the_provider_line_names_each_repos_origin() {
+        let github = |repo: &str, logged_in| PrProvider {
+            remote: Some(format!("github.com/acme/{repo}")),
+            provider: Some(Provider::GitHub),
+            logged_in: Some(logged_in),
+            cli_found: true,
+            open_pr_skill: otaq_core::own_skill!("open-pr").into(),
+        };
+        let (backend, frontend) = (github("backend", true), github("frontend", true));
+        let v = providers(&[("backend", Some(&backend)), ("frontend", Some(&frontend))]);
+        assert_eq!(
+            v.line,
+            "backend: GitHub \u{b7} acme/backend \u{b7} frontend: GitHub \u{b7} acme/frontend"
+        );
+        assert_eq!(v.status, "gh: signed in");
+        assert_eq!(v.look, ProviderLook::Ready);
+        let mut other = github("frontend", true);
+        other.provider = None;
+        other.remote = Some("git.acme.internal/frontend".into());
+        let v = providers(&[("backend", Some(&backend)), ("frontend", Some(&other))]);
+        assert_eq!(
+            v.status,
+            "backend: gh: signed in \u{b7} frontend: origin is git.acme.internal/frontend: no GitHub or Azure DevOps \
+             repository"
+        );
+        assert_eq!(v.look, ProviderLook::NotDetected);
     }
 }

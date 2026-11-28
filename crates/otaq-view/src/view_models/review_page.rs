@@ -261,20 +261,51 @@ pub fn wants_to_run(agent: &str) -> String {
     )
 }
 
+/// The merge's lead: "Squashed into one commit on main. Your folder fast-forwards if main is checked out and clean.";
+/// for a several-repo ticket, one commit in each repo it changed, each named with its branch, and no order or count
+/// (tuq 136): "Squashed into one commit in each repo: backend into main, frontend into develop. Each repo's folder
+/// fast-forwards if that branch is checked out and clean."
+fn merge_lead(f: &ApproveFacts) -> String {
+    let ticket = f.ticket;
+    if ticket.repos.len() < 2 {
+        return format!(
+            "Squashed into one commit on {t}. Your folder fast-forwards if {t} is checked out and clean.",
+            t = f.target
+        );
+    }
+    // The repos it changed, as the board read them from git; every repo not landed when it didn't.
+    let read = f
+        .tickets
+        .iter()
+        .find(|t| t.id == ticket.id)
+        .filter(|t| t.repos.iter().any(|r| r.changed))
+        .unwrap_or(ticket);
+    let changed = read.repos.iter().any(|r| r.changed);
+    let repos: Vec<String> = read
+        .repos
+        .iter()
+        .filter(|r| if changed { r.changed } else { !r.landed })
+        .map(|r| format!("{} into {}", r.name, r.base.branch()))
+        .collect();
+    format!(
+        "Squashed into one commit in each repo: {}. Each repo\u{2019}s folder fast-forwards if that branch is checked \
+         out and clean.",
+        repos.join(", ")
+    )
+}
+
 pub fn approve_view(f: ApproveFacts) -> ApproveView {
     let ticket = f.ticket;
     let other_base = f.target != f.project_base;
     let merging = merging_view(&f);
+    let lead = merge_lead(&f);
     ApproveView {
         key: ticket.key.to_string(),
         menu: f.menu,
         push_to_pr: ticket.flags.pr_number.is_some(),
         confirm: ConfirmView {
             title: format!("Merge {} into {}", ticket.key, f.target),
-            lead: format!(
-                "Squashed into one commit on {t}. Your folder fast-forwards if {t} is checked out and clean.",
-                t = f.target
-            ),
+            lead,
             prepared: f.prepared_by.map(|agent| {
                 format!(
                     "Prepared by {agent} while {} waited in Review. Edit it if you like.",
@@ -291,7 +322,11 @@ pub fn approve_view(f: ApproveFacts) -> ApproveView {
                 .map(|(agent, session)| WriterAsks::new(session, agent, &ticket.key.to_string())),
             into: ap::into_label(ticket),
             target: f.target.to_owned(),
-            repo: crate::shell::tilde(f.repo),
+            // One repo's folder; a several-repo ticket's lead names its repos instead.
+            repo: match ticket.repos.len() {
+                0 | 1 => crate::shell::tilde(f.repo),
+                _ => String::new(),
+            },
             locked: other_base,
             message_label: "Commit message",
             message: f.edited.unwrap_or(f.message).to_owned(),
@@ -644,6 +679,33 @@ pub fn merge_failed_text(message: &str) -> String {
     }
 }
 
+/// The worktree the conflict dialog points at ("resolve it yourself in the worktree"): a one-repo ticket's worktree,
+/// as today. A several-repo ticket names its conflicting files from the room's root (`frontend/profile.js`, piece
+/// 10), so the worktree is the conflicting repo's, the innermost one holding the files; a failed Merge check (no
+/// files) or files that fit no repo point at the room's root, where the agent works.
+fn conflict_worktree(ticket: &Ticket, files: &[String]) -> Option<String> {
+    use std::path::Path;
+    if ticket.repos.len() < 2 {
+        return ticket.worktree().map(crate::shell::tilde);
+    }
+    let root = ticket.room_root()?;
+    let repo = ticket
+        .worktrees()
+        .into_iter()
+        .filter_map(|(_, worktree)| {
+            let folder = Path::new(worktree).strip_prefix(&root).ok()?;
+            let holds =
+                |f: &String| folder.as_os_str().is_empty() || Path::new(f).starts_with(folder);
+            (!files.is_empty() && files.iter().all(holds))
+                .then(|| (folder.components().count(), worktree))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, worktree)| worktree.to_owned());
+    Some(crate::shell::tilde(
+        &repo.unwrap_or_else(|| root.display().to_string()),
+    ))
+}
+
 pub fn merge_result(
     ticket: &Ticket,
     target: &str,
@@ -656,12 +718,12 @@ pub fn merge_result(
             toasts: merged_toasts(key, outcome, tickets),
         },
         MergeView::Conflict { title, text, files } => MergeResult::Conflict {
+            worktree: conflict_worktree(ticket, &files),
             title,
             text,
             files,
             output: None,
             help: ap::conflict_help(key, target),
-            worktree: ticket.worktree().map(crate::shell::tilde),
             close: "Close",
         },
         // Shown as a conflict is: what failed, and that the agent fixes it with no click (d0120).
@@ -675,7 +737,7 @@ pub fn merge_result(
             files: Vec::new(),
             output: Some(output).filter(|o| !o.is_empty()),
             help: ap::check_failed_help(key, target),
-            worktree: ticket.worktree().map(crate::shell::tilde),
+            worktree: conflict_worktree(ticket, &[]),
             close: "Close",
         },
         MergeView::CheckStopped { message } => MergeResult::Stopped {
@@ -1628,5 +1690,90 @@ mod tests {
             "Review only"
         );
         assert_eq!(outside(&review_ticket(), &files(0)), None, "one repo");
+    }
+
+    /// SHOP-18 in a project of two repos without a home: `rooms/SHOP/SHOP-18/backend` and `…/frontend`.
+    fn two_repo_ticket() -> Ticket {
+        let mut t = review_ticket();
+        let repo = |id: &str, name: &str, base: &str| otaq_core::board::tickets::TicketRepoInfo {
+            repo: id.into(),
+            name: name.into(),
+            base: otaq_core::board::tickets::Base::Branch(base.into()),
+            branch: Some(otaq_core::naming::branch("SHOP-18")),
+            worktree: Some(format!("/nowhere/rooms/SHOP/SHOP-18/{name}")),
+            ..Default::default()
+        };
+        t.repos = vec![
+            repo("r1", "backend", "main"),
+            repo("r2", "frontend", "develop"),
+        ];
+        t
+    }
+
+    /// A conflict in frontend points at frontend's worktree, its files named from the room's root as piece 10 names
+    /// them; a failed Merge check (no files) at the room's root, where the agent works. One repo keeps its worktree.
+    #[test]
+    fn the_conflict_dialog_points_at_the_conflicting_repos_worktree() {
+        let worktree_of =
+            |t: &Ticket, outcome: &LocalMergeOutcome| match merge_result(t, "main", outcome, &[]) {
+                MergeResult::Conflict { worktree, .. } => worktree,
+                other => panic!("not a conflict: {other:?}"),
+            };
+        let t = two_repo_ticket();
+        let conflict = LocalMergeOutcome::Conflict {
+            target: "develop".into(),
+            files: vec!["frontend/profile.js".into()],
+        };
+        assert_eq!(
+            worktree_of(&t, &conflict).as_deref(),
+            Some("/nowhere/rooms/SHOP/SHOP-18/frontend")
+        );
+        let failed = LocalMergeOutcome::CheckFailed {
+            target: "main".into(),
+            command: "npm test".into(),
+            exit: Some(1),
+            output: String::new(),
+        };
+        assert_eq!(
+            worktree_of(&t, &failed).as_deref(),
+            Some("/nowhere/rooms/SHOP/SHOP-18")
+        );
+
+        let mut one = review_ticket();
+        one.repos[0].worktree = Some("/nowhere/wt/shop-web/SHOP-18".into());
+        let conflict = LocalMergeOutcome::Conflict {
+            target: "main".into(),
+            files: vec!["src/lib.ts".into()],
+        };
+        assert_eq!(
+            worktree_of(&one, &conflict).as_deref(),
+            Some("/nowhere/wt/shop-web/SHOP-18")
+        );
+    }
+
+    /// Several repos: one commit in each repo it changed, named with its branch, no order or count, and no one
+    /// repo's folder beside the target.
+    #[test]
+    fn the_merge_lead_names_each_repo_it_changed() {
+        let t = two_repo_ticket();
+        let mut read = t.clone();
+        read.repos[1].changed = true;
+        let all = vec![read];
+        let v = approve_view(facts(&t, &all, "develop", &ApproveCheck::Unchanged));
+        assert_eq!(
+            v.confirm.lead,
+            "Squashed into one commit in each repo: frontend into develop. Each repo\u{2019}s folder fast-forwards \
+             if that branch is checked out and clean."
+        );
+        assert_eq!(v.confirm.repo, "");
+        // Unread by the board: every repo not landed.
+        let v = approve_view(facts(&t, &[], "main", &ApproveCheck::Unchanged));
+        assert!(
+            v.confirm
+                .lead
+                .contains("each repo: backend into main, frontend into develop."),
+            "{}",
+            v.confirm.lead
+        );
     }
 }

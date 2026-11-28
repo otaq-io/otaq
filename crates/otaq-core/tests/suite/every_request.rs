@@ -206,6 +206,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::ProjectBranches(_)
         | Request::SkillsList(_)
         | Request::ProjectPrProvider(_)
+        | Request::ProjectRepoPrProvider(_)
         | Request::ProjectReposInside(_)
         | Request::ProjectRepoAdd(_)
         | Request::ProjectRepoRemove(_)

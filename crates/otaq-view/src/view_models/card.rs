@@ -1242,8 +1242,11 @@ fn status_part(ticket: &Ticket, status: Status, x: &CardExtras, now_ms: i64) -> 
         // Stays in the last stage until marked merged (FLW-16, `s03-46`): "PR #481 open · Opened by Shipper · 2 h
         // ago".
         Status::PrOpen => {
-            let n = flags.pr_number?;
-            let open = format!("PR #{n} open");
+            // Several repos (tuq 136): "2 PRs open", then the one left, as the card's line.
+            let open = match crate::view_models::card_line::prs_open_line(ticket) {
+                Some(line) => line,
+                None => format!("PR #{} open", flags.pr_number?),
+            };
             Part::flag(
                 flag(R::Outcome, &open, &open, Legend::PrOpen),
                 Some(pr_opened_line(ticket, x, now_ms)),
@@ -2857,6 +2860,11 @@ fn second_action(status: Status, ticket: &Ticket, x: &CardExtras) -> Option<Card
         Status::WaitingForYou if x.custom_flow && your_check_buttons(ticket) => {
             quiet(CardActionKind::Fail, FAIL)
         }
+        // Several repos' PRs: it marks every PR not marked yet, as the Pull requests section's header (tuq 136).
+        Status::PrOpen if crate::view_models::ticket_repos::prs_per_repo(ticket) => quiet(
+            CardActionKind::MarkMerged,
+            crate::view_models::ticket_repos::MARK_ALL_MERGED,
+        ),
         Status::PrOpen if ticket.flags.pr_number.is_some() => {
             quiet(CardActionKind::MarkMerged, "Mark merged")
         }

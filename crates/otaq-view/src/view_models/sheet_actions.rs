@@ -369,6 +369,11 @@ pub fn all_buttons_in(ticket: &Ticket, custom: bool, skippable: bool) -> Vec<(Ac
         ],
         // Waits for the Delivery click (not on the default flow): Local merge or Open PR; Run too (d0125).
         Status::ToDeliver => vec![(A::Approve, Primary), (A::Run, Secondary)],
+        // Several repos' PRs (tuq 136): each PR's row on Overview has its own marks, and the section Mark all merged;
+        // the bar keeps Send back with PR comments, which takes every PR's comments.
+        Status::PrOpen if crate::view_models::ticket_repos::prs_per_repo(ticket) => {
+            vec![(A::SendBackPr, Secondary)]
+        }
         Status::PrOpen => vec![
             (A::OpenPrInBrowser, Secondary),
             (A::SendBackPr, Secondary),

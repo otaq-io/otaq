@@ -77,10 +77,15 @@ pub enum Phase {
     Prs,
 }
 
+/// Whether the ticket's PRs are per repo (tuq 136): a several-repo ticket with a PR in any repo. Its Pull requests rows
+/// then carry every PR's marks, and the one-repo PR box and the bar's per-PR actions are left out.
+pub fn prs_per_repo(ticket: &Ticket) -> bool {
+    several(ticket) && ticket.repos.iter().any(|r| r.pr_url.is_some())
+}
+
 pub fn phase(ticket: &Ticket) -> Phase {
     use otaq_core::domain::Status;
-    if several(ticket)
-        && ticket.repos.iter().any(|r| r.pr_url.is_some())
+    if prs_per_repo(ticket)
         && matches!(
             ticket.status,
             Status::PrOpen | Status::Merged | Status::ClosedNotMerged
@@ -1427,5 +1432,34 @@ mod tests {
                 .filter(|r| r.depth > 0)
                 .all(|r| r.repo.is_none())
         );
+    }
+
+    /// Several repos' PRs (tuq 136): no one-repo PR box, no per-PR actions in the bar (Send back with PR comments
+    /// stays), and the card's flag counts the PRs open as its line does, then names the one left. A one-repo PR keeps
+    /// today's box, bar and flag.
+    #[test]
+    fn several_prs_have_no_one_repo_pr_box_or_bar_actions() {
+        use crate::view_models::sheet_actions::{Action, Look, all_buttons};
+        let flag = |t: &Ticket| {
+            crate::view_models::card::CardViewModel::from(t, &Default::default(), 0)
+                .flag
+                .map(|f| f.label)
+        };
+        let (mut t, _) = with_prs(Status::PrOpen);
+        assert!(prs_per_repo(&t));
+        assert_eq!(crate::view_models::pr_page::open_box(&t, 0), None);
+        assert_eq!(all_buttons(&t), [(Action::SendBackPr, Look::Secondary)]);
+        assert_eq!(flag(&t).as_deref(), Some("2 PRs open"));
+        t.repos[1].landed = true;
+        t.repos[1].pr_state = Some("merged".into());
+        assert_eq!(flag(&t).as_deref(), Some("PR #31 open"));
+
+        let mut one = ticket("SHOP-26", "Add sitemap", Status::PrOpen);
+        one.flags.pr_number = Some(481);
+        one.repos[0].pr_url = Some("https://github.com/acme/shop-web/pull/481".into());
+        assert!(!prs_per_repo(&one));
+        assert!(crate::view_models::pr_page::open_box(&one, 0).is_some());
+        assert_eq!(all_buttons(&one).len(), 4);
+        assert_eq!(flag(&one).as_deref(), Some("PR #481 open"));
     }
 }

@@ -411,7 +411,10 @@ pub fn view_with(
         label: format!("{} · agent terminal", ticket.key),
         no_session: strip::no_session(&ticket.key),
         strips,
-        path: ticket.worktree().map(strip::short_path),
+        // Where the agent works: its room's root (a several-repo ticket's `rooms/<PROJECT>/<KEY>`), else its worktree.
+        path: ticket
+            .room_root()
+            .map(|root| strip::short_path(&root.display().to_string())),
         port: work.agent_port.map(strip::agent_port),
         attach_command: strip::attach_command(&ticket.key),
         attach_short: "attach",
@@ -469,8 +472,8 @@ pub fn with_helpers(
         .and_then(|s| s.agent.as_ref())
         .map_or("Agent", |a| a.name.as_str());
     if session_tab::agent_session(sessions).is_some() {
-        let worktree = ticket.worktree();
-        view.line = Some(pieces::in_charge_line(agent, worktree));
+        let root = ticket.room_root().map(|r| r.display().to_string());
+        view.line = Some(pieces::in_charge_line(agent, root.as_deref()));
     }
     view.resume = pieces::resume_panel(&pieces::Facts::new(ticket, helpers), agent);
     view.helpers = mine

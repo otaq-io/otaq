@@ -101,7 +101,8 @@ async fn folder(app: &App, session: &str) -> Result<Option<PathBuf>, RequestErro
                 }))
                 .await?
             {
-                Reply::Ticket(t) => Ok(t.worktree().map(PathBuf::from)),
+                // The session's folder: the room's root (a several-repo ticket's), else the ticket's worktree.
+                Reply::Ticket(t) => Ok(t.room_root()),
                 other => Err(unexpected("ticket.get", &other)),
             }
         }

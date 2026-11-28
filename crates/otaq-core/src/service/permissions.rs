@@ -222,6 +222,7 @@ async fn action_for(
         | R::ProjectBranches(_)
         | R::SkillsList(_)
         | R::ProjectPrProvider(_)
+        | R::ProjectRepoPrProvider(_)
         | R::TicketPrFlow(_)
         | R::TicketQuestions(_)
         | R::TicketMessages(_)

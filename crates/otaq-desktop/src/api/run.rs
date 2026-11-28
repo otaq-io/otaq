@@ -607,10 +607,12 @@ pub async fn shell(app: &App, params: ShellTabParams) -> Result<ShellView, Reque
         Err(e) => (None, Some(e.message)),
     };
     let work = t.work.clone().unwrap_or_default();
+    // The shell opens at the room's root (a several-repo ticket's), else the worktree.
+    let root = t.room_root().map(|r| r.display().to_string());
     Ok(page::shell_view(
         ShellFacts {
             key: &params.key,
-            worktree: t.worktree(),
+            worktree: root.as_deref(),
             ports: &work
                 .app_ports
                 .iter()

@@ -187,6 +187,13 @@ async fn each_repo_gets_its_pr_and_the_ticket_is_pr_open_once_both_are_reported(
     let _agent = open_and_confirm(&w, &t).await;
     let view = w.board.pr_flow_view("SHOP-1").await.unwrap();
     assert_eq!(view.commits.len(), 2, "one list, each repo's commits");
+    let mut repos: Vec<_> = view.commits.iter().map(|c| c.repo.as_deref()).collect();
+    repos.sort();
+    assert_eq!(
+        repos,
+        [Some("backend"), Some("frontend")],
+        "each commit names its repo"
+    );
     // prime tells the skill each repo's PR, provider and target, and which repo each commit is in.
     let prime = w
         .board

@@ -140,6 +140,12 @@ pub(super) async fn handle(
                 .await
                 .map(Reply::PrProvider)
         }),
+        Request::ProjectRepoPrProvider(p) => boxed(move || async move {
+            board
+                .repo_pr_provider(&p.project, &p.repo, &shared.config.tools)
+                .await
+                .map(Reply::PrProvider)
+        }),
         Request::BoardSnapshot(p) => {
             boxed(move || async move { board.board_snapshot(&p.project).await.map(Reply::Board) })
         }

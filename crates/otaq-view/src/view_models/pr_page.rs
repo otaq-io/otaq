@@ -25,6 +25,11 @@ pub struct CommitView {
     pub message: String,
     /// It still holds the message the project's commit-msg hook refused at the last confirm: the field is marked.
     pub refused: bool,
+    /// The repo it was made in, when the ticket's PRs are in several repos (tuq 136): the field's label names it,
+    /// "backend · a1b2c3d4". Absent for one repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub repo: Option<String>,
 }
 
 /// The line under the branch name: "Valid name · not taken on origin", or the problem in red.
@@ -296,6 +301,7 @@ pub fn dialog_view(d: &PrDialog) -> DialogView {
                 sha: c.sha.clone(),
                 message: c.message.clone(),
                 refused: d.is_refused(&c.message),
+                repo: c.repo.clone(),
             })
             .collect(),
         title_label: "Title",
@@ -455,7 +461,10 @@ pub struct OpenBox {
 
 /// The box while the ticket's PR is open (REV-13): Otaq doesn't watch it; Mark merged or Mark closed.
 pub fn open_box(ticket: &Ticket, now_ms: i64) -> Option<OpenBox> {
-    if ticket.status != otaq_core::domain::Status::PrOpen {
+    // A several-repo ticket's PRs are its Pull requests rows, each with its own marks (tuq 136).
+    if ticket.status != otaq_core::domain::Status::PrOpen
+        || crate::view_models::ticket_repos::prs_per_repo(ticket)
+    {
         return None;
     }
     let n = ticket.flags.pr_number?;
@@ -547,16 +556,19 @@ mod tests {
                     sha: "a1".into(),
                     message: "x".into(),
                     pushed: true,
+                    ..Default::default()
                 },
                 FlowCommit {
                     sha: "b2".into(),
                     message: "y".into(),
                     pushed: false,
+                    ..Default::default()
                 },
                 FlowCommit {
                     sha: "c3".into(),
                     message: "z".into(),
                     pushed: false,
+                    ..Default::default()
                 },
             ],
             pr_number: pr,

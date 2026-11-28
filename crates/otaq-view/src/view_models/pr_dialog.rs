@@ -70,6 +70,8 @@ pub struct CommitField {
     pub message: String,
     /// The skill's proposal for it: Use the proposed message puts it back.
     pub proposed: String,
+    /// The repo it was made in, when the ticket's PRs are in several repos (tuq 136); `None` for one repo.
+    pub repo: Option<String>,
 }
 
 /// The dialog's data.
@@ -248,6 +250,11 @@ impl PrDialog {
                         sha: c.sha.clone(),
                         message: c.message.clone(),
                         proposed: c.message.clone(),
+                        repo: view
+                            .commits
+                            .iter()
+                            .find(|f| f.sha == c.sha)
+                            .and_then(|f| f.repo.clone()),
                     })
                     .collect();
                 self.title = p.title.clone();
@@ -570,6 +577,7 @@ mod tests {
                 sha: "a1b2c3d4".into(),
                 message: "x".into(),
                 pushed: false,
+                ..Default::default()
             }],
             pr_number: branch_locked.then_some(481),
             pr_url: None,

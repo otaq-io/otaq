@@ -270,6 +270,10 @@ pub enum Request {
     /// [`Reply::PrProvider`]. Only reads.
     #[serde(rename = "project.pr_provider")]
     ProjectPrProvider(ProjectParams),
+    /// One repo's PR provider in a several-repo project (tuq 137: each repo's page says its own `origin`), detected
+    /// from that repo's `origin`, and its CLI's login; answered with [`Reply::PrProvider`]. Only reads.
+    #[serde(rename = "project.repo_pr_provider")]
+    ProjectRepoPrProvider(ProjectRepoParams),
     /// The git repos inside a folder picked as a project's home (121), for Add project; answered with
     /// [`Reply::FoundRepos`]. Only reads.
     #[serde(rename = "project.repos_inside")]
@@ -2294,6 +2298,7 @@ impl Request {
             Self::ProjectRemove(_) => "project.remove",
             Self::ProjectBranches(_) => "project.branches",
             Self::ProjectPrProvider(_) => "project.pr_provider",
+            Self::ProjectRepoPrProvider(_) => "project.repo_pr_provider",
             Self::ProjectReposInside(_) => "project.repos_inside",
             Self::ProjectRepoAdd(_) => "project.repo_add",
             Self::ProjectRepoRemove(_) => "project.repo_remove",

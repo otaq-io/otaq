@@ -3575,6 +3575,10 @@
           "ty": "bool",
           "omittable": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "sha": {
           "ty": "String",
           "required": true
@@ -8992,6 +8996,9 @@
         },
         "project.repo_home": {
           "newtype": "RepoHomeParams"
+        },
+        "project.repo_pr_provider": {
+          "newtype": "ProjectRepoParams"
         },
         "project.repo_remove": {
           "newtype": "RepoRemoveParams"
