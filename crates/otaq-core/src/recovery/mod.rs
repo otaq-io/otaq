@@ -184,8 +184,8 @@ pub async fn before_restart(
             tool_session_id: latest,
         });
     };
-    let cwd = match ticket.worktree().map(str::to_owned) {
-        Some(worktree) => std::path::PathBuf::from(worktree),
+    let cwd = match ticket.room_root() {
+        Some(root) => root,
         None => std::path::PathBuf::from(
             board
                 .project(ticket.key.project.as_str())
@@ -1071,8 +1071,8 @@ impl Recovery {
         if !self.inner.adapters.get(tool).checks_new_conversation() || tool_id.is_empty() {
             return Ok(true);
         }
-        let cwd = match ticket.worktree().map(str::to_owned) {
-            Some(worktree) => std::path::PathBuf::from(worktree),
+        let cwd = match ticket.room_root() {
+            Some(root) => root,
             None => std::path::PathBuf::from(
                 self.inner
                     .board

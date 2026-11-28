@@ -141,6 +141,7 @@ mod reopen;
 mod repos;
 mod resume;
 mod resume_carry_on;
+mod rooms;
 mod run;
 mod run_apps;
 mod runtime_copy;

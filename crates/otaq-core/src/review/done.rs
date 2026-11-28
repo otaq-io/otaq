@@ -93,7 +93,10 @@ impl Review {
                 ),
             ));
         }
-        let commits = board.commits_beyond_base(&ticket).await?;
+        let commits = match ticket.repos.len() {
+            0 | 1 => board.commits_beyond_base(&ticket).await?,
+            _ => commits_in_every_repo(board, &ticket).await?,
+        };
         Ok((ticket, commits))
     }
 
@@ -134,4 +137,34 @@ impl Review {
             started,
         })
     }
+}
+
+/// A several-repo ticket's commits beyond its base, every repo's (each counted in its worktree, or on its branch once
+/// the worktree is gone): Done, nothing to merge is for a ticket that committed in none of them.
+async fn commits_in_every_repo(
+    board: &crate::board::Board,
+    ticket: &Ticket,
+) -> Result<u32, BoardError> {
+    let git = board.git()?;
+    let mut total = 0;
+    for row in crate::repos::tickets::of_ticket(board.store().pool(), &ticket.id).await? {
+        let Some(base) = row.base_sha.as_deref() else {
+            continue;
+        };
+        let (cwd, head) = match (&row.worktree_path, &row.branch_name) {
+            (Some(worktree), _) if std::path::Path::new(worktree).is_dir() => {
+                (worktree.clone(), "HEAD".to_owned())
+            }
+            (_, Some(branch)) => (row.path.clone(), format!("refs/heads/{branch}")),
+            _ => continue,
+        };
+        let count = git
+            .run(
+                std::path::Path::new(&cwd),
+                &["rev-list", "--count", &format!("{base}..{head}")],
+            )
+            .await?;
+        total += count.trim().parse::<u32>().unwrap_or(0);
+    }
+    Ok(total)
 }

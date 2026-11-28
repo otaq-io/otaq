@@ -336,10 +336,12 @@ impl Resources {
                 .chain(resource_vars(data, project, &ticket.key, &name, false))
                 .collect();
         let project_env = applied(&settings.env_vars, Os::current());
+        let runs_in =
+            crate::repos::room::resources_repo(project, settings.resources_run_in.as_deref());
         let ran = run_command(
             "remove command",
             command,
-            Path::new(&project.one_repo().path),
+            Path::new(&runs_in.path),
             &log,
             &project_env,
             &own,
@@ -406,10 +408,12 @@ impl Resources {
                 (naming::db_template_env_var(), db_template(&project.key)),
             ];
             let project_env = applied(&settings.env_vars, Os::current());
+            let runs_in =
+                crate::repos::room::resources_repo(project, settings.resources_run_in.as_deref());
             run_command(
                 "template refresh command",
                 command,
-                Path::new(&project.one_repo().path),
+                Path::new(&runs_in.path),
                 &log,
                 &project_env,
                 &own,

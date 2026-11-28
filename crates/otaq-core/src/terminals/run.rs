@@ -598,6 +598,11 @@ impl Runs {
             ));
         };
         let (project, settings) = self.project_of(ticket).await?;
+        // An app runs in its repo's worktree (137); a one-repo ticket's is its worktree.
+        let worktree = self
+            .app_worktree(ticket, &project, &app)
+            .await
+            .unwrap_or(worktree);
         let (command, trying) = match trying {
             Some((command, trying)) => (command, Some(trying)),
             None => (
@@ -1249,6 +1254,37 @@ impl Runs {
             info.stopped_by = r.stopped_by;
         }
         Ok(info)
+    }
+
+    /// In a project with several repos, the worktree of the repo whose settings list `app` (137: apps run in their
+    /// repo's folder). `None` for a one-repo project, or an app no repo lists.
+    async fn app_worktree(
+        &self,
+        ticket: &Ticket,
+        project: &crate::store::projects::Project,
+        app: &str,
+    ) -> Option<PathBuf> {
+        if project.repos.len() < 2 {
+            return None;
+        }
+        for repo in &project.repos {
+            let in_repo = self
+                .inner
+                .board
+                .settings_in_repo(&project.key, &repo.id)
+                .await
+                .ok()?;
+            if in_repo.app(app).is_some() {
+                return ticket
+                    .repos
+                    .iter()
+                    .find(|r| r.repo == repo.id)
+                    .and_then(|r| r.worktree.as_deref())
+                    .map(PathBuf::from)
+                    .filter(|w| w.is_dir());
+            }
+        }
+        None
     }
 
     async fn project_of(

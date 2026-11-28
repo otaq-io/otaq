@@ -81,6 +81,19 @@ impl DataDir {
         Ok(self.worktrees_dir().join(repo).join(key))
     }
 
+    /// The folder holding the rooms of tickets in projects with several repos (tuq 121): `rooms/`.
+    pub fn rooms_dir(&self) -> PathBuf {
+        self.root.join("rooms")
+    }
+
+    /// A several-repo ticket's room (tech spec several-repos, "A ticket gets a room"): `rooms/<PROJECT>/<KEY>`, for
+    /// example `rooms/SHOP/SHOP-41`. A one-repo ticket's room is its worktree ([`Self::worktree_path`]).
+    pub fn room_path(&self, project_key: &str, key: &str) -> Result<PathBuf, DataDirError> {
+        let project = path_component(project_key)?;
+        let key = path_component(key)?;
+        Ok(self.rooms_dir().join(project).join(key))
+    }
+
     /// The folder holding every project's warm build (WRM-02), next to `wt/` so they share a disk.
     pub fn warm_dir(&self) -> PathBuf {
         self.root.join("warm")

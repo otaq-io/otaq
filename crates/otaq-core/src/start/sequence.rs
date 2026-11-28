@@ -64,12 +64,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Value, json};
 
-use super::{StartError, begin_setup_log, copy_env_files, prepare_worktree, run_setup};
+use super::{StartError, begin_setup_log, copy_env_files, prepare_room, run_setup};
 use crate::agent_tools::{Adapters, FirstPrompt, LaunchRequest, LaunchRole, WORK_TICKET_SKILL};
 use crate::agents::gate::{Gated, Held, LaunchGate, Scope};
 use crate::agents::{RunsOn, SessionRole, Who, resolve};
 use crate::board::stage_runs::{Moved, end_open};
-use crate::board::tickets::{Base, EventKind, Ticket, record_event};
+use crate::board::tickets::{EventKind, Ticket, record_event};
 use crate::board::{Board, BoardError, Refusal};
 use crate::data_dir::DataDir;
 use crate::domain::{
@@ -517,13 +517,13 @@ impl Starter {
             }
             _ => false,
         };
-        let mut made = None;
+        let mut made = Vec::new();
         let done = self.steps(ticket, actor, start, &mut made).await;
         if let Err((step, _)) = &done
             && !step.worktree_ready()
-            && let Some(worktree) = made
+            && !made.is_empty()
         {
-            self.discard(ticket, &worktree).await;
+            self.discard(ticket, &made).await;
         }
         match done {
             Ok(Done::Started(session)) => {
@@ -663,14 +663,14 @@ impl Starter {
         }
     }
 
-    /// `made` gets the worktree when this start made it or its branch for a new ticket, for [`Starter::discard`]
-    /// if a later step fails before the worktree is ready.
+    /// `made` gets each repo's worktree when this start made it or its branch for a new ticket, for
+    /// [`Starter::discard`] if a later step fails before the room is ready.
     async fn steps(
         &self,
         ticket: &Ticket,
         actor: &Actor,
         start: Start,
-        made: &mut Option<super::Worktree>,
+        made: &mut Vec<super::Worktree>,
     ) -> Result<Done, (StartStep, StartError)> {
         let inner = &self.inner;
         let board = &inner.board;
@@ -680,7 +680,14 @@ impl Starter {
             .project(ticket.key.project.as_str())
             .await
             .map_err(|e| (StartStep::Base, e.into()))?;
-        let repo = Path::new(&project.one_repo().path);
+        // The ticket's repos: every repo of its project, the ones it gained since it was made too while it hasn't
+        // started (133). Each is checked out in the ticket's room (130).
+        crate::repos::tickets::join_new_repos(board.store().pool(), &ticket.id, &project.id)
+            .await
+            .map_err(|e| (StartStep::Base, BoardError::from(e).into()))?;
+        let rows = crate::repos::tickets::of_ticket(board.store().pool(), &ticket.id)
+            .await
+            .map_err(|e| (StartStep::Base, BoardError::from(e).into()))?;
         // With the project's variables, for the user's hooks (ENV-02).
         let git = &board
             .project_git(&project.key)
@@ -734,14 +741,17 @@ impl Starter {
         // An agent never commits under a borrowed name: a session about to launch, a new conversation or a resumed one
         // (Resume, a Send back, Park → Dev), waits until git knows the user's name and email, which only the user's own
         // Save writes ([`Starter::lift_identity_holds`]). A live session it continues launches nothing.
-        if own.is_none()
-            && git
-                .missing_identity(repo)
-                .await
-                .map_err(|e| (StartStep::Base, e.into()))?
-                .is_some()
-        {
-            return Ok(Done::NeedsIdentity);
+        if own.is_none() {
+            for row in &rows {
+                if git
+                    .missing_identity(Path::new(&row.path))
+                    .await
+                    .map_err(|e| (StartStep::Base, e.into()))?
+                    .is_some()
+                {
+                    return Ok(Done::NeedsIdentity);
+                }
+            }
         }
         if new_conversation {
             // The running agent of the Agent stage it starts (AGM-05).
@@ -769,8 +779,13 @@ impl Starter {
             };
             checked = Some((runs_on, agent));
         }
+        // Its room is there: the root and every repo's worktree.
         let keep_worktree = (returning.is_some() || next_stage)
-            && ticket.worktree().is_some_and(|w| Path::new(w).is_dir());
+            && ticket.room_root().is_some_and(|root| root.is_dir())
+            && ticket
+                .worktrees()
+                .iter()
+                .all(|(_, w)| Path::new(w).is_dir());
 
         // The card follows the step git is really on and the hook that runs, until the worktree is ready.
         let running = board
@@ -780,20 +795,28 @@ impl Starter {
 
         // 1. The base, and which base branch to bring up to date.
         self.mark_step(ticket, StartStep::Base).await;
-        let to_sync = match &ticket.base() {
-            _ if keep_worktree => None,
-            Base::Branch(branch) if branch.is_empty() => {
-                return Err((
-                    StartStep::Base,
-                    StartError::Other(format!("{key} has no base branch")),
-                ));
+        // Each repo's base branch (the ticket's pick, else the repo's), in the repo's checkout.
+        let mut to_sync: Vec<(&Path, String)> = Vec::new();
+        if !keep_worktree {
+            for row in &rows {
+                match row.base_branch.as_deref() {
+                    Some(branch) if !branch.is_empty() => {
+                        to_sync.push((Path::new(&row.path), branch.to_owned()));
+                    }
+                    _ => {
+                        return Err((
+                            StartStep::Base,
+                            StartError::Other(format!("{key} has no base branch")),
+                        ));
+                    }
+                }
             }
-            Base::Branch(branch) => Some(branch.clone()),
-        };
+        }
 
-        // 2. Keep the base current.
+        // 2. Keep the base current, in every repo.
         self.mark_step(ticket, StartStep::SyncBase).await;
-        if let Some(branch) = to_sync {
+        let mut fetched_all = !to_sync.is_empty();
+        for (repo, branch) in to_sync {
             git.step(GitStep::UpdateTarget);
             let synced = git
                 .sync_base(repo, &branch)
@@ -834,22 +857,32 @@ impl Starter {
                 }
                 _ => {}
             }
-            if fetched {
-                board
-                    .clear_remote_warning(&ticket.id)
-                    .await
-                    .map_err(|e| (StartStep::SyncBase, e.into()))?;
-            }
+            fetched_all &= fetched;
+        }
+        if fetched_all {
+            board
+                .clear_remote_warning(&ticket.id)
+                .await
+                .map_err(|e| (StartStep::SyncBase, e.into()))?;
         }
 
         // 3. Branch, worktree, base_sha.
         self.mark_step(ticket, StartStep::Worktree).await;
-        // A folder an earlier attempt made is reused, never seeded twice (SES-02).
-        let new_worktree = !keep_worktree
-            && !inner
-                .data
-                .worktree_path(&crate::warm::store::repo_name(&project), &key)
-                .is_ok_and(|p| p.join(".git").exists());
+        // A folder an earlier attempt made is reused, never seeded twice (SES-02): the repos whose worktree is made
+        // afresh now.
+        let room = super::worktree::start_room(board, &inner.data, &project, &ticket.id, &key)
+            .await
+            .map_err(at(StartStep::Worktree))?;
+        let afresh: HashSet<String> = match keep_worktree {
+            true => HashSet::new(),
+            false => room
+                .repos
+                .iter()
+                .filter(|r| !r.worktree.join(".git").exists())
+                .map(|r| r.repo.id.clone())
+                .collect(),
+        };
+        let new_worktree = !afresh.is_empty();
         // A worktree an earlier attempt set up whose agent didn't launch (a launch that failed, a pause at the launch)
         // is ready: env files, resources and setup aren't done again. A worktree made afresh never is.
         let ready = !keep_worktree
@@ -865,12 +898,21 @@ impl Starter {
                 .await
                 .map_err(|e| (StartStep::Worktree, e.into()))?;
         }
-        let worktree = prepare_worktree(board, &inner.data, &key)
+        let prepared = prepare_room(board, &inner.data, &key)
             .await
             .map_err(at(StartStep::Worktree))?;
-        if !worktree.made.is_empty() {
-            *made = Some(worktree.clone());
-        }
+        made.extend(
+            prepared
+                .worktrees
+                .iter()
+                .filter(|w| !w.made.is_empty())
+                .cloned(),
+        );
+        let checkout = |repo_id: &str| -> &Path {
+            rows.iter()
+                .find(|r| r.repo_id == repo_id)
+                .map_or(Path::new(&project.one_repo().path), |r| Path::new(&r.path))
+        };
         if board
             .store()
             .ticket(&ticket.id)
@@ -878,44 +920,87 @@ impl Starter {
             .map_err(|e| (StartStep::Worktree, e.into()))?
             .is_some_and(|row| row.reopened)
         {
-            self.update_reopened(ticket, &worktree, repo, actor)
-                .await
-                .map_err(at(StartStep::Worktree))?;
+            for worktree in &prepared.worktrees {
+                self.update_reopened(ticket, worktree, checkout(&worktree.repo_id), actor)
+                    .await
+                    .map_err(at(StartStep::Worktree))?;
+            }
         }
         drop(running);
         self.publish_changed(ticket).await;
-        // Seeding never fails a start (WRM-04).
-        let seeded = match inner.seeder.get() {
-            Some(seeder) if new_worktree => {
-                seeder
-                    .seed(board, git, &project, &key, &worktree.path, false)
+        // Seeding never fails a start (WRM-04): each repo's worktree made afresh, from that repo's warm build.
+        let mut seeded = Vec::new();
+        if let Some(seeder) = inner.seeder.get() {
+            for worktree in prepared
+                .worktrees
+                .iter()
+                .filter(|w| afresh.contains(&w.repo_id))
+            {
+                let Some(in_repo) = project.for_repo(&worktree.repo_id) else {
+                    continue;
+                };
+                if let Some(seed) = seeder
+                    .seed(board, git, &in_repo, &key, &worktree.path, false)
                     .await
+                {
+                    seeded.push(seed);
+                }
             }
-            _ => None,
-        };
+        }
 
-        // 4 and 5. Env files and the setup command, from the app's settings (d0023).
+        // 4 and 5. Env files and the setup command, from each repo's settings (d0023, 137).
         self.mark_step(ticket, StartStep::EnvFiles).await;
         let settings = board
             .project_settings(&project.key)
             .await
             .map_err(|e| (StartStep::EnvFiles, e.into()))?;
+        let mut in_repo = Vec::new();
+        for worktree in &prepared.worktrees {
+            let own = board
+                .settings_in_repo(&project.key, &worktree.repo_id)
+                .await
+                .map_err(|e| (StartStep::EnvFiles, e.into()))?;
+            in_repo.push((worktree, own));
+        }
         if !keep_worktree && !ready {
-            // The log begins with where the worktree was seeded from, even if the env files fail.
+            // The log begins with where each worktree was seeded from, even if the env files fail.
             let log = inner
                 .data
                 .setup_log_path(&key)
                 .map_err(|e| (StartStep::Setup, e.into()))?;
-            let first_line = seeded.as_ref().map(|s| s.log_line());
+            let first_line = (!seeded.is_empty()).then(|| {
+                seeded
+                    .iter()
+                    .map(|s| s.log_line())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
             if let Err(e) = begin_setup_log(&log, first_line.as_deref()) {
                 tracing::warn!(ticket = %key, error = %e, "can't begin the setup log");
             }
-            copy_env_files(repo, &worktree.path, &settings.env_files)
-                .map_err(at(StartStep::EnvFiles))?;
-            // The ticket's own resources, before setup so setup can use them (M19-d, d0087).
+            for (worktree, own) in &in_repo {
+                copy_env_files(checkout(&worktree.repo_id), &worktree.path, &own.env_files)
+                    .map_err(at(StartStep::EnvFiles))?;
+            }
+            // The ticket's own resources, before setup so setup can use them (M19-d, d0087): once, in the repo the
+            // project picked ("Runs in", 137), else its first.
             self.mark_step(ticket, StartStep::Resources).await;
+            let runs_in =
+                crate::repos::room::resources_repo(&project, settings.resources_run_in.as_deref());
+            let resources_in = prepared
+                .worktrees
+                .iter()
+                .find(|w| w.repo_id == runs_in.id)
+                .unwrap_or(&prepared.worktrees[0]);
             self.resources()
-                .create(board, &inner.data, &project, ticket, &worktree.path, &log)
+                .create(
+                    board,
+                    &inner.data,
+                    &project,
+                    ticket,
+                    &resources_in.path,
+                    &log,
+                )
                 .await
                 .map_err(at(StartStep::Resources))?;
             self.mark_step(ticket, StartStep::Setup).await;
@@ -933,15 +1018,18 @@ impl Starter {
                 &settings,
             );
             let project_env = applied(&settings.env_vars, Os::current());
-            run_setup(
-                &settings.setup_command,
-                &worktree.path,
-                &log,
-                &project_env,
-                &own,
-            )
-            .await
-            .map_err(at(StartStep::Setup))?;
+            // Every repo is set up, changed or not (137), each in its own worktree.
+            for (worktree, in_repo) in &in_repo {
+                run_setup(
+                    &in_repo.setup_command,
+                    &worktree.path,
+                    &log,
+                    &project_env,
+                    &own,
+                )
+                .await
+                .map_err(at(StartStep::Setup))?;
+            }
             // The worktree was set up afresh: whatever build it has is in it.
             if build_state(ticket) != BuildState::Present {
                 board
@@ -969,9 +1057,21 @@ impl Starter {
 
         // 6. The ports: the agent's and one per app (agents run the app).
         self.mark_step(ticket, StartStep::Ports).await;
+        // One port per app, keyed by its name, across every repo's apps (137: names are unique in the project).
+        let mut apps: Vec<String> = Vec::new();
+        for (_, in_repo) in &in_repo {
+            for app in in_repo.port_apps() {
+                if !apps.contains(&app) {
+                    apps.push(app);
+                }
+            }
+        }
+        if in_repo.is_empty() {
+            apps = settings.port_apps();
+        }
         let ports = inner
             .ports
-            .allocate(&ticket.id, &settings.port_apps())
+            .allocate(&ticket.id, &apps)
             .await
             .map_err(|e| (StartStep::Ports, StartError::Other(e.to_string())))?;
 
@@ -1117,7 +1217,7 @@ impl Starter {
             .launch(
                 ticket,
                 &project,
-                &worktree.path,
+                &prepared.root,
                 ports.agent,
                 runs_on,
                 resume,
@@ -1264,7 +1364,7 @@ impl Starter {
     /// A new ticket's start failed before its worktree was ready, after making its worktree or branch: what it made
     /// goes, so that Retry start does the whole start again with every start hook (a reopened ticket's worktree is
     /// never in `worktree.made`).
-    async fn discard(&self, ticket: &Ticket, worktree: &super::Worktree) {
+    async fn discard(&self, ticket: &Ticket, made: &[super::Worktree]) {
         let board = &self.inner.board;
         let key = ticket.key.to_string();
         let (project, git) = match board.project(ticket.key.project.as_str()).await {
@@ -1280,17 +1380,22 @@ impl Starter {
                 return;
             }
         };
-        super::worktree::discard(
-            board,
+        let room = match crate::repos::room::ticket_room(
+            board.store().pool(),
+            &self.inner.data,
+            &project,
             &ticket.id,
-            &worktree.repo_id,
-            &git,
-            Path::new(&project.one_repo().path),
-            &worktree.path,
-            &worktree.branch,
-            &worktree.made,
+            &key,
         )
-        .await;
+        .await
+        {
+            Ok(room) => room,
+            Err(e) => {
+                tracing::warn!(ticket = %key, error = %e, "can't remove a failed start's worktree");
+                return;
+            }
+        };
+        super::worktree::discard_all(board, &ticket.id, &git, &self.inner.data, &room, made).await;
         tracing::info!(ticket = %key, "what a failed start made is removed");
     }
 

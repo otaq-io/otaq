@@ -25,7 +25,6 @@ pub mod schema_watch;
 pub mod stock;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -197,7 +196,7 @@ impl TicketEnv {
         &self,
         ticket: &Ticket,
         project: &Project,
-        worktree: &Path,
+        room: &crate::repos::room::Room,
     ) -> Result<(), BoardError> {
         let board = &self.0.board;
         let _held = self.lock(&ticket.id).await;
@@ -208,13 +207,27 @@ impl TicketEnv {
             .map(|w| w.build_state)
             .unwrap_or_default();
         if state == BuildState::Present {
-            crate::warm::keep::keep(board, &self.0.warm, project, &ticket.key, worktree).await;
+            // Each repo's build into that repo's stock (warm keyed by project and repo).
+            for in_room in &room.repos {
+                let Some(in_repo) = project.for_repo(&in_room.repo.id) else {
+                    continue;
+                };
+                if in_room.worktree.is_dir() {
+                    crate::warm::keep::keep(
+                        board,
+                        &self.0.warm,
+                        &in_repo,
+                        &ticket.key,
+                        &in_room.worktree,
+                    )
+                    .await;
+                }
+            }
         } else {
             tracing::debug!(ticket = %ticket.key, state = state.as_str(), "the build was freed: nothing to keep");
         }
         let git = board.project_git(&project.key).await?;
-        crate::review::finish::remove_worktree(&git, Path::new(&project.one_repo().path), worktree)
-            .await?;
+        crate::review::finish::remove_room(&git, board, &self.0.data, &ticket.id, room).await?;
         sqlx::query(
             "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL WHERE id = ?",
         )

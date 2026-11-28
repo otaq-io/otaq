@@ -13,7 +13,7 @@ use crate::store::StoreError;
 
 pub use sequence::{StartOutcome, Starter, own_agent_session};
 pub use setup::{Setup, begin_setup_log, copy_env_files, run_setup};
-pub use worktree::{Worktree, prepare_worktree};
+pub use worktree::{Prepared, Worktree, prepare_room, prepare_worktree};
 
 /// Why a start step failed. The message is written for people; the start sequence stores it.
 #[derive(Debug)]

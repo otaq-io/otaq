@@ -57,32 +57,177 @@ impl Made {
     }
 }
 
-/// Resolves the base, creates the branch and the worktree (or reuses them), and stores `branch_name`,
-/// `base_sha` and `worktree_path` on the ticket, locking its base (d0051).
+/// A ticket's room as a start prepared it: its root and a worktree per repo, the home's first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// Where the ticket's sessions start ([`crate::repos::room`]).
+    pub root: PathBuf,
+    pub worktrees: Vec<Worktree>,
+}
+
+impl Prepared {
+    /// Whether this start made anything for a new ticket ([`Made`]), which a failed start removes again.
+    pub fn made_any(&self) -> bool {
+        self.worktrees.iter().any(|w| !w.made.is_empty())
+    }
+}
+
+/// The ticket's room for a one-repo project: its one worktree ([`prepare_room`]). What callers that work on one repo
+/// use.
 pub async fn prepare_worktree(
     board: &Board,
     data: &DataDir,
     key: &str,
 ) -> Result<Worktree, StartError> {
+    let prepared = prepare_room(board, data, key).await?;
+    prepared
+        .worktrees
+        .into_iter()
+        .next()
+        .ok_or_else(|| StartError::Other(format!("{key} has no repo to work in")))
+}
+
+/// Makes the ticket's room ([`crate::repos::room`]): for every repo, the home's first, resolves its base, creates the
+/// ticket's branch and its worktree (or reuses them), and stores `branch_name`, `base_sha` and `worktree_path` on the
+/// ticket's row in that repo, locking its base (d0051). A ticket that hasn't started takes in the repos its project
+/// gained since it was made (133). A new ticket's start that fails in one repo removes what it made in every repo
+/// (tuq 035).
+pub async fn prepare_room(
+    board: &Board,
+    data: &DataDir,
+    key: &str,
+) -> Result<Prepared, StartError> {
     let ticket = board.ticket(key).await?;
     let project = board.project(ticket.key.project.as_str()).await?;
+    crate::repos::tickets::join_new_repos(board.store().pool(), &ticket.id, &project.id).await?;
     // With the project's variables: `worktree add` runs the user's hooks (ENV-02). A start's card follows its steps.
     let git = &board.ticket_git(&project.key, &ticket.id).await?;
-    let repo_row = project.one_repo();
-    let repo_id = repo_row.id.clone();
-    let repo = PathBuf::from(&repo_row.path);
+    let room = start_room(board, data, &project, &ticket.id, &ticket.key.to_string()).await?;
+    if room.repos.is_empty() {
+        return Err(StartError::Other(format!("{key} has no repo to work in")));
+    }
+    // A reopened ticket's branches and worktrees hold earlier work: a failed start never removes them.
+    let reopened = board
+        .store()
+        .ticket(&ticket.id)
+        .await?
+        .is_some_and(|row| row.reopened);
+    let mut done: Vec<Worktree> = Vec::new();
+    for placed in &room.repos {
+        match prepare_in_repo(board, git, &ticket, placed, reopened).await {
+            Ok(worktree) => {
+                if placed.repo.home && !room.is_one_repo() {
+                    let inside: Vec<PathBuf> = room
+                        .repos
+                        .iter()
+                        .filter(|r| !r.repo.home)
+                        .map(|r| r.worktree.clone())
+                        .collect();
+                    crate::repos::room::ignore_in_home(git, &worktree.path, &inside).await?;
+                }
+                done.push(worktree);
+            }
+            Err(e) => {
+                if !reopened {
+                    discard_all(board, &ticket.id, git, data, &room, &done).await;
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(Prepared {
+        root: room.root.clone(),
+        worktrees: done,
+    })
+}
+
+/// The room a start makes or reuses ([`crate::repos::room::ticket_room`]). A one-repo ticket's is always today's
+/// `wt/<repo>/<KEY>`, whatever it recorded before (tech spec decision 3); a several-repo ticket's keeps the worktrees
+/// it recorded.
+pub(crate) async fn start_room(
+    board: &Board,
+    data: &DataDir,
+    project: &crate::store::projects::Project,
+    ticket_id: &str,
+    key: &str,
+) -> Result<crate::repos::room::Room, StartError> {
+    let mut room =
+        crate::repos::room::ticket_room(board.store().pool(), data, project, ticket_id, key)
+            .await?;
+    if room.is_one_repo() {
+        let repos = [room.repos[0].repo.clone()];
+        let (root, placed) = crate::repos::room::layout(data, project, &repos, key)?;
+        room.repos[0].worktree = placed[0].1.clone();
+        room.root = root;
+    }
+    Ok(room)
+}
+
+/// Removes what a failed start of a new ticket made in each repo of its room, inside worktrees first, then the
+/// room's folder when nothing is left in it ([`discard`]).
+pub(crate) async fn discard_all(
+    board: &Board,
+    ticket_id: &str,
+    git: &Git,
+    data: &DataDir,
+    room: &crate::repos::room::Room,
+    made: &[Worktree],
+) {
+    for worktree in made.iter().rev() {
+        let Some(placed) = room.repo(&worktree.repo_id) else {
+            continue;
+        };
+        discard(
+            board,
+            ticket_id,
+            &worktree.repo_id,
+            git,
+            Path::new(&placed.repo.path),
+            &worktree.path,
+            &worktree.branch,
+            &worktree.made,
+        )
+        .await;
+    }
+    if !room.is_one_repo() && is_empty_tree(&room.root) {
+        crate::repos::room::remove_room_folder(data, room);
+    }
+}
+
+/// Whether a folder holds no file, only empty folders (what a removed room's worktrees leave behind).
+fn is_empty_tree(path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return true;
+    };
+    entries
+        .filter_map(Result::ok)
+        .all(|e| e.file_type().is_ok_and(|t| t.is_dir()) && is_empty_tree(&e.path()))
+}
+
+/// One repo of the room: its base, the ticket's branch there and its worktree at `placed.worktree`.
+async fn prepare_in_repo(
+    board: &Board,
+    git: &Git,
+    ticket: &crate::board::tickets::Ticket,
+    placed: &crate::repos::room::RoomRepo,
+    reopened: bool,
+) -> Result<Worktree, StartError> {
+    let repo_id = placed.repo.id.clone();
+    let repo = PathBuf::from(&placed.repo.path);
 
     // Step 1: the base.
-    let base_branch = ticket.base().branch().to_owned();
+    let base_branch = placed
+        .row
+        .as_ref()
+        .and_then(|row| row.base_branch.clone())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| placed.repo.base_branch.clone());
     let base_commit = branch_commit(git, &repo, &base_branch).await?;
 
     // Step 3: the ticket's branch: the one an earlier start of it chose, else a free name, stored before it is made so
     // that a start cut short after making it finds it again as its own.
-    let stored = board.store().ticket(&ticket.id).await?;
     let stored_git = crate::repos::tickets::row(board.store().pool(), &ticket.id, &repo_id).await?;
     let stored_branch = stored_git.as_ref().and_then(|row| row.branch_name.clone());
-    // A reopened ticket's branch and worktree hold earlier work: a failed start never removes them.
-    let reopened = stored.as_ref().is_some_and(|row| row.reopened);
     let stored_base_sha = stored_git.and_then(|row| row.base_sha);
     let branch = match stored_branch {
         Some(branch) => branch,
@@ -130,11 +275,7 @@ pub async fn prepare_worktree(
         base_commit.clone()
     };
 
-    let repo_name = repo
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| project.name.clone());
-    let path = data.worktree_path(&repo_name, &ticket.key.to_string())?;
+    let path = placed.worktree.clone();
     match add_worktree(git, &repo, &path, &branch).await {
         Ok(added) => made.worktree = added,
         Err(e) => {

@@ -6,6 +6,7 @@
 //! or uncommitted files).
 
 pub mod inside;
+pub mod room;
 pub mod settings;
 pub mod tickets;
 pub mod upgrade;

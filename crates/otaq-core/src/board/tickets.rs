@@ -265,6 +265,26 @@ impl Ticket {
         self.one_repo().and_then(|r| r.worktree.as_deref())
     }
 
+    /// Where the ticket's sessions start: its room's root ([`crate::repos::room`]), once every repo has its worktree.
+    /// A one-repo ticket's is its worktree ([`Self::worktree`]); a several-repo ticket's is `rooms/<PROJECT>/<KEY>`.
+    pub fn room_root(&self) -> Option<std::path::PathBuf> {
+        let worktrees: Option<Vec<&std::path::Path>> = self
+            .repos
+            .iter()
+            .map(|r| r.worktree.as_deref().map(std::path::Path::new))
+            .collect();
+        crate::repos::room::root_of(&worktrees?)
+    }
+
+    /// Every worktree of the ticket's room, the home's (the root) first when it has one: what removing the room
+    /// removes, inside ones first ([`crate::repos::room::Room::removal_order`]).
+    pub fn worktrees(&self) -> Vec<(&TicketRepoInfo, &str)> {
+        self.repos
+            .iter()
+            .filter_map(|r| Some((r, r.worktree.as_deref()?)))
+            .collect()
+    }
+
     /// Where the ticket left its base in its one repo ([`Self::one_repo`]).
     pub fn base_sha(&self) -> Option<&str> {
         self.one_repo().and_then(|r| r.base_sha.as_deref())

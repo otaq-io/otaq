@@ -722,7 +722,7 @@ impl Prs {
     ) -> Result<SessionInfo, BoardError> {
         let runs_on = self.delivery_runs_on(ticket).await?;
         self.inner.adapters.unavailable(runs_on.tool)?;
-        let worktree = worktree_of(ticket)?;
+        let worktree = room_root_of(ticket)?;
         let first_prompt = self.first_prompt(ticket, step).await?;
         // The Delivery's own skill (`skill: my-pr`) runs only on a tool that has it.
         self.refuse_missing_skill(ticket, runs_on.tool, &first_prompt)
@@ -1283,7 +1283,7 @@ impl Prs {
             })?;
         let runs_on = RunsOn::resumed(&conversation);
         inner.adapters.unavailable(runs_on.tool)?;
-        let worktree = worktree_of(ticket)?;
+        let worktree = room_root_of(ticket)?;
         let first_prompt = self.first_prompt(ticket, step).await?;
         // Resumed with the Delivery's skill only on a tool that has it.
         self.refuse_missing_skill(ticket, runs_on.tool, &first_prompt)
@@ -1395,6 +1395,17 @@ impl Board {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// Where the ticket's delivery sessions start: its room's root ([`Ticket::room_root`]), the worktree of a one-repo
+/// ticket.
+fn room_root_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
+    ticket.room_root().ok_or_else(|| {
+        BoardError::refused(
+            Refusal::NoWorktree,
+            format!("{} has no worktree", ticket.key),
+        )
+    })
 }
 
 /// The ticket's worktree folder.

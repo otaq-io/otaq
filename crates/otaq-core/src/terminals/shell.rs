@@ -105,11 +105,8 @@ impl Shells {
         if let Some(running) = self.sessions.running_of(&ticket.id, SessionKind::Shell) {
             return Ok(running);
         }
-        let worktree = ticket
-            .worktree()
-            .map(str::to_owned)
-            .map(PathBuf::from)
-            .filter(|w| w.is_dir());
+        // The room's root: the worktree of a one-repo ticket, above every repo otherwise.
+        let worktree = ticket.room_root().filter(|w| w.is_dir());
         let Some(worktree) = worktree else {
             return Err(BoardError::refused(
                 Refusal::NoWorktree,

@@ -1422,18 +1422,14 @@ impl Validation {
         }
     }
 
-    /// The ticket's worktree, where its checkers run.
+    /// The ticket's room's root, where its checkers start (129: above every repo; a one-repo ticket's worktree).
     fn worktree_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
-        ticket
-            .worktree()
-            .map(str::to_owned)
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                BoardError::refused(
-                    Refusal::MoveRefused,
-                    format!("{} has no worktree to validate", ticket.key),
-                )
-            })
+        ticket.room_root().ok_or_else(|| {
+            BoardError::refused(
+                Refusal::MoveRefused,
+                format!("{} has no worktree to validate", ticket.key),
+            )
+        })
     }
 
     /// A checker's first prompt: the check's own skill (Q261) by its name when it is Otaq's (the stage's `skill:`, else

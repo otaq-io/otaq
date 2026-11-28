@@ -268,10 +268,8 @@ impl Board {
         let mut base = project.one_repo().base_branch.clone();
         if let Some(key) = ticket {
             let ticket = self.ticket(key).await?;
-            let worktree = ticket
-                .worktree()
-                .map(PathBuf::from)
-                .filter(|path| path.is_dir());
+            // Where its sessions start: the room's root (a one-repo ticket's worktree).
+            let worktree = ticket.room_root().filter(|path| path.is_dir());
             if let Some(worktree) = worktree {
                 return Ok((
                     homes,

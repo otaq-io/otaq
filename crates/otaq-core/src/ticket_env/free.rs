@@ -55,9 +55,12 @@ pub(crate) fn has_live_terminal(sessions: &Sessions, ticket_id: &str) -> bool {
 }
 
 /// The ticket can have its build freed, judged from its row: in [`FREED_IN`], its build in its worktree. Returns the worktree.
+/// A several-repo ticket's builds stay in its room's worktrees until Done keeps each in its repo's stock: freeing and
+/// fetching a room's builds at Review isn't built yet.
 pub(crate) fn to_free(ticket: &Ticket) -> Option<PathBuf> {
     let work = ticket.work.as_ref()?;
-    if !freed_in(ticket.status) || work.build_state != BuildState::Present {
+    if !freed_in(ticket.status) || work.build_state != BuildState::Present || ticket.repos.len() > 1
+    {
         return None;
     }
     ticket.worktree().map(PathBuf::from)
