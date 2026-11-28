@@ -9,6 +9,7 @@ import type { OverviewInReview } from "./OverviewInReview";
 import type { OverviewUsageLimit } from "./OverviewUsageLimit";
 import type { PlanSectionView } from "./PlanSectionView";
 import type { PlanningDid } from "./PlanningDid";
+import type { ReviewOutside } from "./ReviewOutside";
 import type { TicketReposSection } from "./TicketReposSection";
 
 /**
@@ -64,6 +65,11 @@ answered: OverviewAnswered | null,
  * or before it changed any ([`with_repos`]).
  */
 repos?: TicketReposSection | null, 
+/**
+ * In Review, a several-repo ticket without a home: "Not delivered: outside any repo" under its Repos (tuq 141,
+ * [`crate::view_models::review_page::outside`]); `None` when nothing is left outside ([`with_outside`]).
+ */
+outside?: ReviewOutside | null, 
 /**
  * "Attachments · 3"; "Attachments" with none.
  */

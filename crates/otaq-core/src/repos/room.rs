@@ -360,6 +360,132 @@ pub async fn ignore_in_home(
     Ok(())
 }
 
+/// The files a room without a home has at its root, outside every repo (141): "Not delivered: outside any repo" in
+/// Review. Nothing there is delivered; writing there isn't refused (an agent's scratch notes may sit there), so it is
+/// only listed. A room whose root is a repo (one repo, or a home) has none: there they are that repo's changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutsideFiles {
+    /// The first [`OUTSIDE_SHOWN`] files by path, relative to the root (`notes/sizes.txt`).
+    pub files: Vec<OutsideFile>,
+    /// How many more there are past those (at least: the walk stops at [`OUTSIDE_WALK`] entries).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl OutsideFiles {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+
+/// One file left outside every repo.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutsideFile {
+    /// Relative to the room's root, `/`-separated.
+    pub path: String,
+    /// Its lines, for a text file of at most [`OUTSIDE_READ_MAX`] bytes ("+64"); `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u32>,
+}
+
+/// How many files are listed by name; past it, "and 12 more files".
+pub const OUTSIDE_SHOWN: usize = 20;
+/// How many entries the walk reads at most, so a tool's cache never stalls Review.
+pub const OUTSIDE_WALK: usize = 5_000;
+/// The biggest file whose lines are counted.
+pub const OUTSIDE_READ_MAX: u64 = 1 << 20;
+
+/// Folders never listed, at any depth: dependency and build caches an agent's install or build leaves behind.
+const CACHE_FOLDERS: &[&str] = &["node_modules", "target", "__pycache__"];
+/// Files never listed at the root: an agent tool's own instructions or config (copies of `AGENTS.md`, `CLAUDE.md`),
+/// read from the folder a session starts in, not work.
+const TOOL_FILES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "GEMINI.md",
+    "opencode.json",
+    "opencode.jsonc",
+];
+
+/// The files at a room's root outside every repo's worktree (141), when the root is no repo; else none. Left out:
+/// anything hidden (`.claude/`, `.codex/`, `.DS_Store`) at any depth, [`CACHE_FOLDERS`], the root's [`TOOL_FILES`],
+/// empty folders, and what a symlink points at (the link itself is listed). Never fails: an unreadable folder is
+/// skipped.
+pub fn outside_files(room: &Room) -> OutsideFiles {
+    if room.root_is_repo() || !room.root.is_dir() {
+        return OutsideFiles::default();
+    }
+    let canonical = |p: &Path| crate::paths::canonical(p).unwrap_or_else(|_| p.to_path_buf());
+    let root = canonical(&room.root);
+    let worktrees: Vec<PathBuf> = room.repos.iter().map(|r| canonical(&r.worktree)).collect();
+    let mut found: Vec<String> = Vec::new();
+    let mut seen = 0usize;
+    let mut stack = vec![root.clone()];
+    'walk: while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > OUTSIDE_WALK {
+                break 'walk;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !CACHE_FOLDERS.contains(&name.as_ref()) && !worktrees.contains(&path) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if dir == root && TOOL_FILES.contains(&name.as_ref()) {
+                continue;
+            }
+            if let Ok(rel) = path.strip_prefix(&root) {
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    let more = u32::try_from(found.len().saturating_sub(OUTSIDE_SHOWN)).unwrap_or(u32::MAX);
+    found.truncate(OUTSIDE_SHOWN);
+    let files = found
+        .into_iter()
+        .map(|path| OutsideFile {
+            lines: text_lines(&root.join(&path)),
+            path,
+        })
+        .collect();
+    OutsideFiles { files, more }
+}
+
+/// A small text file's lines; `None` for a binary, big or unreadable one, or a symlink.
+fn text_lines(path: &Path) -> Option<u32> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > OUTSIDE_READ_MAX {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    let breaks = bytes.iter().filter(|b| **b == b'\n').count();
+    let lines = breaks + usize::from(bytes.last().is_some_and(|b| *b != b'\n'));
+    u32::try_from(lines).ok()
+}
+
 /// Removes a several-repo room's folder (`rooms/<PROJECT>/<KEY>/`) once its worktrees are gone, and its project's
 /// folder when that is empty then. A one-repo room is its worktree: nothing more to remove. Never fails.
 pub fn remove_room_folder(data: &DataDir, room: &Room) {
@@ -477,6 +603,98 @@ mod tests {
         assert_eq!(helper.root, at);
         assert_eq!(helper.repos[0].worktree, at);
         assert_eq!(helper.repos[1].worktree, at.join("services/api"));
+    }
+
+    fn room_at(root: &Path, repos: &[(&str, bool, PathBuf)]) -> Room {
+        Room {
+            root: root.to_path_buf(),
+            repos: repos
+                .iter()
+                .map(|(id, home, at)| RoomRepo {
+                    repo: repo(id, &format!("/code/{id}"), *home),
+                    worktree: at.clone(),
+                    row: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_room_without_a_home_lists_its_roots_files_outside_every_repo() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("SHOP-2");
+        let (b, f) = (root.join("backend"), root.join("frontend"));
+        for d in [&b, &f, &root.join("notes"), &root.join(".claude")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let room = room_at(&root, &[("b", false, b.clone()), ("f", false, f.clone())]);
+        assert!(outside_files(&room).is_empty(), "nothing left outside");
+
+        std::fs::write(b.join("users.ts"), "x\n").unwrap();
+        std::fs::write(f.join("Header.tsx"), "x\n").unwrap();
+        std::fs::write(root.join("notes.md"), "# Notes\nsizes\n").unwrap();
+        std::fs::write(root.join("notes/sizes.txt"), "a\nb\nc").unwrap();
+        std::fs::write(root.join("logo.png"), [0u8, 1, 2]).unwrap();
+        // Left out: hidden things, a tool's own files at the root, caches, empty folders.
+        std::fs::write(root.join(".claude/settings.local.json"), "{}").unwrap();
+        std::fs::write(root.join(".DS_Store"), "").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "copy\n").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/left-pad")).unwrap();
+        std::fs::write(root.join("node_modules/left-pad/index.js"), "").unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        // An AGENTS.md below the root is the agent's own work.
+        std::fs::write(root.join("notes/AGENTS.md"), "mine\n").unwrap();
+
+        let outside = outside_files(&room);
+        let listed: Vec<(&str, Option<u32>)> = outside
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.lines))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("logo.png", None),
+                ("notes.md", Some(2)),
+                ("notes/AGENTS.md", Some(1)),
+                ("notes/sizes.txt", Some(3)),
+            ]
+        );
+        assert_eq!(outside.more, 0);
+    }
+
+    #[test]
+    fn past_the_cap_the_rest_is_counted() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("SHOP-3");
+        let (b, f) = (root.join("backend"), root.join("frontend"));
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&f).unwrap();
+        for n in 0..OUTSIDE_SHOWN + 3 {
+            std::fs::write(root.join(format!("scratch-{n:02}.txt")), "x\n").unwrap();
+        }
+        let outside = outside_files(&room_at(&root, &[("b", false, b), ("f", false, f)]));
+        assert_eq!(outside.files.len(), OUTSIDE_SHOWN);
+        assert_eq!(outside.files[0].path, "scratch-00.txt");
+        assert_eq!(outside.more, 3);
+    }
+
+    #[test]
+    fn a_room_whose_root_is_a_repo_has_nothing_outside() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("SHOP-4");
+        std::fs::create_dir_all(root.join("backend")).unwrap();
+        std::fs::write(root.join("notes.md"), "x\n").unwrap();
+        let home = room_at(
+            &root,
+            &[
+                ("h", true, root.clone()),
+                ("b", false, root.join("backend")),
+            ],
+        );
+        assert!(outside_files(&home).is_empty(), "the home's changes");
+        let one = room_at(&root, &[("a", false, root.clone())]);
+        assert!(outside_files(&one).is_empty(), "the one repo's changes");
     }
 
     #[test]

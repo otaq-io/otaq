@@ -630,6 +630,7 @@ mod tests {
                     vec![file("src/Header.tsx", 70, 4)],
                 ),
             ],
+            outside: Default::default(),
         }
     }
 
@@ -682,6 +683,7 @@ mod tests {
         let nothing = TicketRepoChanges {
             key: "SHOP-40".parse::<TicketKey>().unwrap(),
             repos: Vec::new(),
+            outside: Default::default(),
         };
         assert_eq!(section(&t, &Facts { changed: &nothing }), None);
 

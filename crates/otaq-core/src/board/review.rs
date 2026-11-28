@@ -653,3 +653,34 @@ async fn followed(
             .to_owned(),
     ))
 }
+
+impl Board {
+    /// "Not delivered: outside any repo" (141): the files a ticket of a project without a home left in its room's
+    /// root, outside every repo ([`crate::repos::room::outside_files`]). None for a one-repo ticket or one with a
+    /// home (there they are the home's changes, 121), and none before its room exists. Read each time, never stored.
+    pub async fn left_outside(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<crate::repos::room::OutsideFiles, BoardError> {
+        if ticket.repos.len() < 2 {
+            return Ok(Default::default());
+        }
+        let project = self.project(ticket.key.project.as_str()).await?;
+        let room = crate::repos::room::ticket_room(
+            self.store.pool(),
+            self.data(),
+            &project,
+            &ticket.id,
+            &ticket.key.to_string(),
+        )
+        .await?;
+        if room.root_is_repo() {
+            return Ok(Default::default());
+        }
+        Ok(
+            tokio::task::spawn_blocking(move || crate::repos::room::outside_files(&room))
+                .await
+                .unwrap_or_default(),
+        )
+    }
+}

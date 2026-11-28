@@ -5878,6 +5878,32 @@
         "open"
       ]
     },
+    "OutsideFile": {
+      "kind": "struct",
+      "fields": {
+        "lines": {
+          "ty": "Option<u32>",
+          "omittable": true
+        },
+        "path": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "OutsideFiles": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<OutsideFile>",
+          "required": true
+        },
+        "more": {
+          "ty": "u32",
+          "omittable": true
+        }
+      }
+    },
     "OwnerLines": {
       "kind": "struct",
       "fields": {
@@ -11619,6 +11645,10 @@
         "key": {
           "ty": "TicketKey",
           "required": true
+        },
+        "outside": {
+          "ty": "OutsideFiles",
+          "omittable": true
         },
         "repos": {
           "ty": "Vec<RepoChanges>",

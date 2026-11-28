@@ -480,3 +480,60 @@
   color: var(--text-secondary);
   font-size: 12px;
 }
+
+/* "Not delivered: outside any repo" under the Repos (tuq 141, frame R-2): the rows read like the Repos rows. */
+.review-outside {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.review-outside-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--st-attn);
+}
+
+.review-outside-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-outside-file,
+.review-outside-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.review-outside-rows > :last-child {
+  border-bottom: 1px solid var(--border);
+}
+
+.review-outside-path {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.review-outside-lines {
+  color: var(--st-approved);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.review-outside-more {
+  font-size: 12px;
+}
+
+.review-outside-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}

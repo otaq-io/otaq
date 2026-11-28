@@ -200,6 +200,11 @@ pub async fn view(app: &App, params: ViewParams) -> Result<OverviewView, Request
             view,
             repos_vm::section(&ticket, &repos_vm::Facts { changed: &changed }),
         );
+        // In Review, without a home: what it left outside every repo (tuq 141).
+        view = vm::with_outside(
+            view,
+            otaq_view::view_models::review_page::outside(&ticket, &changed.outside),
+        );
     }
     // The question you answered here stays, quietly, while the agent works on it in this stage's run.
     if matches!(

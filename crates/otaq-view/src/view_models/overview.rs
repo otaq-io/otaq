@@ -312,6 +312,10 @@ pub struct OverviewView {
     /// or before it changed any ([`with_repos`]).
     #[ts(optional = nullable)]
     pub repos: Option<crate::view_models::ticket_repos::ReposSection>,
+    /// In Review, a several-repo ticket without a home: "Not delivered: outside any repo" under its Repos (tuq 141,
+    /// [`crate::view_models::review_page::outside`]); `None` when nothing is left outside ([`with_outside`]).
+    #[ts(optional = nullable)]
+    pub outside: Option<crate::view_models::review_page::OutsideSection>,
     /// "Attachments · 3"; "Attachments" with none.
     pub attachments_heading: String,
     pub attachments: Vec<AttachmentRow>,
@@ -364,6 +368,15 @@ pub fn with_repos(
     repos: Option<crate::view_models::ticket_repos::ReposSection>,
 ) -> OverviewView {
     view.repos = repos;
+    view
+}
+
+/// The view with Review's "Not delivered: outside any repo" (`None` keeps none).
+pub fn with_outside(
+    mut view: OverviewView,
+    outside: Option<crate::view_models::review_page::OutsideSection>,
+) -> OverviewView {
+    view.outside = outside;
     view
 }
 
@@ -453,6 +466,7 @@ pub fn view(
         in_review: in_review(status),
         answered: None,
         repos: None,
+        outside: None,
         click_to_edit: label_hint(DescriptionState::Reading, platform),
         editing: label_hint(DescriptionState::Editing, platform),
         placeholder: BLOCKS_HINT.to_owned(),

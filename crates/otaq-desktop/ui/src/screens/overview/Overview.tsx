@@ -33,6 +33,7 @@ import { openReport } from "../editor/reportOpener";
 import { BeforeYou } from "./BeforeYou";
 import { InReview } from "./InReview";
 import { Repos } from "./Repos";
+import { Outside } from "../review/Outside";
 import { ManualChecks } from "./ManualChecks";
 import { NeedsYou } from "./NeedsYou";
 import { PlanSection } from "./Plan";
@@ -260,6 +261,8 @@ export function OverviewTab({ ticket }: TicketProps) {
         )}
         {/* A several-repo ticket: the repos it changed, above what the agent did (D1-A, D3-A). */}
         {overview?.key === ticket && <Repos view={overview.repos} />}
+        {/* In Review without a home: what it left outside every repo (tuq 141, frame R-2). */}
+        {overview?.key === ticket && <Outside view={overview.outside} />}
         {inReview !== null && (
           <>
             <InReview ticket={ticket} view={inReview} />

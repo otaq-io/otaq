@@ -207,6 +207,13 @@ pub struct RepoChanges {
 pub struct TicketRepoChanges {
     pub key: TicketKey,
     pub repos: Vec<RepoChanges>,
+    /// Without a home, the files left in the room's root outside every repo (141, [`Board::left_outside`]); left
+    /// out when there are none.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::repos::room::OutsideFiles::is_empty"
+    )]
+    pub outside: crate::repos::room::OutsideFiles,
 }
 
 /// `files.read`: one file as it is (FTB-03).
@@ -579,9 +586,15 @@ impl Board {
                 changes,
             });
         }
+        // Unread, the repos still answer: the list is only a reminder.
+        let outside = self.left_outside(&ticket).await.unwrap_or_else(|e| {
+            tracing::warn!(key = %ticket.key, error = %e, "can't list the files outside the repos");
+            Default::default()
+        });
         Ok(TicketRepoChanges {
             key: ticket.key,
             repos,
+            outside,
         })
     }
 

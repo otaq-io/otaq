@@ -795,6 +795,67 @@ pub fn send_back_view(
     }
 }
 
+// ---- Not delivered: outside any repo (tuq 141; several-repos piece 13, frame R-2) ----
+
+/// The heading, as decision 141 words it (the page sets it in capitals).
+pub const OUTSIDE_HEADING: &str = "Not delivered: outside any repo";
+/// Under the list (frame R-2): why they aren't delivered, and the way to keep one, Send back with a comment.
+pub const OUTSIDE_NOTE: &str = "These sit in the ticket\u{2019}s starting folder, which belongs to no repo, so \
+                                Approve won\u{2019}t deliver them. To keep one, send the ticket back with a comment \
+                                saying which repo it goes in.";
+
+/// Review's "Not delivered: outside any repo": the files a several-repo ticket without a home left in its starting
+/// folder, outside every repo. Nothing to click: Send back stays the ticket's own button.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "ReviewOutside")]
+pub struct OutsideSection {
+    pub heading: String,
+    pub rows: Vec<OutsideRow>,
+    /// "and 12 more files", past the files listed by name.
+    pub more: Option<String>,
+    pub note: String,
+}
+
+/// One file: `notes/sizes.txt · +9`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "ReviewOutsideRow")]
+pub struct OutsideRow {
+    /// Relative to the starting folder.
+    pub path: String,
+    /// "+9" for a text file; `None` for a binary or big one.
+    pub lines: Option<String>,
+}
+
+/// The section, while the ticket waits in your check; `None` for a one-repo ticket, a home (those files are its
+/// changes), before Review, or when nothing is left outside (hidden when empty, 141).
+pub fn outside(
+    ticket: &Ticket,
+    outside: &otaq_core::repos::room::OutsideFiles,
+) -> Option<OutsideSection> {
+    use crate::view_models::ticket_repos::{self as repos, Phase};
+    if !repos::several(ticket) || repos::phase(ticket) != Phase::Review || outside.is_empty() {
+        return None;
+    }
+    let more = match outside.more {
+        0 => None,
+        1 => Some("and 1 more file".to_owned()),
+        n => Some(format!("and {n} more files")),
+    };
+    Some(OutsideSection {
+        heading: OUTSIDE_HEADING.to_owned(),
+        rows: outside
+            .files
+            .iter()
+            .map(|f| OutsideRow {
+                path: f.path.clone(),
+                lines: f.lines.map(|n| format!("+{n}")),
+            })
+            .collect(),
+        more,
+        note: OUTSIDE_NOTE.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use otaq_core::board::comments::Side;
@@ -1445,5 +1506,72 @@ mod tests {
             Some("Comment for Product spec (optional)")
         );
         assert_eq!(view.footnote, footnote);
+    }
+
+    /// "Not delivered: outside any repo" (141): listed in Review for a several-repo ticket, hidden when empty, before
+    /// Review and for a one-repo ticket.
+    #[test]
+    fn files_outside_every_repo_are_listed_in_review_only() {
+        use otaq_core::board::tickets::TicketRepoInfo;
+        use otaq_core::repos::room::{OutsideFile, OutsideFiles};
+        let several = |status| {
+            let mut t = ticket("SHOP-40", "Show the user’s avatar", status);
+            t.repos = ["backend", "frontend"]
+                .iter()
+                .map(|name| TicketRepoInfo {
+                    repo: format!("r-{name}"),
+                    name: (*name).into(),
+                    ..Default::default()
+                })
+                .collect();
+            t
+        };
+        let files = |more| OutsideFiles {
+            files: vec![
+                OutsideFile {
+                    path: "avatar-spec.md".into(),
+                    lines: Some(64),
+                },
+                OutsideFile {
+                    path: "logo.png".into(),
+                    lines: None,
+                },
+            ],
+            more,
+        };
+
+        let view = outside(&several(Status::WaitingForYou), &files(0)).expect("in Review");
+        assert_eq!(view.heading, "Not delivered: outside any repo");
+        assert_eq!(
+            view.rows,
+            [
+                OutsideRow {
+                    path: "avatar-spec.md".into(),
+                    lines: Some("+64".into())
+                },
+                OutsideRow {
+                    path: "logo.png".into(),
+                    lines: None
+                },
+            ]
+        );
+        assert_eq!(view.more, None);
+        assert!(view.note.contains("send the ticket back with a comment"));
+        let past = outside(&several(Status::WaitingForYou), &files(12)).unwrap();
+        assert_eq!(past.more.as_deref(), Some("and 12 more files"));
+        let one = outside(&several(Status::WaitingForYou), &files(1)).unwrap();
+        assert_eq!(one.more.as_deref(), Some("and 1 more file"));
+
+        assert_eq!(
+            outside(&several(Status::WaitingForYou), &OutsideFiles::default()),
+            None,
+            "hidden when empty"
+        );
+        assert_eq!(
+            outside(&several(Status::Working), &files(0)),
+            None,
+            "Review only"
+        );
+        assert_eq!(outside(&review_ticket(), &files(0)), None, "one repo");
     }
 }

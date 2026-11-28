@@ -437,3 +437,71 @@ async fn a_helper_writing_in_one_repo_tags_that_repos_files() {
     assert!(back.files.iter().all(|e| e.tags.is_empty()));
     w.review.close("SHOP-1", true, &me()).await.unwrap();
 }
+
+/// "Not delivered: outside any repo" (141, piece 13): a two-repo room without a home lists `notes.md` at its root,
+/// and nothing once it's gone; a tool's hidden folder there is never listed.
+#[tokio::test]
+async fn files_left_outside_every_repo_are_listed_without_a_home() {
+    let world = world().await;
+    let w = &world.w;
+    let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    world.project(&backend, &[&frontend]).await;
+    let t = w.create("SHOP", "Show the user's avatar").await;
+    let t = world.start(&t).await;
+    let (backend_wt, _) = repo(&t, "backend");
+    let root = backend_wt.parent().unwrap().to_path_buf();
+
+    let none = w.board.files_repos("SHOP-1").await.unwrap();
+    assert!(none.outside.is_empty(), "{none:?}");
+
+    std::fs::write(root.join("notes.md"), "# Avatar\nsizes\n").unwrap();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(root.join(".claude/settings.local.json"), "{}").unwrap();
+    commit(&backend_wt, "avatar.ts", "export const avatar = 1;\n");
+    let changed = w.board.files_repos("SHOP-1").await.unwrap();
+    let outside: Vec<(&str, Option<u32>)> = changed
+        .outside
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.lines))
+        .collect();
+    assert_eq!(outside, [("notes.md", Some(2))]);
+    assert_eq!(changed.repos.len(), 1, "the repos are as before");
+
+    std::fs::remove_file(root.join("notes.md")).unwrap();
+    let gone = w.board.files_repos("SHOP-1").await.unwrap();
+    assert!(gone.outside.is_empty(), "{gone:?}");
+
+    w.review.close("SHOP-1", true, &me()).await.unwrap();
+}
+
+/// With a home (121, 141) a file at the room's root is the home's change, and nothing is outside.
+#[tokio::test]
+async fn with_a_home_a_root_file_is_the_homes_change() {
+    let world = world().await;
+    let w = &world.w;
+    let home = w.repos.repo("shop", 1);
+    let backend = w.repos.repo("shop/backend", 1);
+    let project = world.project(&home, &[&backend]).await;
+    sqlx::query("UPDATE project_repos SET home = TRUE WHERE project_id = ? AND name = 'shop'")
+        .bind(&project)
+        .execute(w.board.store().pool())
+        .await
+        .unwrap();
+    let t = w.create("SHOP", "Document the avatar").await;
+    let t = world.start(&t).await;
+    let (root, _) = repo(&t, "shop");
+
+    std::fs::write(root.join("notes.md"), "# Avatar\n").unwrap();
+    let changed = w.board.files_repos("SHOP-1").await.unwrap();
+    assert!(changed.outside.is_empty(), "{changed:?}");
+    let listed: Vec<(&str, bool, Vec<&str>)> = changed
+        .repos
+        .iter()
+        .map(|r| (r.name.as_str(), r.home, paths(&r.changes)))
+        .collect();
+    assert_eq!(listed, [("shop", true, vec!["notes.md"])]);
+
+    w.review.close("SHOP-1", true, &me()).await.unwrap();
+}
