@@ -60,6 +60,11 @@ pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub add_repo: Option<AddRepoButton>,
+    /// With several repos: Repos → Shared docs, where the project's shared docs live (134; frames S-1, E2-A5), from
+    /// [`super::repos_guide::shared_docs`]. `None` for one repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shared_docs: Option<super::repos_guide::SharedDocsView>,
 }
 
 /// The section list's words, in the page's order. A repo's page is listed by the repo's name.
@@ -103,6 +108,7 @@ pub fn view(input: &ProjectInputs) -> View {
         app_settings: APP_SETTINGS_LINE.to_owned(),
         page,
         add_repo: (input.info.repos.len() <= 1).then(|| add_repo(ADD_A_REPO, ADD_A_REPO_HINT)),
+        shared_docs: None,
     }
 }
 

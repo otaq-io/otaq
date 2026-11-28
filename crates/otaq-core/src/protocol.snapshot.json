@@ -2473,6 +2473,13 @@
         }
       }
     },
+    "EmptySetting": {
+      "kind": "enum",
+      "variants": {
+        "app": {},
+        "setup_command": {}
+      }
+    },
     "EntryKind": {
       "kind": "enum",
       "variants": {
@@ -4267,6 +4274,81 @@
         "tool_unavailable"
       ]
     },
+    "HomeFiles": {
+      "kind": "struct",
+      "fields": {
+        "agents_block": {
+          "ty": "Vec<String>",
+          "required": true
+        },
+        "claude": {
+          "ty": "String",
+          "required": true
+        },
+        "ignore": {
+          "ty": "Vec<String>",
+          "required": true
+        }
+      }
+    },
+    "HomeOffer": {
+      "kind": "enum",
+      "attrs": [
+        "tag=kind"
+      ],
+      "variants": {
+        "already_the_home": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "files_in_the_way": {
+          "fields": {
+            "files": {
+              "ty": "Vec<String>",
+              "required": true
+            },
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "folder_is_repo": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "offered": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "one_repo": {},
+        "other_repos": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            },
+            "others": {
+              "ty": "Vec<String>",
+              "required": true
+            }
+          }
+        },
+        "separate_folders": {}
+      }
+    },
     "HookChanges": {
       "kind": "struct",
       "fields": {
@@ -5581,6 +5663,19 @@
           "required": true
         },
         "title": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "NoHomeParams": {
+      "kind": "struct",
+      "fields": {
+        "no_home": {
+          "ty": "bool",
+          "required": true
+        },
+        "project": {
           "ty": "String",
           "required": true
         }
@@ -8045,6 +8140,9 @@
         "sessions": {
           "newtype": "Vec<SessionInfo>"
         },
+        "shared_docs": {
+          "newtype": "SharedDocs"
+        },
         "skill_write": {
           "newtype": "SkillWrite"
         },
@@ -8483,7 +8581,13 @@
         "project.branches": {
           "newtype": "ProjectParams"
         },
+        "project.home_make": {
+          "newtype": "ProjectParams"
+        },
         "project.list": {},
+        "project.no_home": {
+          "newtype": "NoHomeParams"
+        },
         "project.pr_provider": {
           "newtype": "ProjectParams"
         },
@@ -8504,6 +8608,9 @@
         },
         "project.repos_inside": {
           "newtype": "PathParams"
+        },
+        "project.shared_docs": {
+          "newtype": "ProjectParams"
         },
         "project.update": {
           "newtype": "ProjectUpdateParams"
@@ -9976,6 +10083,57 @@
         }
       }
     },
+    "SharedDocs": {
+      "kind": "struct",
+      "fields": {
+        "answer": {
+          "ty": "SharedDocsAnswer",
+          "required": true
+        },
+        "offer": {
+          "ty": "HomeOffer",
+          "required": true
+        },
+        "still_empty": {
+          "ty": "Vec<StillEmpty>",
+          "required": true
+        },
+        "writes": {
+          "ty": "Option<HomeFiles>",
+          "omittable": true
+        }
+      }
+    },
+    "SharedDocsAnswer": {
+      "kind": "enum",
+      "attrs": [
+        "tag=kind"
+      ],
+      "variants": {
+        "home": {
+          "fields": {
+            "made_by_otaq": {
+              "ty": "bool",
+              "required": true
+            },
+            "name": {
+              "ty": "String",
+              "required": true
+            },
+            "remote": {
+              "ty": "bool",
+              "required": true
+            },
+            "repo": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "no_home": {},
+        "undecided": {}
+      }
+    },
     "ShellOpenParams": {
       "kind": "struct",
       "fields": {
@@ -10580,6 +10738,23 @@
         "resources": {},
         "skill_copy": {},
         "worktree": {}
+      }
+    },
+    "StillEmpty": {
+      "kind": "struct",
+      "fields": {
+        "empty": {
+          "ty": "Vec<EmptySetting>",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
       }
     },
     "StopCause": {

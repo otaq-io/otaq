@@ -109,6 +109,7 @@ pub mod queue;
 pub mod quit;
 pub mod recovery;
 pub mod report_view;
+pub mod repos_guide;
 pub mod restart;
 pub mod review_page;
 pub mod run;

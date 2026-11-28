@@ -6,11 +6,13 @@
 // change answers with the fresh page.
 import { useState } from "react";
 
+import { openOverlay } from "../../app/overlays";
 import { Button, ConfirmDialog } from "../../components";
 import type { ProjectSettingsView } from "../../generated/ProjectSettingsView";
 import type { RemoveRepoDialog } from "../../generated/RemoveRepoDialog";
 import type { SettingsAddRepo } from "../../generated/SettingsAddRepo";
 import type { SettingsSection } from "../../generated/SettingsSection";
+import type { SharedDocsView } from "../../generated/SharedDocsView";
 import { asRequestError } from "../../service";
 import { pickFolder, request } from "../../tauri";
 import { Icon } from "../../theme/Icon";
@@ -21,8 +23,14 @@ export interface RepoActionsProps {
   onView: (view: ProjectSettingsView) => void;
 }
 
-/** Add repo (or "Add a repo…"): the folder picker, then the service's check; a refused folder says why under it. */
-export function AddRepo({ project, add, onView }: RepoActionsProps & { add: SettingsAddRepo }) {
+/** Add repo (or "Add a repo…"): the folder picker, then the service's check; a refused folder says why under it.
+ * `guideAfter`: the repo added is the second, so the setup guide follows (134). */
+export function AddRepo({
+  project,
+  add,
+  onView,
+  guideAfter = false,
+}: RepoActionsProps & { add: SettingsAddRepo; guideAfter?: boolean }) {
   const [problem, setProblem] = useState<string | null>(null);
   const pick = () => {
     void pickFolder(add.picker_title).then((path) => {
@@ -31,6 +39,7 @@ export function AddRepo({ project, add, onView }: RepoActionsProps & { add: Sett
         (fresh) => {
           setProblem(null);
           onView(fresh as ProjectSettingsView);
+          if (guideAfter) openOverlay("repos_guide", { project, from: "added" });
         },
         (e: unknown) => {
           setProblem(asRequestError(e).message);
@@ -51,12 +60,43 @@ export function AddRepo({ project, add, onView }: RepoActionsProps & { add: Sett
   );
 }
 
-/** The Repos card: its title and line, the list, then Add repo. */
+/** Repos → Shared docs (134; frames S-1, E1-B3, E2-A5, E2-A6): where the shared docs live, with Choose… or Change…,
+ * and without a home the line that MCP servers and hooks for every agent go in one; each link opens the guide. */
+export function SharedDocs({ project, docs }: { project: string; docs: SharedDocsView }) {
+  const guide = () => {
+    openOverlay("repos_guide", { project, from: "settings" });
+  };
+  return (
+    <div className="project-settings-shared-docs" role="group" aria-label={docs.title}>
+      <div className="project-settings-shared-docs-head">
+        <h4 className="project-settings-shared-docs-title">{docs.title}</h4>
+        <button type="button" className="settings-link" onClick={guide}>
+          {docs.action}
+        </button>
+      </div>
+      <p className="project-settings-shared-docs-text">
+        <span>{docs.text}</span>
+        {docs.detail !== null && <span className="project-settings-shared-docs-detail">{docs.detail}</span>}
+      </p>
+      {docs.home_note !== null && (
+        <p className="project-settings-shared-docs-note">
+          {docs.home_note.text}{" "}
+          <button type="button" className="settings-link" onClick={guide}>
+            {docs.home_note.link}
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The Repos card: its title and line, the list, then Add repo and Shared docs. */
 export function ReposCard({
   project,
   section,
   onView,
-}: RepoActionsProps & { section: SettingsSection<string> }) {
+  sharedDocs,
+}: RepoActionsProps & { section: SettingsSection<string>; sharedDocs?: SharedDocsView }) {
   const control = section.rows[0]?.control;
   const [refused, setRefused] = useState<{ repo: string; message: string } | null>(null);
   const [asking, setAsking] = useState<RemoveRepoDialog | null>(null);
@@ -139,6 +179,7 @@ export function ReposCard({
         </tbody>
       </table>
       <AddRepo project={project} add={control.add} onView={onView} />
+      {sharedDocs !== undefined && <SharedDocs project={project} docs={sharedDocs} />}
       {asking !== null && (
         <ConfirmDialog
           title={asking.title}

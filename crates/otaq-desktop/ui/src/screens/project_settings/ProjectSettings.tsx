@@ -206,10 +206,17 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
             return (
               <div key={`${project}-${id}`} className="project-settings-card" data-section={id}>
                 {Component !== null && <Component project={project} />}
-                {section === "repos" && own && <ReposCard project={project} section={own} onView={setView} />}
+                {section === "repos" && own && (
+                  <ReposCard
+                    project={project}
+                    section={own}
+                    onView={setView}
+                    sharedDocs={shown.shared_docs}
+                  />
+                )}
                 {section === "repo" && own && <Section section={own} />}
                 {id === "repository" && shown.add_repo !== undefined && (
-                  <AddRepo project={project} add={shown.add_repo} onView={setView} />
+                  <AddRepo project={project} add={shown.add_repo} onView={setView} guideAfter />
                 )}
               </div>
             );
