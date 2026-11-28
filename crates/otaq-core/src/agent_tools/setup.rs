@@ -165,6 +165,18 @@ impl Trust {
         }
     }
 
+    /// Whether `tool` trusts a project repo's checkout (tuq 139, [`super::AgentTool::trusts_folder`]), off the async
+    /// threads: true for a tool that keeps no folder trust (OpenCode); false before the registry is set.
+    pub async fn trusts(&self, tool: Tool, repo: &std::path::Path) -> bool {
+        let Some(adapters) = self.inner.adapters.get() else {
+            return false;
+        };
+        let (adapters, repo) = (adapters.clone(), repo.to_path_buf());
+        tokio::task::spawn_blocking(move || adapters.get(tool).trusts_folder(&repo).unwrap_or(true))
+            .await
+            .unwrap_or(false)
+    }
+
     /// The projects whose latest attempt failed, by key, then tool.
     pub fn failed(&self) -> Vec<TrustFailure> {
         self.inner

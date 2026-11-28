@@ -934,6 +934,11 @@ pub enum Request {
     /// Answered with [`Reply::Ok`]; from outside an agent session it changes nothing.
     #[serde(rename = "hook")]
     Hook(HookParams),
+    /// The caller's ticket session's repos for `otaq hook-dispatch` (tuq 139): each repo's folder in the room, whether
+    /// it is the home, and whether its checkout is trusted in `tool`. Empty for a one-repo room and for any caller that
+    /// isn't a ticket's agent or checker session. Answered with [`Reply::HookRepos`].
+    #[serde(rename = "hook.repos")]
+    HookRepos(HookReposParams),
 
     // Run (RUN-01, RUN-04): the project's run command in a ticket's worktree.
     /// Starts an app's Run of the ticket; refused without a run command (`no_run_command`) or a worktree
@@ -1298,6 +1303,33 @@ pub struct HookParams {
     /// (d0063, d0068). The service still tells sessions apart by their processes (CLI-01).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+}
+
+/// `hook.repos` (tuq 139): the tool whose trust decides which repos' hooks may run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookReposParams {
+    pub tool: Tool,
+}
+
+/// The repos of a several-repo ticket session, as `otaq hook-dispatch` routes hooks by them (tuq 139).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRepoMap {
+    #[serde(default)]
+    pub repos: Vec<HookRepo>,
+}
+
+/// One repo of the session's room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRepo {
+    pub name: String,
+    /// The repo's worktree in the room.
+    pub folder: String,
+    /// The home (121): the folder the session starts in, whose hooks the tool runs itself.
+    #[serde(default)]
+    pub home: bool,
+    /// The user's checkout of the repo is trusted in the tool (a worktree is trusted through its repo).
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// `agents.models`, `agents.models_refresh` and `agents.models_retry`: whose list.
@@ -2340,6 +2372,7 @@ impl Request {
             Self::AppFocus(_) => "app.focus",
             Self::SessionBeforeRestart(_) => "session.before_restart",
             Self::Hook(_) => "hook",
+            Self::HookRepos(_) => "hook.repos",
             Self::RunStart(_) => "run.start",
             Self::RunStop(_) => "run.stop",
             Self::RunRestart(_) => "run.restart",
@@ -2476,6 +2509,8 @@ pub enum Reply {
     Delivery(Delivery),
     /// The answer to `session.unsent`: the input line holds unsent text.
     Unsent(bool),
+    /// The answer to `hook.repos`: the session's repos, none outside a several-repo ticket session.
+    HookRepos(HookRepoMap),
     History(Vec<HistoryEvent>),
     Prime(Box<PrimeContext>),
     PrimeValidate(Box<crate::prime::ValidatePrime>),

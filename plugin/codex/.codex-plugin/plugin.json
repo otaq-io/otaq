@@ -7,7 +7,7 @@
   },
   "license": "FSL-1.1-MIT",
   "hooks": {
-    "description": "Otaq agent signals: each hook passes its JSON to `otaq hook --tool codex <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed). The command lines stay fixed: Codex trusts each hook by a hash of its config.",
+    "description": "Otaq agent signals: each hook passes its JSON to `otaq hook --tool codex <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed). PreToolUse runs `otaq hook-dispatch --tool codex PreToolUse`, which runs each repo's own hooks in a session started above several repos and does nothing anywhere else. The command lines stay fixed: Codex trusts each hook by a hash of its config.",
     "hooks": {
       "SessionStart": [
         {
@@ -60,6 +60,17 @@
               "type": "command",
               "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool codex UserPromptSubmit",
               "timeout": 10
+            }
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook-dispatch --tool codex PreToolUse",
+              "timeout": 600
             }
           ]
         }

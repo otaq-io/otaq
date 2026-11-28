@@ -18,6 +18,7 @@ mod fixes;
 mod flow;
 mod helpers;
 mod hook;
+mod hook_dispatch;
 mod install_local;
 mod limit;
 mod m24_example;

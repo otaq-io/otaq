@@ -4308,6 +4308,42 @@
         }
       }
     },
+    "HookRepo": {
+      "kind": "struct",
+      "fields": {
+        "folder": {
+          "ty": "String",
+          "required": true
+        },
+        "home": {
+          "ty": "bool"
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "trusted": {
+          "ty": "bool"
+        }
+      }
+    },
+    "HookRepoMap": {
+      "kind": "struct",
+      "fields": {
+        "repos": {
+          "ty": "Vec<HookRepo>"
+        }
+      }
+    },
+    "HookReposParams": {
+      "kind": "struct",
+      "fields": {
+        "tool": {
+          "ty": "crate::agent_tools::Tool",
+          "required": true
+        }
+      }
+    },
     "HumanAnswer": {
       "kind": "struct",
       "fields": {
@@ -7875,6 +7911,9 @@
         "history": {
           "newtype": "Vec<HistoryEvent>"
         },
+        "hook_repos": {
+          "newtype": "HookRepoMap"
+        },
         "human_answers": {
           "newtype": "Vec<HumanAnswer>"
         },
@@ -8456,6 +8495,9 @@
         "hints.seen": {},
         "hook": {
           "newtype": "HookParams"
+        },
+        "hook.repos": {
+          "newtype": "HookReposParams"
         },
         "limits.resume_tool": {
           "newtype": "ToolParams"

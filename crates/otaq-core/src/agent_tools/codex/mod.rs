@@ -293,6 +293,10 @@ impl AgentTool for Codex {
         setup::record_project(&self.context, repo)
     }
 
+    fn trusts_folder(&self, repo: &Path) -> Option<bool> {
+        Some(!self.context.held_back && setup::trusts_project(&self.context, repo))
+    }
+
     fn set_up_tool(&self) -> BoxFuture<'_, SetupReport> {
         if self.context.held_back {
             return Box::pin(std::future::ready(SetupReport::default()));

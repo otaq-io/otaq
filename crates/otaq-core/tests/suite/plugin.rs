@@ -106,6 +106,10 @@ fn every_hook_runs_an_accepted_otaq_hook_event() {
     let events = hooks["hooks"].as_object().expect("hooks object");
     let mut wired: Vec<HookEvent> = Vec::new();
     for (event, groups) in events {
+        // The dispatcher's events (tuq 139) are checked by `the_dispatcher_runs_on_tool_use_events`.
+        if DISPATCH_EVENTS.contains(&event.as_str()) {
+            continue;
+        }
         let parsed: HookEvent = event
             .parse()
             .unwrap_or_else(|_| panic!("{event} isn't an event `hook` accepts"));
@@ -134,6 +138,72 @@ fn every_hook_runs_an_accepted_otaq_hook_event() {
         wired,
         HookEvent::ALL,
         "Notification, Stop, StopFailure, UserPromptSubmit, SessionStart"
+    );
+}
+
+/// Claude Code's events the dispatcher runs on (tuq 139).
+const DISPATCH_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
+
+/// Each plugin's hook file names the dispatcher (tuq 139, several-repos piece 8): `otaq hook-dispatch --tool <tool>
+/// <event>` on the tool-use events, beside the observing `otaq hook`, a no-op without the command installed, with a
+/// limit long enough for the repos' own hooks behind it.
+#[test]
+fn the_dispatcher_runs_on_tool_use_events() {
+    let claude = json(&plugin().join("claude").join("hooks").join("hooks.json"));
+    let copilot = json(&plugin().join("copilot").join("hooks").join("hooks.json"));
+    let codex = json(
+        &plugin()
+            .join("codex")
+            .join(".codex-plugin")
+            .join("plugin.json"),
+    );
+    let cases = [
+        (Tool::Claude, &claude["hooks"], &DISPATCH_EVENTS[..]),
+        (
+            Tool::Copilot,
+            &copilot["hooks"],
+            &["preToolUse", "postToolUse"][..],
+        ),
+        (Tool::Codex, &codex["hooks"]["hooks"], &["PreToolUse"][..]),
+    ];
+    for (tool, hooks, events) in cases {
+        let mut dispatching: Vec<&str> = hooks
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, groups)| groups.to_string().contains(" hook-dispatch "))
+            .map(|(event, _)| event.as_str())
+            .collect();
+        dispatching.sort_unstable();
+        let mut expected = events.to_vec();
+        expected.sort_unstable();
+        assert_eq!(dispatching, expected, "{tool}");
+        for event in events {
+            let groups = hooks[event].as_array().unwrap();
+            assert_eq!(groups.len(), 1, "{tool} {event}");
+            let hook = &groups[0]["hooks"][0];
+            assert_eq!(hook["type"], "command");
+            assert_eq!(
+                hook["command"],
+                format!(
+                    "command -v {c} >/dev/null 2>&1 || exit 0; {c} hook-dispatch --tool {} {event}",
+                    tool.as_str(),
+                    c = naming::COMMAND_NAME
+                ),
+                "{tool} {event}"
+            );
+            assert!(hook["timeout"].as_u64().unwrap() >= 60, "{tool} {event}");
+            assert!(
+                groups[0].get("matcher").is_none(),
+                "every tool use, {tool} {event}"
+            );
+        }
+    }
+    let opencode =
+        std::fs::read_to_string(plugin().join("opencode").join("repo-hooks.js")).unwrap();
+    assert!(
+        opencode.contains(r#"["hook-dispatch", "--tool", "opencode", "--repos"]"#),
+        "{opencode}"
     );
 }
 

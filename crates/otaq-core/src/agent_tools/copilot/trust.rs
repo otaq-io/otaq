@@ -188,6 +188,28 @@ fn wait_for_lock(target: &Path) -> Result<(), TrustError> {
     Ok(())
 }
 
+/// Whether `trustedFolders` holds the repo or a folder above it (Copilot trusts a trusted folder's subfolders), read
+/// only (tuq 139). False without Copilot's home or a readable file.
+pub(super) fn trusts_folder(context: &CopilotContext, repo: &Path) -> bool {
+    let Some(home) = context.copilot_home.as_deref() else {
+        return false;
+    };
+    let Ok(Some(bytes)) = read_if_exists(&config_file(home)) else {
+        return false;
+    };
+    let Ok((_, config)) = parse_bytes(&bytes) else {
+        return false;
+    };
+    let repo = PathBuf::from(trust_key(repo));
+    config
+        .get(TRUSTED_FOLDERS)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|folder| repo.starts_with(trust_key(Path::new(folder))))
+}
+
 /// Whether the file at `target` trusts `key`. A missing file trusts nothing.
 fn is_trusted(target: &Path, key: &str) -> Result<bool, TrustError> {
     let Some(bytes) = read_if_exists(target)? else {

@@ -254,6 +254,10 @@ impl AgentTool for Copilot {
         trust::record_project(&self.context, repo)
     }
 
+    fn trusts_folder(&self, repo: &Path) -> Option<bool> {
+        Some(trust::trusts_folder(&self.context, repo))
+    }
+
     fn set_up_tool(&self) -> BoxFuture<'_, SetupReport> {
         Box::pin(std::future::ready(trust::set_up_tool()))
     }
