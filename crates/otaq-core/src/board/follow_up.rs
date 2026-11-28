@@ -113,6 +113,19 @@ pub fn body(
     pr_url: Option<&str>,
     feedback: Option<&PrFeedback>,
 ) -> String {
+    body_read_at(key, repo, branch, pr_url, feedback, None)
+}
+
+/// [`body`], saying when the comments were read (`read_at`, "29 Nov 2026 at 3:05 pm"): they are a snapshot taken when
+/// Follow up was pressed, and comments made on the PR later aren't in it.
+pub fn body_read_at(
+    key: &str,
+    repo: &str,
+    branch: &str,
+    pr_url: Option<&str>,
+    feedback: Option<&PrFeedback>,
+    read_at: Option<&str>,
+) -> String {
     let pr = match feedback {
         Some(f) => format!("PR #{}", f.number),
         None => "Its PR".to_owned(),
@@ -141,6 +154,9 @@ pub fn body(
         feedback.number,
         comments.len()
     ));
+    if let Some(at) = read_at {
+        out.push_str(&read_line(at));
+    }
     if let Some(note) = &feedback.note {
         out.push_str(note);
         out.push('\n');
@@ -151,6 +167,22 @@ pub fn body(
         out.push_str(&comment_line(feedback.number, comment));
     }
     out
+}
+
+/// "Read from the PR on 29 Nov 2026 at 3:05 pm; comments made there later aren't here.", its own paragraph.
+pub fn read_line(at: &str) -> String {
+    format!("Read from the PR on {at}; comments made there later aren\u{2019}t here.\n\n")
+}
+
+/// "29 Nov 2026 at 3:05 pm", local time: when a follow-up read its PR's comments.
+pub fn read_at(at_ms: i64) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let t = crate::local_time::local(at_ms)?;
+    let month = MONTHS.get(usize::try_from(t.month).ok()?.checked_sub(1)?)?;
+    let clock = super::ticket_comments::clock(at_ms)?;
+    Some(format!("{} {month} {} at {clock}", t.day, t.year))
 }
 
 /// `- **aylin** on `src/Header.tsx:42`: Use the design system's Avatar.`, the text's further lines indented under it.
@@ -213,16 +245,19 @@ impl Board {
             Some(number) => Some(self.feedback_of(Path::new(&row.path), number, path).await?),
             None => None,
         };
+        // Read once, now: the ticket says when, since later comments on the PR aren't in it.
+        let read = read_at(crate::store::now_ms());
         let key = ticket.key.to_string();
         let input = NewTicketInput {
             project: ticket.key.project.to_string(),
             title: title(&key, &row.name),
-            body: body(
+            body: body_read_at(
                 &key,
                 &row.name,
                 &branch,
                 row.pr_url.as_deref(),
                 feedback.as_ref(),
+                read.as_deref(),
             ),
             plan: String::new(),
             priority: None,
@@ -287,6 +322,38 @@ mod tests {
             title("SHOP-40", "frontend"),
             "Follow up on SHOP-40 in frontend"
         );
+    }
+
+    /// The comments are read once, when Follow up is pressed: the ticket says when, under their heading.
+    #[test]
+    fn the_body_says_when_the_comments_were_read() {
+        let feedback = PrFeedback {
+            number: 31,
+            comments: vec![PrComment {
+                file: None,
+                line: None,
+                author: "aylin".into(),
+                text: "Use the Avatar.".into(),
+            }],
+            note: None,
+        };
+        let text = body_read_at(
+            "SHOP-40",
+            "frontend",
+            "b",
+            None,
+            Some(&feedback),
+            Some("29 Nov 2026 at 3:05 pm"),
+        );
+        assert!(
+            text.contains(
+                "## Review comments from PR #31 \u{b7} 1\n\nRead from the PR on 29 Nov 2026 at 3:05 pm; comments \
+                 made there later aren\u{2019}t here.\n\n- **aylin** on PR #31: Use the Avatar.\n"
+            ),
+            "{text}"
+        );
+        let at = read_at(crate::store::now_ms()).unwrap();
+        assert!(at.contains(" at ") && at.ends_with('m'), "{at}");
     }
 
     /// Comments that couldn't be read say why; none left open says so, and the ticket asks only to pick up.
