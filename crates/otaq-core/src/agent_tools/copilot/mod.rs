@@ -209,6 +209,14 @@ impl AgentTool for Copilot {
         launch::launch(&self.context, request)
     }
 
+    fn add_repo_servers(
+        &self,
+        plan: &mut LaunchPlan,
+        servers: &[crate::repos::config::RepoServer],
+    ) {
+        launch::add_repo_servers(&mut plan.args, servers);
+    }
+
     fn unavailable(&self) -> Option<LaunchError> {
         launch::unavailable(&self.context)
     }

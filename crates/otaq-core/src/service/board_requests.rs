@@ -1791,6 +1791,17 @@ pub(super) async fn handle(
                 Err(e) => Err(e),
             }
         }),
+        Request::ProjectRepoMcpServerSet(p) => boxed(move || async move {
+            let project = board.project(&p.project).await?;
+            if !project.repos.iter().any(|r| r.id == p.repo) {
+                return Err(BoardError::NotFound(format!(
+                    "{} has no repo {}",
+                    p.project, p.repo
+                )));
+            }
+            crate::repos::config::set_on(board.store().pool(), &p.repo, &p.server, p.on).await?;
+            project_settings(board, &p.project).await
+        }),
         Request::ProjectRepoSettingsSet(p) => boxed(move || async move {
             board
                 .save_settings_in_repo(&p.project, &p.repo, &p.settings)
@@ -1936,6 +1947,15 @@ async fn project_settings(board: &Board, project: &str) -> Result<Reply, BoardEr
                 repo: crate::repos::RepoInfo::from(repo),
                 settings: board.settings_in_repo(project, &repo.id).await?,
                 problems: board.setting_problems_in_repo(project, &repo.id).await?,
+                mcp_servers: crate::repos::config::listed(repo)
+                    .into_iter()
+                    .map(|l| crate::protocol::RepoMcpServer {
+                        server: l.server,
+                        name: l.name,
+                        sources: l.sources,
+                        on: l.on,
+                    })
+                    .collect(),
             });
         }
     }

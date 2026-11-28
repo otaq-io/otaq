@@ -116,6 +116,40 @@ pub(super) fn launch(
     })
 }
 
+/// A several-repo room's MCP servers (tuq 140, [`crate::repos::config`]) added to the config content a launch already
+/// passes (`OPENCODE_CONFIG_CONTENT`): `mcp.<name>` each, as the repo's `opencode.json` has it, with `cwd` its repo's
+/// folder for one OpenCode starts (OpenCode honours it, the probe, M1). The user's and the home's own servers load as
+/// they do.
+pub(super) fn add_repo_servers(
+    env: &mut [(String, String)],
+    servers: &[crate::repos::config::RepoServer],
+) {
+    if servers.is_empty() {
+        return;
+    }
+    let Some((_, content)) = env.iter_mut().find(|(name, _)| name == CONFIG_CONTENT) else {
+        return;
+    };
+    let Ok(mut config) = serde_json::from_str::<Value>(content) else {
+        return;
+    };
+    let Some(mcp) = config
+        .as_object_mut()
+        .map(|c| c.entry("mcp").or_insert_with(|| json!({})))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for server in servers {
+        let mut entry = server.entry.clone();
+        if server.local {
+            entry.insert("cwd".to_owned(), server.folder.display().to_string().into());
+        }
+        mcp.insert(server.name.clone(), Value::Object(entry));
+    }
+    *content = config.to_string();
+}
+
 /// Launches can be built once Otaq's plugin folder (its OpenCode plugin) was found.
 pub(super) fn unavailable(context: &OpenCodeContext) -> Option<LaunchError> {
     context.tool.launch.is_none().then(plugin_missing)
@@ -584,5 +618,63 @@ mod tests {
                 .display()
                 .to_string()])
         );
+    }
+
+    /// tuq 140: a two-repo room's servers go in the config content as `mcp.<repo>-<name>`, both `db`s kept and the one
+    /// switched off left out, each started in its repo (`cwd`, which OpenCode honours); the rest of the config as it
+    /// was.
+    #[test]
+    fn a_two_repo_rooms_servers_start_in_their_repos() {
+        use crate::agent_tools::AgentTool;
+        use crate::agent_tools::test_support::{servers, two_repo_room};
+        let dir = tempfile::tempdir().unwrap();
+        let room = two_repo_room(dir.path());
+        let adapter = adapter();
+        let before = adapter
+            .launch(&request(LaunchRole::TicketAgent, None))
+            .unwrap();
+        let mut plan = before.clone();
+        adapter.add_repo_servers(
+            &mut plan,
+            &servers(crate::agent_tools::Tool::OpenCode, &room),
+        );
+        let folder = |repo: &str| room.root.join(repo).display().to_string();
+        let mut expected = config(&before);
+        expected["mcp"] = json!({
+            "backend-db": {"type": "local", "command": ["node", "tools/db-server.js", "backend"], "cwd": folder("backend")},
+            "frontend-db": {"type": "local", "command": ["node", "tools/db-server.js", "frontend"], "cwd": folder("frontend")},
+            "frontend-docs": {"type": "remote", "url": "https://docs.example/mcp"},
+        });
+        assert_eq!(config(&plan), expected);
+        assert_eq!(plan.args, before.args);
+        let others = |p: &LaunchPlan| {
+            p.env
+                .iter()
+                .filter(|(n, _)| n != CONFIG_CONTENT)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(others(&plan), others(&before));
+    }
+
+    /// A one-repo launch stays byte for byte as today.
+    #[test]
+    fn a_one_repo_launch_is_unchanged() {
+        use crate::agent_tools::AgentTool;
+        use crate::agent_tools::test_support::{one_repo_room, servers};
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = adapter();
+        let before = adapter
+            .launch(&request(LaunchRole::TicketAgent, None))
+            .unwrap();
+        let mut plan = before.clone();
+        adapter.add_repo_servers(
+            &mut plan,
+            &servers(
+                crate::agent_tools::Tool::OpenCode,
+                &one_repo_room(dir.path()),
+            ),
+        );
+        assert_eq!(plan, before);
     }
 }

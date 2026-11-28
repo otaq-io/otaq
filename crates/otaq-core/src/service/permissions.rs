@@ -485,7 +485,8 @@ async fn action_for(
         R::SettingsSet(_)
         | R::SettingsOsDark(_)
         | R::ProjectSettingsSet(_)
-        | R::ProjectRepoSettingsSet(_) => Action::UserOnly("change settings"),
+        | R::ProjectRepoSettingsSet(_)
+        | R::ProjectRepoMcpServerSet(_) => Action::UserOnly("change settings"),
         R::ProjectViewSet(_) => Action::UserOnly("change the board's view"),
         // Noyan's model is the user's (UX-70).
         R::NoyanStartsOn => Action::Read,

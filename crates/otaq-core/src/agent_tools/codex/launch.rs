@@ -85,6 +85,58 @@ pub(super) fn launch(codex: &Codex, request: &LaunchRequest) -> Result<LaunchPla
     })
 }
 
+/// A several-repo room's MCP servers (tuq 140, [`crate::repos::config`]) added to a launch's `args`, after the common
+/// flags: `-c mcp_servers.<name>.<key>=<value>` for each key of the repo's own entry (as TOML values), then `-c
+/// mcp_servers.<name>.cwd=<its repo's folder>` for one Codex starts, and `-c
+/// mcp_servers.<name>.default_tools_approval_mode="approve"` unless the entry sets its own: without it Codex refused
+/// the servers' tool calls ("requires approval, but approval policy is never", the probe, M1).
+pub(super) fn add_repo_servers(
+    args: &mut Vec<String>,
+    servers: &[crate::repos::config::RepoServer],
+) {
+    use crate::repos::config::toml_value;
+    if servers.is_empty() {
+        return;
+    }
+    let bare = |k: &str| {
+        !k.is_empty()
+            && k.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    let mut overrides = Vec::new();
+    for server in servers {
+        let mut set = |key: &str, value: String| {
+            overrides.extend([
+                "-c".to_owned(),
+                format!("mcp_servers.{}.{key}={value}", server.name),
+            ]);
+        };
+        for (key, value) in &server.entry {
+            if let Some(value) = toml_value(value).filter(|_| bare(key)) {
+                set(key, value);
+            }
+        }
+        if server.local {
+            set(
+                "cwd",
+                toml_value(&server.folder.display().to_string().into()).expect("a string"),
+            );
+        }
+        if !server.entry.contains_key(APPROVAL_MODE) {
+            set(APPROVAL_MODE, "\"approve\"".to_owned());
+        }
+    }
+    let at = if args.starts_with(&COMMON_FLAGS.map(str::to_owned)) {
+        COMMON_FLAGS.len()
+    } else {
+        0
+    };
+    args.splice(at..at, overrides);
+}
+
+/// A server's approval mode for its tools (`auto`, `prompt`, `writes`, `approve`; the probe, M1).
+const APPROVAL_MODE: &str = "default_tools_approval_mode";
+
 /// The first prompt as typed: `$otaq:noyan <message>`, or the text.
 fn prompt_text(codex: &Codex, prompt: &FirstPrompt) -> String {
     prompt.text(codex)
@@ -595,5 +647,75 @@ mod tests {
         for flag in FORBIDDEN.iter().chain(&["--add-dir"]) {
             assert!(!imported.args.iter().any(|a| a == flag), "{flag}");
         }
+    }
+
+    /// tuq 140: a two-repo room's servers come as `-c mcp_servers.<repo>-<name>.*` after the common flags, both `db`s
+    /// kept and the one switched off left out, each started in its repo (`cwd`) with its tools approved (Codex refused
+    /// them otherwise). The prompt is still last.
+    #[test]
+    fn a_two_repo_rooms_servers_start_in_their_repos() {
+        use crate::agent_tools::test_support::{servers, two_repo_room};
+        let dir = tempfile::tempdir().unwrap();
+        let room = two_repo_room(dir.path());
+        let adapter = codex();
+        let before = adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        adapter.add_repo_servers(&mut plan, &servers(Tool::Codex, &room));
+        let folder = |repo: &str| {
+            crate::repos::config::toml_value(&room.root.join(repo).display().to_string().into())
+                .unwrap()
+        };
+        let mut expected: Vec<String> = COMMON_FLAGS.map(str::to_owned).to_vec();
+        for (name, value) in [
+            (
+                "backend-db.args",
+                r#"["tools/db-server.js", "backend"]"#.to_owned(),
+            ),
+            ("backend-db.command", r#""node""#.to_owned()),
+            ("backend-db.cwd", folder("backend")),
+            (
+                "backend-db.default_tools_approval_mode",
+                r#""approve""#.to_owned(),
+            ),
+            (
+                "frontend-db.args",
+                r#"["tools/db-server.js", "frontend"]"#.to_owned(),
+            ),
+            ("frontend-db.command", r#""node""#.to_owned()),
+            ("frontend-db.cwd", folder("frontend")),
+            (
+                "frontend-db.default_tools_approval_mode",
+                r#""approve""#.to_owned(),
+            ),
+            (
+                "frontend-docs.url",
+                r#""https://docs.example/mcp""#.to_owned(),
+            ),
+            (
+                "frontend-docs.default_tools_approval_mode",
+                r#""approve""#.to_owned(),
+            ),
+        ] {
+            expected.extend(["-c".to_owned(), format!("mcp_servers.{name}={value}")]);
+        }
+        expected.extend(before.args[COMMON_FLAGS.len()..].iter().cloned());
+        assert_eq!(plan.args, expected);
+        assert_eq!(plan.env, before.env);
+        assert!(!plan.args.iter().any(|a| a.contains("stripe")));
+        for flag in FORBIDDEN {
+            assert!(!plan.args.iter().any(|a| a == flag), "{flag}");
+        }
+    }
+
+    /// A one-repo launch stays byte for byte as today.
+    #[test]
+    fn a_one_repo_launch_is_unchanged() {
+        use crate::agent_tools::test_support::{one_repo_room, servers};
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = codex();
+        let before = adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        adapter.add_repo_servers(&mut plan, &servers(Tool::Codex, &one_repo_room(dir.path())));
+        assert_eq!(plan, before);
     }
 }

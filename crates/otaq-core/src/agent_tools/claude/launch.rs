@@ -262,6 +262,72 @@ pub(super) fn resume_agent_with(
     )
 }
 
+/// A several-repo room's MCP servers (tuq 140, [`crate::repos::config`]) added to a launch's `args`: `--mcp-config
+/// '{"mcpServers": {"backend-db": …}}'` before `--plugin-dir`, so the flag, which takes several values, ends at a flag
+/// and never takes the prompt. Claude Code ignores a server's `cwd` (the probe, M1), so a server it starts runs
+/// `<bin>/otaq run-in <its repo's folder> -- <its command> <its args…>`; one reached at a URL is passed as it is. The
+/// user's and the home's own servers load as they do (no `--strict-mcp-config`).
+pub(super) fn add_repo_servers(
+    bin_dir: &Path,
+    args: &mut Vec<String>,
+    servers: &[crate::repos::config::RepoServer],
+) {
+    if servers.is_empty() {
+        return;
+    }
+    let otaq = bin_dir
+        .join(format!(
+            "{}{}",
+            naming::COMMAND_NAME,
+            std::env::consts::EXE_SUFFIX
+        ))
+        .display()
+        .to_string();
+    let entries: serde_json::Map<String, serde_json::Value> = servers
+        .iter()
+        .map(|server| {
+            let mut entry = server.entry.clone();
+            if server.local
+                && let Some(command) = entry
+                    .get("command")
+                    .and_then(|c| c.as_str())
+                    .map(str::to_owned)
+            {
+                let own_args = entry
+                    .get("args")
+                    .and_then(|a| a.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let wrapped: Vec<serde_json::Value> = [
+                    RUN_IN.to_owned(),
+                    server.folder.display().to_string(),
+                    "--".to_owned(),
+                    command,
+                ]
+                .into_iter()
+                .map(serde_json::Value::String)
+                .chain(own_args)
+                .collect();
+                entry.insert("command".to_owned(), otaq.clone().into());
+                entry.insert("args".to_owned(), wrapped.into());
+            }
+            (server.name.clone(), serde_json::Value::Object(entry))
+        })
+        .collect();
+    let config = serde_json::json!({ "mcpServers": entries }).to_string();
+    let at = args
+        .iter()
+        .position(|a| a == "--plugin-dir")
+        .unwrap_or(args.len());
+    args.splice(at..at, [MCP_CONFIG_FLAG.to_owned(), config]);
+}
+
+/// Claude Code's flag for servers added at launch.
+pub(super) const MCP_CONFIG_FLAG: &str = "--mcp-config";
+
+/// `otaq run-in <dir> -- <command…>`: starts a command in a folder (otaq-cli `run_in.rs`).
+pub(super) const RUN_IN: &str = "run-in";
+
 /// `--plugin-dir <plugin>/claude --allowedTools "Bash(otaq:*)" [--settings <file>]`: Otaq's hooks plugin, the one
 /// pre-approval (d0011) and Otaq's status line (USG-04).
 fn common_flags(ctx: &LaunchContext, settings: Option<&Path>) -> Vec<String> {

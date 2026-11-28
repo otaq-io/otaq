@@ -18,7 +18,7 @@ use otaq_core::flow::model::Delivery;
 use otaq_core::flow::yaml;
 use otaq_core::protocol::{
     KeyParams, ProjectParams, ProjectSettingsParams, ProjectUpdateParams, Reply, RepoAddParams,
-    RepoHomeParams, RepoRemoveParams, RepoSettingsParams, Request,
+    RepoHomeParams, RepoMcpServerParams, RepoRemoveParams, RepoSettingsParams, Request,
 };
 use otaq_view::view_models::project_settings::{self as vm, deliver_as, is_delivery_field};
 use otaq_view::view_models::settings_page::{self as page, ProjectChange, ProjectInputs, WarmInputs};
@@ -303,6 +303,10 @@ async fn view_with(
         delivery: delivery.as_ref(),
     };
     let mut view = vm::view_in_repos(&input, &repos);
+    // Each repo's MCP servers, with a switch each, at the end of its page (140).
+    for repo in &reply.repos {
+        vm::add_mcp_servers(&mut view, &repo.repo, &repo.mcp_servers);
+    }
     view.shared_docs = shared_docs;
     Ok(view)
 }
@@ -361,6 +365,21 @@ async fn edit_in_repo(
     repo: &str,
     edit: &ProjectSettingsEdit,
 ) -> Result<(), RequestError> {
+    // A server's switch is saved on its own (140).
+    if let Some(server) = vm::mcp_server_of(&edit.field) {
+        let page::Value::Flag(on) = edit.value else {
+            return Err(RequestError::plain("an MCP server's switch is on or off"));
+        };
+        app.service
+            .send(Request::ProjectRepoMcpServerSet(RepoMcpServerParams {
+                project: key.to_owned(),
+                repo: repo.to_owned(),
+                server: server.to_owned(),
+                on,
+            }))
+            .await?;
+        return Ok(());
+    }
     let reply = settings_reply(app, key).await?;
     let Some(own) = reply.repos.iter().find(|r| r.repo.id == repo) else {
         return Err(RequestError::plain(format!("{key} has no such repo")));
@@ -934,6 +953,130 @@ mod tests {
                 ("backend".to_owned(), vec!["api".to_owned()])
             ]
         );
+        h.service.stop_all().await;
+    }
+
+    /// Each repo's MCP servers on its page (140; several-repos piece 7): listed from its own files with their name in
+    /// a session, on by default; a switch turns one off for the project's tickets and on again. A one-repo page lists
+    /// none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_repo_page_lists_its_mcp_servers_and_switches_them() {
+        let h = Harness::new(None);
+        h.wait_for("connected", connected).await;
+        let repos = TempRepos::new();
+        let path = repos.repo("shop-web", 1);
+        let backend = repos.repo("backend", 1);
+        std::fs::write(
+            backend.join(".mcp.json"),
+            r#"{"mcpServers": {"db": {"command": "node"}, "stripe": {"command": "stripe"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(backend.join(".codex")).unwrap();
+        std::fs::write(
+            backend.join(".codex/config.toml"),
+            "[mcp_servers.db]\ncommand = \"node\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            path.join(".mcp.json"),
+            r#"{"mcpServers": {"db": {"command": "node"}}}"#,
+        )
+        .unwrap();
+        let project = match h
+            .app
+            .service
+            .send(Request::ProjectAdd(AddProject {
+                path: path.display().to_string(),
+                key: None,
+                base_branch: None,
+            }))
+            .await
+            .unwrap()
+        {
+            Reply::ProjectAdded { project: p, .. } => p.key,
+            other => panic!("{other:?}"),
+        };
+        let mcp_rows = |view: &Value| -> Vec<(String, String, Value)> {
+            view["page"]["sections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|s| s["rows"].as_array().unwrap().clone())
+                .filter(|r| r["label"] == "MCP servers" || r["field"].as_str().unwrap().starts_with("mcp_servers."))
+                .map(|r| {
+                    (
+                        r["field"].as_str().unwrap().to_owned(),
+                        r["description"].as_str().unwrap().to_owned(),
+                        r["control"].clone(),
+                    )
+                })
+                .collect()
+        };
+        let one = request(&h.app, "project_settings.view", json!({ "project": project }))
+            .await
+            .unwrap();
+        assert!(mcp_rows(&one).is_empty(), "a one-repo page lists none");
+        let two = request(
+            &h.app,
+            "project_settings.add_repo",
+            json!({ "project": project, "path": backend.display().to_string() }),
+        )
+        .await
+        .unwrap();
+        let backend_id = two["nav"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str()?.strip_prefix("repo:").map(str::to_owned))
+            .nth(1)
+            .unwrap();
+        let backend_rows = |view: &Value| -> Vec<(String, String, Value)> {
+            let page = view["page"]["sections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == format!("repo:{backend_id}"))
+                .cloned()
+                .unwrap();
+            mcp_rows(&json!({"page": {"sections": [page]}}))
+        };
+        let toggle = |on: bool| json!({"kind": "toggle", "on": on});
+        let listed = backend_rows(&two);
+        assert_eq!(listed.len(), 3, "{listed:?}");
+        assert_eq!(listed[0].0, "");
+        assert_eq!(
+            listed[1],
+            (
+                "mcp_servers.db".to_owned(),
+                "from backend/.mcp.json and backend/.codex/config.toml \u{b7} in a session: backend-db".to_owned(),
+                toggle(true)
+            )
+        );
+        assert_eq!(
+            listed[2],
+            (
+                "mcp_servers.stripe".to_owned(),
+                "from backend/.mcp.json \u{b7} in a session: backend-stripe".to_owned(),
+                toggle(true)
+            )
+        );
+        let switch = |on: bool| {
+            request(
+                &h.app,
+                "project_settings.edit",
+                json!({ "project": project, "field": "mcp_servers.stripe", "value": on, "repo": backend_id }),
+            )
+        };
+        let off = switch(false).await.unwrap();
+        assert_eq!(backend_rows(&off)[2].2, toggle(false));
+        assert_eq!(backend_rows(&off)[1].2, toggle(true));
+        // Read back from the service, which keeps it.
+        let again = request(&h.app, "project_settings.view", json!({ "project": project }))
+            .await
+            .unwrap();
+        assert_eq!(backend_rows(&again)[2].2, toggle(false));
+        let on = switch(true).await.unwrap();
+        assert_eq!(backend_rows(&on)[2].2, toggle(true));
         h.service.stop_all().await;
     }
 

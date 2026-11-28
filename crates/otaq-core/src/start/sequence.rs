@@ -1308,7 +1308,7 @@ impl Starter {
                 .resume_note(runs_on.model.as_deref())
         });
         // Otaq writes no skill into the worktree: the tool loads Otaq's own from its plugin and the user's itself (T2).
-        let launched = inner
+        let mut launched = inner
             .adapters
             .launch(
                 runs_on.tool,
@@ -1327,6 +1327,17 @@ impl Starter {
                 },
             )
             .map_err(|e| StartError::Other(e.to_string()))?;
+        // Above several repos, each repo's MCP servers, started in its folder (tuq 140); one repo: nothing.
+        crate::repos::config::add_to_launch(
+            &inner.board,
+            &inner.adapters,
+            &mut launched,
+            project,
+            &ticket.id,
+            &ticket.key.to_string(),
+            cwd,
+        )
+        .await;
         let session = inner
             .sessions
             .prepared(launched.prepare)

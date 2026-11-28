@@ -325,7 +325,7 @@ fn read_json(file: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(file).ok()?).ok()
 }
 
-fn toml_item_to_json(item: &toml_edit::Item) -> Value {
+pub(crate) fn toml_item_to_json(item: &toml_edit::Item) -> Value {
     match item {
         toml_edit::Item::None => Value::Null,
         toml_edit::Item::Value(v) => toml_value_to_json(v),
