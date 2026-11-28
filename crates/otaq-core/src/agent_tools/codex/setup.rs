@@ -1202,6 +1202,14 @@ mod tests {
                 )
             );
             assert_eq!(group[0]["hooks"][0]["type"], "command");
+            // Within Codex's limit for the event, which it would clamp with a warning at every start: `Interrupt`
+            // (like `SessionEnd`) up to 3 s.
+            let limit = if event == "Interrupt" { 3 } else { 10 };
+            assert_eq!(
+                group[0]["hooks"][0]["timeout"].as_u64(),
+                Some(if what == "hook" { limit } else { 600 }),
+                "{event}"
+            );
         }
         let market: Value = serde_json::from_str(
             &fs::read_to_string(dir.join("codex/.agents/plugins/marketplace.json")).unwrap(),

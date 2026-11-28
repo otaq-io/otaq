@@ -52,7 +52,7 @@
               "type": "command",
               "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool codex Interrupt",
               "commandWindows": "if (Get-Command otaq -CommandType Application -ErrorAction SilentlyContinue) { otaq hook --tool codex Interrupt; exit $LASTEXITCODE }",
-              "timeout": 10
+              "timeout": 3
             }
           ]
         }
