@@ -760,16 +760,25 @@ mod tests {
         );
         let name = naming::COMMAND_NAME;
         for (event, groups) in hooks["hooks"].as_object().unwrap() {
-            let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
+            let hook = &groups[0]["hooks"][0];
             // The tool-use events run the dispatcher (tuq 139); the others the observing hook.
             let what = match event.as_str() {
                 "preToolUse" | "postToolUse" => "hook-dispatch",
                 _ => "hook",
             };
             assert_eq!(
-                command,
+                hook["command"],
                 format!(
                     "command -v {name} >/dev/null 2>&1 || exit 0; {name} {what} --tool copilot {event}"
+                )
+            );
+            // Windows runs the `powershell` line in pwsh, which can't run the sh guard and turns a failing exit into
+            // 1: Get-Command instead, and otaq's own exit code (a refusal's 2) passed on.
+            assert_eq!(
+                hook["powershell"],
+                format!(
+                    "if (Get-Command {name} -CommandType Application -ErrorAction SilentlyContinue) \
+                     {{ {name} {what} --tool copilot {event}; exit $LASTEXITCODE }}"
                 )
             );
         }

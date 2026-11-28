@@ -1191,6 +1191,16 @@ mod tests {
                     c = naming::COMMAND_NAME
                 )
             );
+            // Windows runs `commandWindows` in PowerShell, which can't run the sh guard and turns a failing exit into
+            // 1: Get-Command instead, and otaq's own exit code (a refusal's 2) passed on.
+            assert_eq!(
+                group[0]["hooks"][0]["commandWindows"],
+                format!(
+                    "if (Get-Command {c} -CommandType Application -ErrorAction SilentlyContinue) \
+                     {{ {c} {what} --tool codex {event}; exit $LASTEXITCODE }}",
+                    c = naming::COMMAND_NAME
+                )
+            );
             assert_eq!(group[0]["hooks"][0]["type"], "command");
         }
         let market: Value = serde_json::from_str(
