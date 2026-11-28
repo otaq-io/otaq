@@ -40,6 +40,9 @@ sha2 = "0.10.9"
 # The flow files (STG-01, d0108): read with serde; Otaq writes them itself (`flow::yaml`). Maintained, pure Rust, no
 # unsafe C port; `serde_yaml` is archived.
 serde-saphyr = { version = "2.0.0", default-features = false, features = ["deserialize"] }
+# A repo hook's `matcher` (Claude Code's and Codex's: a regex on the tool's name), read by `otaq hook-dispatch`
+# (tuq 139). Already in the lock through other crates.
+regex = "1.13.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.5", features = ["process"] }

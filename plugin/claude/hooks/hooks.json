@@ -1,5 +1,5 @@
 {
-  "description": "Otaq agent signals: each hook passes its JSON to `otaq hook --tool claude <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed).",
+  "description": "Otaq agent signals: each hook passes its JSON to `otaq hook --tool claude <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed). PreToolUse and PostToolUse run `otaq hook-dispatch --tool claude <event>`, which runs each repo's own hooks in a session started above several repos and does nothing anywhere else.",
   "hooks": {
     "Notification": [
       {
@@ -52,6 +52,28 @@
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool claude UserPromptSubmit",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook-dispatch --tool claude PreToolUse",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook-dispatch --tool claude PostToolUse",
+            "timeout": 600
           }
         ]
       }

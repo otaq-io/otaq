@@ -768,7 +768,7 @@ fn skill_in(skills: &Path, name: &str) -> PathBuf {
 }
 
 /// Codex's home set up as Otaq's check wants it before a launch: Otaq's plugin installed from Otaq's plugin folder and
-/// its five hooks trusted (what a Re-check writes).
+/// its six hooks trusted (what a Re-check writes; the sixth is the dispatcher of tuq 139).
 fn codex_set_up(w: &TestService, home: &Path) {
     let ns = PLUGIN_NAMESPACE;
     let id = format!("{ns}@{ns}-local");
@@ -782,6 +782,7 @@ fn codex_set_up(w: &TestService, home: &Path) {
         "stop",
         "interrupt",
         "user_prompt_submit",
+        "pre_tool_use",
     ] {
         config.push_str(&format!(
             "\n[hooks.state.\"{id}:plugin.json#hooks[0]:{event}:0:0\"]\ntrusted_hash = \"sha256:{event}\"\n"

@@ -22,8 +22,8 @@
 //!   from another folder (another data folder, or an older install) is removed first;
 //! - **hook trust**, before the first launch: any untrusted hook stops Codex at startup ("Hooks need review"). A
 //!   short-lived `codex app-server` lists the hooks (`hooks/list`: each one's `key`, `currentHash`,
-//!   `trustStatus`), and Otaq's five (`otaq@otaq-local:plugin.json#hooks[0]:<event>:0:0`) are recorded as trusted
-//!   with `config/batchWrite` (`hooks.state."<key>".trusted_hash`). The hook command lines never change (per-ticket
+//!   `trustStatus`), and Otaq's six (its five observing hooks and the dispatcher of tuq 139,
+//!   `otaq@otaq-local:plugin.json#hooks[0]:<event>:0:0`) are recorded as trusted with `config/batchWrite` (`hooks.state."<key>".trusted_hash`). The hook command lines never change (per-ticket
 //!   data travels in the environment), so the trust holds;
 //! - **`rules/otaq.rules`**: `prefix_rule(pattern=["otaq"], decision="allow")`, the same for tuq's `tuq` and
 //!   `tuq-plan` (tuq decision 077), and `prefix_rule(pattern=["git", "add"], decision="allow")` and
@@ -49,7 +49,8 @@ use super::{COMMAND_NAME, CodexContext, DISPLAY_NAME};
 use crate::agent_tools::{LaunchError, SetupEntry, SetupOutcome, SetupReport};
 use crate::naming;
 
-/// Otaq's hooks in its Codex plugin, by Codex's event names (the manifest's) and the names its trust keys use.
+/// Otaq's observing hooks in its Codex plugin (`otaq hook`), by Codex's event names (the manifest's) and the names its
+/// trust keys use.
 pub(super) const HOOK_EVENTS: [(&str, &str); 5] = [
     ("SessionStart", "session_start"),
     ("PermissionRequest", "permission_request"),
@@ -57,6 +58,16 @@ pub(super) const HOOK_EVENTS: [(&str, &str); 5] = [
     ("Interrupt", "interrupt"),
     ("UserPromptSubmit", "user_prompt_submit"),
 ];
+
+/// The dispatcher hook in the same plugin (`otaq hook-dispatch`, tuq 139), which runs each repo's own hooks in a
+/// session above the repos. Only `PreToolUse`: the event the probe ran (`ideas/home-folders/
+/// repo-config-orchestration-probe.md`, H2); trusted like the others, so Codex never stops on it at startup.
+pub(super) const DISPATCH_EVENTS: [(&str, &str); 1] = [("PreToolUse", "pre_tool_use")];
+
+/// Every hook of Otaq's Codex plugin, each of which must be trusted.
+fn plugin_hooks() -> impl Iterator<Item = (&'static str, &'static str)> {
+    HOOK_EVENTS.into_iter().chain(DISPATCH_EVENTS)
+}
 
 /// The folder of Otaq's Codex plugin (its hooks) inside Otaq's plugin folder.
 const PLUGIN_FOLDER: &str = "codex";
@@ -140,6 +151,18 @@ fn plugin_entry() -> SetupEntry {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Folder trust
+
+/// Whether `config.toml` has `[projects."<repo>"] trust_level = "trusted"`, read only (tuq 139). False without
+/// Codex's home folder or a readable file.
+pub(super) fn trusts_project(context: &CodexContext, repo: &Path) -> bool {
+    let Some(home) = context.codex_home.as_deref() else {
+        return false;
+    };
+    match config_toml::read(&config_toml::path(home)) {
+        Ok(Some(doc)) => config_toml::project_trusted(&doc, &config_toml::project_key(repo)),
+        _ => false,
+    }
+}
 
 /// `[projects."<root>"] trust_level = "trusted"` in `config.toml`. `None` without Codex's home folder (Codex
 /// never ran here: nothing is created for it).
@@ -350,7 +373,7 @@ async fn trust_hooks(context: &CodexContext, home: &Path) -> Result<(), String> 
 
 /// The `config/batchWrite` edits that trust Otaq's hooks in a `hooks/list` answer: one per hook of Otaq's plugin
 /// that isn't trusted yet (untrusted, or modified since), with the hash Codex lists. An error when one of Otaq's
-/// five hooks isn't listed. Other hooks are never touched.
+/// six hooks isn't listed. Other hooks are never touched.
 pub(super) fn trust_edits(list: &Value) -> Result<Vec<Value>, String> {
     let id = plugin_id();
     let ours: Vec<&Value> = list
@@ -363,7 +386,7 @@ pub(super) fn trust_edits(list: &Value) -> Result<Vec<Value>, String> {
         .filter(|hook| hook.get("pluginId").and_then(Value::as_str) == Some(id.as_str()))
         .collect();
     let mut edits = Vec::new();
-    for (event, snake) in HOOK_EVENTS {
+    for (event, snake) in plugin_hooks() {
         let key = hook_key(snake);
         let hook = ours
             .iter()
@@ -443,7 +466,7 @@ fn command_failed(line: &str, stdout: &[u8], stderr: &[u8]) -> String {
 
 /// Why no Codex agent can start yet: the setup isn't (or no longer) in Codex's home, and Codex would stop at
 /// "Hooks need review" or lack Otaq's hooks. Read from `config.toml` only (cheap): Otaq's plugin installed from
-/// this plugin folder, and Otaq's five hooks with a recorded trust. `None` without Codex's home (tests).
+/// this plugin folder, and Otaq's six hooks with a recorded trust. `None` without Codex's home (tests).
 pub(super) fn launch_refusal(context: &CodexContext) -> Option<LaunchError> {
     let home = context.codex_home.as_deref()?;
     let doc = match config_toml::read(&config_toml::path(home)) {
@@ -464,10 +487,7 @@ pub(super) fn launch_refusal(context: &CodexContext) -> Option<LaunchError> {
         )));
     }
     let trusted = config_toml::trusted_hooks(&doc, &hook_prefix());
-    if HOOK_EVENTS
-        .iter()
-        .any(|(_, snake)| !trusted.contains(&hook_key(snake)))
-    {
+    if plugin_hooks().any(|(_, snake)| !trusted.contains(&hook_key(snake))) {
         return Some(LaunchError(format!(
             "{DISPLAY_NAME}'s hooks aren't trusted yet · Re-check"
         )));
@@ -873,8 +893,27 @@ mod tests {
         }
     }
 
+    /// A saved `hooks/list` answer (captured before the plugin had the dispatcher of tuq 139) with the dispatcher's
+    /// hook added as Codex lists a plugin hook.
+    fn with_dispatcher(saved: Value, status: &str) -> Value {
+        let mut list = saved;
+        let hooks = list["data"][0]["hooks"].as_array_mut().unwrap();
+        hooks.push(json!({
+            "key": hook_key("pre_tool_use"),
+            "eventName": "preToolUse",
+            "handlerType": "command",
+            "pluginId": plugin_id(),
+            "currentHash": "sha256:dispatcher",
+            "trustStatus": status,
+        }));
+        list
+    }
+
     fn untrusted() -> Value {
-        saved("hooks_list-untrusted.json")["result"].clone()
+        with_dispatcher(
+            saved("hooks_list-untrusted.json")["result"].clone(),
+            "untrusted",
+        )
     }
 
     fn texts(entries: &[SetupEntry]) -> Vec<&str> {
@@ -1133,16 +1172,22 @@ mod tests {
         let hooks = manifest["hooks"]["hooks"].as_object().unwrap();
         let mut names: Vec<&str> = hooks.keys().map(String::as_str).collect();
         names.sort_unstable();
-        let mut expected: Vec<&str> = HOOK_EVENTS.iter().map(|(event, _)| *event).collect();
+        let mut expected: Vec<&str> = plugin_hooks().map(|(event, _)| event).collect();
         expected.sort_unstable();
         assert_eq!(names, expected);
-        for (event, _) in HOOK_EVENTS {
+        for (event, _) in plugin_hooks() {
             let group = &hooks[event];
             assert_eq!(group.as_array().unwrap().len(), 1, "{event}");
+            // The observing hook, or the dispatcher on the tool-use event (tuq 139).
+            let what = if DISPATCH_EVENTS.iter().any(|(e, _)| *e == event) {
+                "hook-dispatch"
+            } else {
+                "hook"
+            };
             assert_eq!(
                 group[0]["hooks"][0]["command"],
                 format!(
-                    "command -v {c} >/dev/null 2>&1 || exit 0; {c} hook --tool codex {event}",
+                    "command -v {c} >/dev/null 2>&1 || exit 0; {c} {what} --tool codex {event}",
                     c = naming::COMMAND_NAME
                 )
             );
@@ -1162,7 +1207,7 @@ mod tests {
     #[test]
     fn the_trust_edits_from_a_saved_answer() {
         let edits = trust_edits(&untrusted()).unwrap();
-        assert_eq!(edits.len(), 5);
+        assert_eq!(edits.len(), 6);
         assert_eq!(
             edits[2],
             json!({
@@ -1175,7 +1220,7 @@ mod tests {
             .iter()
             .map(|e| e["keyPath"].as_str().unwrap())
             .collect();
-        for (_, snake) in HOOK_EVENTS {
+        for (_, snake) in plugin_hooks() {
             assert!(
                 paths.contains(
                     &format!("hooks.state.\"{}\".trusted_hash", hook_key(snake)).as_str()
@@ -1188,7 +1233,11 @@ mod tests {
     /// modified one is written; the user's hook is never touched.
     #[test]
     fn only_otaqs_untrusted_or_modified_hooks_are_written() {
-        let edits = trust_edits(&saved("hooks_list-mixed.json")["result"]).unwrap();
+        let edits = trust_edits(&with_dispatcher(
+            saved("hooks_list-mixed.json")["result"].clone(),
+            "trusted",
+        ))
+        .unwrap();
         assert_eq!(edits.len(), 1);
         assert_eq!(
             edits[0]["keyPath"],

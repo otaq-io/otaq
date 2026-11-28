@@ -12,6 +12,7 @@ mod deps;
 mod flow;
 mod helper;
 mod hook;
+mod hook_dispatch;
 mod input;
 mod launch;
 mod notify_check;
@@ -225,6 +226,12 @@ fn main() -> ExitCode {
         Some(Command::Hook { tool, event }) => {
             hook::run(&tool, &event);
             Ok(())
+        }
+        Some(Command::HookDispatch { tool, repos, event }) => {
+            // Its own failure never refuses the agent's tool use: a panic is exit 0.
+            let code =
+                std::panic::catch_unwind(|| hook_dispatch::run(&tool, event.as_deref(), repos));
+            std::process::exit(code.unwrap_or(0))
         }
         Some(Command::Statusline) => std::process::exit(statusline::run()),
         Some(Command::NotifyCheck) => notify_check::run(),

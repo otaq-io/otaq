@@ -60,7 +60,9 @@ pub enum AgentActivity {
 /// `request` as ([`check`]).
 pub(crate) fn agent_activity(request: &Request, action: &Action) -> AgentActivity {
     match request {
-        Request::Hook(_) | Request::UsageRecordLimits(_) => AgentActivity::Bookkeeping,
+        Request::Hook(_) | Request::HookRepos(_) | Request::UsageRecordLimits(_) => {
+            AgentActivity::Bookkeeping
+        }
         // A Project agent naming itself and asking (the handler refuses everyone else): judged as reads, they act.
         Request::AgentName(_) | Request::AgentAsk(_) | Request::AgentAskHuman(_) => {
             AgentActivity::Acts
@@ -293,6 +295,8 @@ async fn action_for(
         R::ProjectAgentSend(_) => Action::UserOnly("message Noyan"),
         // A hook only ever signals the caller's own session.
         R::Hook(_) => Action::Read,
+        // The dispatcher reads only its own session's repos.
+        R::HookRepos(_) => Action::Read,
         // Bookkeeping from the agent's own status line: the plan windows Claude Code reported.
         R::UsageRecordLimits(_) => Action::Read,
         R::AgentsModels(_) => Action::Read,

@@ -715,16 +715,23 @@ mod tests {
                 "SessionStart",
                 "Stop",
                 "UserPromptSubmit",
-                "errorOccurred"
+                "errorOccurred",
+                "postToolUse",
+                "preToolUse"
             ]
         );
         let name = naming::COMMAND_NAME;
         for (event, groups) in hooks["hooks"].as_object().unwrap() {
             let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
+            // The tool-use events run the dispatcher (tuq 139); the others the observing hook.
+            let what = match event.as_str() {
+                "preToolUse" | "postToolUse" => "hook-dispatch",
+                _ => "hook",
+            };
             assert_eq!(
                 command,
                 format!(
-                    "command -v {name} >/dev/null 2>&1 || exit 0; {name} hook --tool copilot {event}"
+                    "command -v {name} >/dev/null 2>&1 || exit 0; {name} {what} --tool copilot {event}"
                 )
             );
         }

@@ -1,5 +1,5 @@
 {
-  "description": "Otaq agent signals from GitHub Copilot: each hook passes its JSON to `otaq hook --tool copilot <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed). Copilot maps the Claude event names; errorOccurred is its own.",
+  "description": "Otaq agent signals from GitHub Copilot: each hook passes its JSON to `otaq hook --tool copilot <event>`, which does nothing unless OTAQ_TICKET is set (and nothing at all when otaq isn't installed). Copilot maps the Claude event names; errorOccurred is its own. preToolUse and postToolUse run `otaq hook-dispatch --tool copilot <event>`, which runs each repo's own hooks in a session started above several repos and does nothing anywhere else.",
   "hooks": {
     "Notification": [
       {
@@ -52,6 +52,28 @@
             "type": "command",
             "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook --tool copilot errorOccurred",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "preToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook-dispatch --tool copilot preToolUse",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "postToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v otaq >/dev/null 2>&1 || exit 0; otaq hook-dispatch --tool copilot postToolUse",
+            "timeout": 600
           }
         ]
       }

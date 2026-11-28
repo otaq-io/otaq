@@ -2873,6 +2873,7 @@ dependencies = [
  "portable-pty",
  "proc-macro2",
  "quote",
+ "regex",
  "reqwest",
  "rustix",
  "serde",

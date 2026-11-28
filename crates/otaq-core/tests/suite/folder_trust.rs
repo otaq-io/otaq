@@ -236,6 +236,45 @@ async fn the_startup_pass_records_earlier_projects_and_the_note_shows_until_dism
     w.stop().await;
 }
 
+/// The startup pass covers every repo of a project, not only its first (tuq 139: `otaq hook-dispatch` runs a repo's
+/// hooks only in a repo the tool trusts); a removed repo is left alone.
+#[tokio::test]
+async fn the_startup_pass_records_every_repo_of_a_project() {
+    let claude = Claude::new();
+    // Repos added before this service recorded trust: a service without a config file.
+    let w = TestService::start().await;
+    let shop = w.add_project("shop-web").await;
+    let git = otaq_core::git::Git::find().unwrap();
+    let mut added = Vec::new();
+    for name in ["shop-api", "shop-old"] {
+        let path = w.repos.repo(name, 1);
+        otaq_core::repos::add(w.board.store(), &git, &shop.id, &path)
+            .await
+            .unwrap();
+        added.push(path);
+    }
+    let repos = otaq_core::repos::list(w.board.store().pool(), &shop.id)
+        .await
+        .unwrap();
+    let old = repos.iter().find(|r| r.name == "shop-old").unwrap();
+    otaq_core::repos::remove(w.board.store(), &git, &old.id)
+        .await
+        .unwrap();
+    claude.write(&json!({ "projects": {} }));
+
+    let w = restart(w, &claude).await;
+    let path = |name: &str| repos.iter().find(|r| r.name == name).unwrap().path.clone();
+    assert_eq!(claude.trusted(&path("shop-web")), Some(true));
+    assert_eq!(claude.trusted(&path("shop-api")), Some(true));
+    assert_eq!(
+        claude.trusted(&path("shop-old")),
+        None,
+        "removed: left alone"
+    );
+    assert!(state(&client(&w).await).await.trust_note);
+    w.stop().await;
+}
+
 #[tokio::test]
 async fn a_startup_with_nothing_to_record_never_sets_the_note() {
     let claude = Claude::new();

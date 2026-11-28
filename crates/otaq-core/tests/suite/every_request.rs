@@ -76,7 +76,7 @@ fn sample(method: &str, unit: bool) -> Request {
             // Refused before anything is written: the test never touches the machine's own git settings.
             params["email"] = json!("");
         }
-        if method == "hook" {
+        if method == "hook" || method == "hook.repos" {
             params["tool"] = json!("claude");
         }
         if method == "usage.record_limits" {
@@ -370,6 +370,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::AppFocus(_)
         | Request::SessionBeforeRestart(_)
         | Request::Hook(_)
+        | Request::HookRepos(_)
         | Request::RunStart(_)
         | Request::RunRestart(_)
         | Request::RunStop(_)

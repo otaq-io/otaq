@@ -1,7 +1,9 @@
 // Otaq's OpenCode plugin (d0088): passes each event Otaq reads to `otaq hook --tool opencode <type>` with the
-// event's JSON on stdin, one at a time and in order. All of the logic is in Otaq's OpenCode adapter. It does
+// event's JSON on stdin, one at a time and in order. All of the logic is in Otaq's OpenCode adapter. In a session
+// above several repos it also runs each repo's own plugins (`repo-hooks.js`, tuq 139). It does
 // nothing in an ordinary OpenCode session (OTAQ_TICKET and OTAQ_ROLE both unset) or when `otaq` isn't found.
 import { spawn } from "node:child_process";
+import { repoHooks } from "./repo-hooks.js";
 
 // The events Otaq's adapter maps; OpenCode sends many more.
 const FORWARDED = new Set([
@@ -35,6 +37,8 @@ export default {
   // answers 503 and the TUI never sends the launch's --prompt), so the subscription runs on its own.
   async setup(ctx) {
     if (!process.env.OTAQ_TICKET && !process.env.OTAQ_ROLE) return;
+    // A ticket's session above several repos runs each repo's own plugins (tuq 139); a one-repo session gets none.
+    if (process.env.OTAQ_TICKET) repoHooks(ctx);
     let queue = Promise.resolve();
     (async () => {
       for await (const event of ctx.event.subscribe()) {

@@ -6,6 +6,7 @@
 //! or uncommitted files).
 
 pub mod home;
+pub mod hooks;
 pub mod inside;
 pub mod room;
 pub mod settings;

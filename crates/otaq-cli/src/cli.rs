@@ -354,6 +354,19 @@ pub enum Command {
         /// The tool's own event name (Claude Code: Notification, Stop, StopFailure or UserPromptSubmit)
         event: String,
     },
+    /// Internal: runs each repo's own hooks in a session started above the repos (`otaq hook-dispatch --tool claude
+    /// PreToolUse`, payload on stdin; `--repos` prints the session's repos for OpenCode's plugin)
+    #[command(hide = true)]
+    HookDispatch {
+        /// The agent tool whose hook this is (`claude`)
+        #[arg(long)]
+        tool: String,
+        /// Print the session's repos as JSON instead of running hooks
+        #[arg(long)]
+        repos: bool,
+        /// The tool's own event name (`PreToolUse`, Copilot's `preToolUse`)
+        event: Option<String>,
+    },
     /// Internal: the status line agents run with (status-line JSON on stdin; runs your own status line)
     #[command(hide = true)]
     Statusline,

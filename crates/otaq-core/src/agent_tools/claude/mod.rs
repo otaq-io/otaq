@@ -453,6 +453,15 @@ impl AgentTool for ClaudeCode {
         Some(self.context.trust.as_ref()?.record_trust(repo))
     }
 
+    fn trusts_folder(&self, repo: &Path) -> Option<bool> {
+        let trusted = self
+            .context
+            .trust
+            .as_ref()
+            .is_some_and(|config| config.is_trusted(&trust::trust_key(repo)).unwrap_or(false));
+        Some(trusted)
+    }
+
     fn set_up_tool(&self) -> BoxFuture<'_, SetupReport> {
         Box::pin(std::future::ready(SetupReport::default()))
     }

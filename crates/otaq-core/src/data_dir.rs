@@ -250,6 +250,12 @@ impl DataDir {
         self.runtime_dir().join("codex-plugin")
     }
 
+    /// `otaq hook-dispatch`'s answers from the service, one small file per agent session (tuq 139), so a session's
+    /// hooks ask the service once.
+    pub fn hook_dispatch_dir(&self) -> PathBuf {
+        self.root.join("hook-dispatch")
+    }
+
     /// The service socket (a Unix domain socket on macOS and Linux).
     pub fn socket_path(&self) -> PathBuf {
         self.root.join(format!("{}.sock", naming::COMMAND_NAME))

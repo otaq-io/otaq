@@ -1790,6 +1790,7 @@ pub(super) async fn handle(
         | Request::SessionUnsent(_)
         | Request::AppFocus(_)
         | Request::Hook(_)
+        | Request::HookRepos(_)
         | Request::RunStart(_)
         | Request::RunRestart(_)
         | Request::RunStop(_)

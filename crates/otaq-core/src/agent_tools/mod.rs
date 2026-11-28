@@ -949,6 +949,14 @@ pub trait AgentTool: Send + Sync {
     /// the tool's config. Called for every tool by the service's [`setup::Trust`].
     fn record_project(&self, repo: &Path) -> Option<SetupOutcome>;
 
+    /// Whether the tool trusts a project repo's checkout, read only (tuq 139: `otaq hook-dispatch` runs a repo's
+    /// hooks only then; a worktree is trusted through its repo). `None` when the tool keeps no folder trust
+    /// (OpenCode), so nothing gates its repos' hooks; a config that can't be located or read is `Some(false)`.
+    /// Synchronous and short.
+    fn trusts_folder(&self, _repo: &Path) -> Option<bool> {
+        None
+    }
+
     /// The tool-wide setup when the tool is connected: Codex records hook trust before the first launch (the
     /// hash from its app-server's `hooks/list`), writes `rules/otaq.rules` and installs Otaq's local plugin.
     /// Claude Code, Copilot and OpenCode need nothing (an empty report): their hooks, pre-approval and skills

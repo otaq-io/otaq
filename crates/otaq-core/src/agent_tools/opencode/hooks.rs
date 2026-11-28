@@ -407,16 +407,25 @@ mod tests {
         let node =
             crate::tools::find_on_path("node", &std::env::var_os("PATH").unwrap_or_default())
                 .expect("node on PATH (the build needs it)");
-        let checked = std::process::Command::new(node)
-            .arg("--check")
-            .arg(&index)
-            .output()
-            .unwrap();
-        assert!(checked.status.success(), "{checked:?}");
+        for file in [&index, &dir.join("repo-hooks.js")] {
+            let checked = std::process::Command::new(&node)
+                .arg("--check")
+                .arg(file)
+                .output()
+                .unwrap();
+            assert!(checked.status.success(), "{checked:?}");
+        }
 
         let text = std::fs::read_to_string(&index).unwrap();
         let imports: Vec<&str> = text.lines().filter(|l| l.starts_with("import ")).collect();
-        assert_eq!(imports, [r#"import { spawn } from "node:child_process";"#]);
+        // The repos' own plugins in a session above several repos (tuq 139) come from the file beside it.
+        assert_eq!(
+            imports,
+            [
+                r#"import { spawn } from "node:child_process";"#,
+                r#"import { repoHooks } from "./repo-hooks.js";"#
+            ]
+        );
         let command = format!(
             r#"spawn("{}", ["hook", "--tool", "opencode", event.type]"#,
             crate::naming::COMMAND_NAME
