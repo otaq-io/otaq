@@ -253,6 +253,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::FilesProjectRead(_)
         | Request::FilesProjectDiff(_)
         | Request::FilesProjectChanges(_)
+        | Request::FilesProjectRepoChanges(_)
         | Request::FilesProjectSources(_)
         | Request::ReviewCommentAdd(_)
         | Request::ReviewCommentReply(_)

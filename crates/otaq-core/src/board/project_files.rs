@@ -1061,8 +1061,17 @@ impl Board {
 
     /// `files.project_changes`: every owner's changed files, grouped by ticket.
     pub async fn files_project_changes(&self, project: &str) -> Result<ProjectChanges, BoardError> {
-        let (project, source) = self.project_source(project).await?;
-        let view = self.project_view(project, source, None).await?;
+        self.files_project_changes_in(project, None).await
+    }
+
+    /// [`Self::files_project_changes`] in one repo of the project (`None`: its one repo).
+    pub async fn files_project_changes_in(
+        &self,
+        project: &str,
+        repo_id: Option<&str>,
+    ) -> Result<ProjectChanges, BoardError> {
+        let (project, source) = self.project_source_in(project, repo_id).await?;
+        let view = self.project_view(project, source, repo_id).await?;
         let counts = view.counts(&view.by_path());
         let groups = view
             .owners

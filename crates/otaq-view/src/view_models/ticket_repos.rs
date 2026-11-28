@@ -28,7 +28,11 @@
 use otaq_core::board::files::{
     ChangedEntry, FileMatch, FilesChanges, RepoChanges, TicketRepoChanges, TreeEntry,
 };
+use otaq_core::board::project_files::{
+    ChangeGroup, FileOwner, ProjectChanges, ProjectCounts, ProjectEntry, ProjectFile, ProjectMatch,
+};
 use otaq_core::board::tickets::{Ticket, TicketRepoInfo};
+use otaq_core::repos::RepoInfo;
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -200,6 +204,23 @@ pub fn top_rows(ticket: &Ticket) -> Vec<TreeRow> {
         .collect()
 }
 
+/// The Files tab's source line with several repos shown: "otaq/SHOP-40 · from main" while every repo is on one base;
+/// with different bases (main, develop) the "from …" is left out, since each repo's row names its own base (D6-3).
+pub fn source_view(
+    ticket: &Ticket,
+    source: &otaq_core::board::files::FilesSource,
+) -> files_tab::SourceView {
+    let mut view = files_tab::source_view(source);
+    let one_base = ticket
+        .repos
+        .iter()
+        .all(|r| r.base.branch() == source.base_branch);
+    if !one_base && source.from != otaq_core::board::files::FilesFrom::Base {
+        view.subtitle = source.branch.clone();
+    }
+    view
+}
+
 /// The home is the repo whose worktree holds the others' (the room's root, tuq 121).
 fn is_home(ticket: &Ticket, repo: &TicketRepoInfo) -> bool {
     let Some(at) = repo.worktree.as_deref().map(std::path::Path::new) else {
@@ -358,6 +379,159 @@ pub fn summary(changed: &TicketRepoChanges, all: &FilesChanges) -> String {
         n => format!(" in {n} repos"),
     });
     out
+}
+
+// ---- The project Files view ----
+//
+// A several-repo project's Files view names a file the same way: `backend/src/users.ts`. Its tree opens on the
+// project's repos (home first, each with its base, D6-3), each repo opening on its own base with the tickets' changes
+// in it; the desktop splits the repo off a path ([`project_split`]) to ask the service with the repo's id.
+
+/// Whether the project has several repos.
+pub fn several_in_project(repos: &[RepoInfo]) -> bool {
+    repos.len() > 1
+}
+
+/// The repos at the top of the project's tree: the home first, then the project's order, each with its base.
+pub fn project_top_rows(repos: &[RepoInfo]) -> Vec<TreeRow> {
+    let mut sorted: Vec<&RepoInfo> = repos.iter().collect();
+    sorted.sort_by_key(|r| !r.home);
+    sorted
+        .into_iter()
+        .map(|r| repo_row(&r.name, r.home, &r.base_branch))
+        .collect()
+}
+
+fn repo_row(name: &str, home: bool, base: &str) -> TreeRow {
+    TreeRow {
+        name: name.to_owned(),
+        path: name.to_owned(),
+        kind: EntryKindView::Folder,
+        depth: 0,
+        mark: None,
+        quiet: false,
+        opens: true,
+        tags: Vec::new(),
+        child: None,
+        chips: Vec::new(),
+        changed_below: None,
+        branch: None,
+        struck: false,
+        repo: Some(RepoNode {
+            home: home.then(|| HOME.to_owned()),
+            base: base.to_owned(),
+        }),
+    }
+}
+
+/// The project's repo a path names, and the path inside it.
+pub fn project_split<'a>(repos: &'a [RepoInfo], path: &'a str) -> Option<(&'a RepoInfo, &'a str)> {
+    let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+    let repo = repos.iter().find(|r| r.name == name)?;
+    Some((repo, rest))
+}
+
+/// The top folders of rows built from paths named across repos (the Changed filters): each repo's, marked as its
+/// repo (badge and base), the home's first.
+pub fn mark_repo_rows(repos: &[RepoInfo], rows: Vec<TreeRow>) -> Vec<TreeRow> {
+    rows.into_iter()
+        .map(|mut row| {
+            if row.depth == 0
+                && row.kind == EntryKindView::Folder
+                && let Some(repo) = repos.iter().find(|r| r.name == row.path)
+            {
+                row.repo = Some(RepoNode {
+                    home: repo.home.then(|| HOME.to_owned()),
+                    base: repo.base_branch.clone(),
+                });
+            }
+            row
+        })
+        .collect()
+}
+
+fn owner_in(name: &str, owner: &FileOwner) -> FileOwner {
+    let mut owner = owner.clone();
+    owner.file.path = in_repo(name, &owner.file.path);
+    owner.file.old_path = owner.file.old_path.as_deref().map(|p| in_repo(name, p));
+    owner
+}
+
+/// A folder's entries of repo `name` in the project view, named across repos.
+pub fn project_entries_in(name: &str, entries: &[ProjectEntry]) -> Vec<ProjectEntry> {
+    entries
+        .iter()
+        .map(|e| ProjectEntry {
+            path: in_repo(name, &e.path),
+            owners: e.owners.iter().map(|o| owner_in(name, o)).collect(),
+            ..e.clone()
+        })
+        .collect()
+}
+
+/// Search matches of repo `name` in the project view, named across repos: the repo leads the folder.
+pub fn project_matches_in(name: &str, matches: &[ProjectMatch]) -> Vec<ProjectMatch> {
+    let offset = u32::try_from(name.chars().count() + 1).unwrap_or(0);
+    matches
+        .iter()
+        .map(|m| ProjectMatch {
+            path: in_repo(name, &m.path),
+            folder: in_repo(name, &m.folder),
+            hit: [m.hit[0] + offset, m.hit[1] + offset],
+            owners: m.owners.iter().map(|o| owner_in(name, o)).collect(),
+            ..m.clone()
+        })
+        .collect()
+}
+
+/// A file of repo `name` as the project view reads it, named across repos (its diff too).
+pub fn project_file_in(name: &str, mut file: ProjectFile) -> ProjectFile {
+    file.path = in_repo(name, &file.path);
+    file.owners = file.owners.iter().map(|o| owner_in(name, o)).collect();
+    if let Some(diff) = &mut file.diff {
+        diff.file.path = in_repo(name, &diff.file.path);
+    }
+    file
+}
+
+/// Every repo's changes in one, grouped by ticket: a ticket changing two repos is one group with both repos' files,
+/// named across repos; the counts add up. `None` without any repo.
+pub fn project_changes(mut per_repo: Vec<(String, ProjectChanges)>) -> Option<ProjectChanges> {
+    if per_repo.is_empty() {
+        return None;
+    }
+    let source = per_repo[0].1.source.clone();
+    let mut groups: Vec<ChangeGroup> = Vec::new();
+    let mut counts = ProjectCounts::default();
+    for (name, changes) in per_repo.drain(..) {
+        let c = changes.counts;
+        counts.changed += c.changed;
+        counts.needs_you += c.needs_you;
+        counts.same_file += c.same_file;
+        for group in changes.groups {
+            let files: Vec<ChangedEntry> = group.files.iter().map(|e| entry_in(&name, e)).collect();
+            match groups.iter_mut().find(|g| g.ticket.key == group.ticket.key) {
+                Some(found) => {
+                    found.ticket.files += group.ticket.files;
+                    found.ticket.added += group.ticket.added;
+                    found.ticket.removed += group.ticket.removed;
+                    found.files.extend(files);
+                }
+                None => groups.push(ChangeGroup {
+                    ticket: group.ticket,
+                    files,
+                }),
+            }
+        }
+    }
+    counts.tickets = u32::try_from(groups.len()).unwrap_or(u32::MAX);
+    counts.needs_you_tickets =
+        u32::try_from(groups.iter().filter(|g| g.ticket.needs_you).count()).unwrap_or(u32::MAX);
+    Some(ProjectChanges {
+        source,
+        groups,
+        counts,
+    })
 }
 
 #[cfg(test)]
@@ -594,6 +768,160 @@ mod tests {
         assert!(
             rows.iter()
                 .all(|r| r.kind == EntryKindView::Folder && r.depth == 0)
+        );
+    }
+
+    #[test]
+    fn the_source_line_drops_its_base_when_the_repos_have_different_ones() {
+        let mut t = three_repos(Status::Working);
+        let source = backend_and_frontend().repos[0].changes.source.clone();
+        assert_eq!(
+            source_view(&t, &source).subtitle,
+            "otaq/SHOP-40",
+            "main and develop"
+        );
+        for r in &mut t.repos {
+            r.base = Base::Branch("main".into());
+        }
+        assert_eq!(
+            source_view(&t, &source).subtitle,
+            "otaq/SHOP-40 \u{b7} from main",
+            "one base for every repo"
+        );
+    }
+
+    fn repo_info(id: &str, name: &str, base: &str, home: bool) -> RepoInfo {
+        RepoInfo {
+            id: id.into(),
+            name: name.into(),
+            path: format!("/code/{name}"),
+            base_branch: base.into(),
+            home,
+            ..Default::default()
+        }
+    }
+
+    fn project_changes_of(key: &str, files: &[&str]) -> ProjectChanges {
+        use otaq_core::board::project_files::{OwnerTicket, ProjectSource};
+        ProjectChanges {
+            source: ProjectSource {
+                project: "SHOP".into(),
+                base_branch: "main".into(),
+                base_sha: "a1b2c3d".into(),
+                base_short: "a1b2c3d".into(),
+                worktree: None,
+                main_folder: false,
+            },
+            groups: vec![ChangeGroup {
+                ticket: OwnerTicket {
+                    key: key.parse().unwrap(),
+                    title: "Avatar".into(),
+                    status: Status::Working,
+                    stage: None,
+                    from: FilesFrom::Worktree,
+                    branch: format!("otaq/{key}"),
+                    base_branch: "main".into(),
+                    other_base: false,
+                    needs_you: false,
+                    files: u32::try_from(files.len()).unwrap(),
+                    added: 1,
+                    removed: 0,
+                },
+                files: files.iter().map(|p| file(p, 1, 0)).collect(),
+            }],
+            counts: ProjectCounts {
+                tickets: 1,
+                changed: u32::try_from(files.len()).unwrap(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn the_project_view_opens_on_its_repos_and_names_files_by_repo() {
+        let repos = vec![
+            repo_info("r1", "backend", "main", false),
+            repo_info("r2", "frontend", "develop", false),
+            repo_info("r0", "shop", "main", true),
+        ];
+        assert!(several_in_project(&repos));
+        assert!(!several_in_project(&repos[..1]));
+        let top: Vec<(String, Option<String>, String)> = project_top_rows(&repos)
+            .into_iter()
+            .map(|r| {
+                let node = r.repo.unwrap();
+                (r.name, node.home, node.base)
+            })
+            .collect();
+        assert_eq!(
+            top,
+            [
+                (
+                    "shop".to_owned(),
+                    Some("home".to_owned()),
+                    "main".to_owned()
+                ),
+                ("backend".to_owned(), None, "main".to_owned()),
+                ("frontend".to_owned(), None, "develop".to_owned()),
+            ]
+        );
+        let (repo, rest) = project_split(&repos, "frontend/src/Header.tsx").unwrap();
+        assert_eq!((repo.id.as_str(), rest), ("r2", "src/Header.tsx"));
+        assert!(project_split(&repos, "admin/x").is_none());
+
+        // SHOP-40 changes backend and frontend: one group with both repos' files, the counts added up.
+        let merged = project_changes(vec![
+            (
+                "backend".into(),
+                project_changes_of("SHOP-40", &["src/avatar.ts"]),
+            ),
+            (
+                "frontend".into(),
+                project_changes_of("SHOP-40", &["src/Header.tsx"]),
+            ),
+            (
+                "shop".into(),
+                ProjectChanges {
+                    groups: Vec::new(),
+                    counts: ProjectCounts::default(),
+                    ..project_changes_of("SHOP-40", &[])
+                },
+            ),
+        ])
+        .unwrap();
+        assert_eq!(merged.groups.len(), 1);
+        let paths: Vec<&str> = merged.groups[0]
+            .files
+            .iter()
+            .map(|e| e.file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["backend/src/avatar.ts", "frontend/src/Header.tsx"]);
+        assert_eq!(merged.groups[0].ticket.files, 2);
+        assert_eq!((merged.counts.tickets, merged.counts.changed), (1, 2));
+
+        // The Changed filter's tree: each repo a folder at the top, marked as its repo.
+        let rows = mark_repo_rows(
+            &repos,
+            crate::view_models::files_view::changed_rows(
+                &merged,
+                crate::view_models::files_view::Filter::Changed,
+            ),
+        );
+        let top: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.depth == 0)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(top, ["backend", "frontend"]);
+        assert!(
+            rows.iter()
+                .filter(|r| r.depth == 0)
+                .all(|r| r.repo.is_some())
+        );
+        assert!(
+            rows.iter()
+                .filter(|r| r.depth > 0)
+                .all(|r| r.repo.is_none())
         );
     }
 }

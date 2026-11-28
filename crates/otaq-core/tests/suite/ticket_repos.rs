@@ -266,6 +266,21 @@ async fn a_ticket_shows_only_the_repos_it_changed_and_reads_each_one_apart() {
         .await
         .unwrap();
     assert!(admin_tree.entries.iter().all(|e| e.owners.is_empty()));
+    let in_frontend = w
+        .board
+        .files_project_changes_in("SHOP", Some(&frontend_id))
+        .await
+        .unwrap();
+    assert_eq!(in_frontend.groups.len(), 1);
+    assert_eq!(in_frontend.groups[0].files[0].file.path, "Header.tsx");
+    assert!(
+        w.board
+            .files_project_changes_in("SHOP", Some(&admin_id))
+            .await
+            .unwrap()
+            .groups
+            .is_empty()
+    );
     w.board
         .check_project_repo("SHOP", Some(&admin_id))
         .await
@@ -330,5 +345,95 @@ async fn a_homes_changes_leave_out_the_repos_inside_it() {
         "otaq/SHOP-1"
     );
 
+    w.review.close("SHOP-1", true, &me()).await.unwrap();
+}
+
+/// The pieces' tags per repo: a helper writing in frontend tags frontend's file, read in its own worktree of
+/// frontend (its room's root is no repo), and once merged its recorded `frontend/…` file tags frontend's path;
+/// backend gets neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_writing_in_one_repo_tags_that_repos_files() {
+    use otaq_core::board::files::TagKind;
+    use otaq_core::caller::Caller;
+    use otaq_core::domain::Status;
+
+    let world = world().await;
+    let w = &world.w;
+    let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    world.project(&backend, &[&frontend]).await;
+    let t = w.create("SHOP", "Avatar").await;
+    otaq_core::start::prepare_room(&w.board, &w.data, &t.key.to_string())
+        .await
+        .expect("room prepared");
+    w.force_status(&t, Status::Working).await;
+    let t = w.board.ticket("SHOP-1").await.unwrap();
+    let agent = w.agent_shell(&t).await;
+    let caller = Caller::Agent {
+        ticket: t.key.clone(),
+        ticket_id: t.id.clone(),
+        session: agent.session.clone(),
+    };
+    let (_, backend_id) = repo(&t, "backend");
+    let (_, frontend_id) = repo(&t, "frontend");
+
+    let helper = w
+        .helpers
+        .start(&caller, "SHOP-1", 1, "Header", None)
+        .await
+        .unwrap()
+        .helper;
+    let h_front = PathBuf::from(&helper.worktree).join("frontend");
+    commit(&h_front, "Header.tsx", "<Avatar />\n");
+    std::fs::write(h_front.join("wip.tsx"), "x").unwrap();
+
+    let tags_in = |tree: &otaq_core::board::files::FilesTree, name: &str| {
+        tree.entries
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.tags.iter().map(|t| (t.piece, t.kind)).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let front = w
+        .board
+        .files_tree_in("SHOP-1", "", Some(&frontend_id))
+        .await
+        .unwrap();
+    assert_eq!(tags_in(&front, "Header.tsx"), [(1, TagKind::Writing)]);
+    assert_eq!(tags_in(&front, "wip.tsx"), [(1, TagKind::Writing)]);
+    let back = w
+        .board
+        .files_tree_in("SHOP-1", "", Some(&backend_id))
+        .await
+        .unwrap();
+    assert!(
+        back.entries.iter().all(|e| e.tags.is_empty()),
+        "{:?}",
+        back.entries
+    );
+
+    std::fs::remove_file(h_front.join("wip.tsx")).unwrap();
+    w.helpers.merge(&caller, "SHOP-1", 1).await.unwrap();
+    let front = w
+        .board
+        .files_changes_in("SHOP-1", Some(&frontend_id))
+        .await
+        .unwrap();
+    let header = front
+        .files
+        .iter()
+        .find(|e| e.file.path == "Header.tsx")
+        .expect("the merged file in frontend");
+    assert_eq!(header.tags.len(), 1);
+    assert_eq!(
+        (header.tags[0].piece, header.tags[0].kind),
+        (1, TagKind::Merged)
+    );
+    let back = w
+        .board
+        .files_changes_in("SHOP-1", Some(&backend_id))
+        .await
+        .unwrap();
+    assert!(back.files.iter().all(|e| e.tags.is_empty()));
     w.review.close("SHOP-1", true, &me()).await.unwrap();
 }

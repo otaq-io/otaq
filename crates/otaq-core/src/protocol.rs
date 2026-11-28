@@ -637,6 +637,10 @@ pub enum Request {
     /// Every owner's changed files, grouped by ticket; answered with [`Reply::ProjectChanges`].
     #[serde(rename = "files.project_changes")]
     FilesProjectChanges(ProjectParams),
+    /// One repo's owners' changed files, grouped by ticket, in a several-repo project (tuq 122); answered with
+    /// [`Reply::ProjectChanges`].
+    #[serde(rename = "files.project_repo_changes")]
+    FilesProjectRepoChanges(ProjectRepoParams),
     /// The source picker's rows: the base, tickets with a worktree, tickets without; answered with
     /// [`Reply::ProjectSources`].
     #[serde(rename = "files.project_sources")]
@@ -1984,6 +1988,13 @@ pub struct ProjectParams {
     pub project: String,
 }
 
+/// `{"project": "SHOP", "repo": "…"}`: one repo of a project (`ProjectInfo.repos` id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRepoParams {
+    pub project: String,
+    pub repo: String,
+}
+
 /// `{"hint": "gallery_sample"}`: a one-time hint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HintParams {
@@ -2296,6 +2307,7 @@ impl Request {
             Self::FilesProjectRead(_) => "files.project_read",
             Self::FilesProjectDiff(_) => "files.project_diff",
             Self::FilesProjectChanges(_) => "files.project_changes",
+            Self::FilesProjectRepoChanges(_) => "files.project_repo_changes",
             Self::FilesProjectSources(_) => "files.project_sources",
             Self::ReviewCommentAdd(_) => "review.comment_add",
             Self::ReviewCommentReply(_) => "review.comment_reply",

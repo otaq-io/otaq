@@ -251,6 +251,7 @@ async fn several_view(
     });
     let mut view = vm::tab_view(ticket, &tree.source, &[], count, search_keys);
     view.rows = repos_vm::top_rows(ticket);
+    view.source = repos_vm::source_view(ticket, &tree.source);
     Ok(Load {
         view: Some(view),
         problem: None,

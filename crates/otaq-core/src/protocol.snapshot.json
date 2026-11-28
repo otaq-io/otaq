@@ -7237,6 +7237,19 @@
         }
       }
     },
+    "ProjectRepoParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "ProjectRunning": {
       "kind": "struct",
       "fields": {
@@ -8606,6 +8619,9 @@
         },
         "files.project_read": {
           "newtype": "ProjectFilesPathParams"
+        },
+        "files.project_repo_changes": {
+          "newtype": "ProjectRepoParams"
         },
         "files.project_search": {
           "newtype": "ProjectFilesSearchParams"

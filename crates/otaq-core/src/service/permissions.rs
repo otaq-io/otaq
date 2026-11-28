@@ -252,6 +252,7 @@ async fn action_for(
         | R::FilesProjectRead(_)
         | R::FilesProjectDiff(_)
         | R::FilesProjectChanges(_)
+        | R::FilesProjectRepoChanges(_)
         | R::FilesProjectSources(_)
         | R::ReviewComments(_)
         | R::ReviewFeedback(_)

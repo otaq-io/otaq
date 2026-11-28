@@ -247,8 +247,21 @@ pub(super) struct Source {
     pub(super) from: Option<String>,
     /// The slot of [`TicketChangesCache`] its changes are kept in: the ticket's, or the ticket's in one repo.
     pub(super) cache_key: String,
-    /// Worktrees: the room's other repos inside this one (a home's, tuq 121), relative to it; never its changes.
+    /// The room's other repos inside this one's worktree (a home's, tuq 121), relative to it; never its changes.
     pub(super) nested: Vec<String>,
+    /// Where the repo sits in the ticket's room, for the pieces' tags.
+    pub(super) room_folder: RoomFolder,
+}
+
+/// Where the repo a [`Source`] reads sits in its ticket's room: the pieces' tags name files from the room's root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RoomFolder {
+    /// A one-repo ticket: its room is the repo's worktree.
+    OneRepo,
+    /// At this folder from the room's root (`backend`; empty for the home, the root).
+    At(String),
+    /// A several-repo ticket whose room isn't on disk any more: no tags.
+    Unknown,
 }
 
 /// Every change of a source, by path, with the pieces' tags.
@@ -722,6 +735,17 @@ impl Board {
             Some(id) => format!("{}/{id}", ticket.id),
         };
         let nested = picked.nested;
+        let room_folder = if ticket.repos.len() < 2 {
+            RoomFolder::OneRepo
+        } else {
+            match (ticket.room_root(), work.worktree.as_deref()) {
+                (Some(root), Some(wt)) => match Path::new(wt).strip_prefix(&root) {
+                    Ok(rel) => RoomFolder::At(rel.to_string_lossy().replace('\\', "/")),
+                    Err(_) => RoomFolder::Unknown,
+                },
+                _ => RoomFolder::Unknown,
+            }
+        };
 
         if let (Some(branch), Some(base_sha)) = (work.branch, base_sha) {
             let info = FilesSource {
@@ -749,6 +773,7 @@ impl Board {
                     from: Some(from),
                     cache_key,
                     nested,
+                    room_folder,
                 });
             }
             let rev = format!("refs/heads/{branch}");
@@ -760,7 +785,8 @@ impl Board {
                     worktree: None,
                     from: None,
                     cache_key,
-                    nested: Vec::new(),
+                    nested,
+                    room_folder,
                 });
             }
         }
@@ -778,7 +804,8 @@ impl Board {
             worktree: None,
             from: None,
             cache_key,
-            nested: Vec::new(),
+            nested,
+            room_folder,
         })
     }
 
@@ -852,16 +879,20 @@ impl Board {
         };
         let tags = match source.info.from {
             FilesFrom::Base => HashMap::new(),
-            _ => self.piece_tags(&source.info.key).await?,
+            _ => self.piece_tags(&source.info.key, source).await?,
         };
         Ok(Changes::new(entries, tags, untracked))
     }
 
     /// The pieces that changed each path (d0133): a merged helper's recorded files ("40.1"), then a working helper's
-    /// changes in its own worktree since it left the ticket's branch, uncommitted ones too ("40.2 ✎").
+    /// changes in its own worktree since it left the ticket's branch, uncommitted ones too ("40.2 ✎"). In a
+    /// several-repo ticket, the repo `source` shows: a helper's recorded files are named from its room's root (piece
+    /// 5), so only those inside this repo's folder count, by their path in the repo; and a working helper's changes are
+    /// read in its own worktree of this repo, at the same folder of its room (as `Helpers::room_of` finds it).
     async fn piece_tags(
         &self,
         key: &TicketKey,
+        source: &Source,
     ) -> Result<HashMap<String, Vec<PieceTag>>, BoardError> {
         let ticket = self.ticket(&key.to_string()).await?;
         let helpers = crate::helpers::store::of_ticket(self.store().pool(), &ticket.id).await?;
@@ -872,15 +903,34 @@ impl Board {
                 list.push(PieceTag { piece, kind });
             }
         };
+        // Where this repo sits in a several-repo room (`backend`; empty for the home), and the other repos inside it.
+        let (folder, nested) = match &source.room_folder {
+            RoomFolder::OneRepo => (None, Vec::new()),
+            RoomFolder::At(folder) => (Some(folder.as_str()), source.nested.clone()),
+            RoomFolder::Unknown => return Ok(tags),
+        };
+        // A path named from the room's root, as this repo's: `backend/api.rs` is backend's `api.rs`; the home's are
+        // the paths outside every other repo.
+        let in_repo = |path: &str| -> Option<String> {
+            match folder {
+                None => Some(path.to_owned()),
+                Some("") => (!nested.iter().any(|n| path == n || under(path, n).is_some()))
+                    .then(|| path.to_owned()),
+                Some(folder) => under(path, folder).map(str::to_owned),
+            }
+        };
         for helper in helpers
             .iter()
             .filter(|h| h.status == crate::helpers::HelperStatus::Merged)
         {
-            for path in &helper.files {
-                add(path.clone(), helper.piece, TagKind::Merged);
+            for path in helper.files.iter().filter_map(|p| in_repo(p)) {
+                add(path, helper.piece, TagKind::Merged);
             }
         }
-        let branch = ticket.branch().map(str::to_owned);
+        let branch = match folder {
+            None => ticket.branch().map(str::to_owned),
+            Some(_) => Some(source.info.branch.clone()),
+        };
         let git = self.git()?;
         for helper in helpers.iter().filter(|h| {
             !matches!(
@@ -888,13 +938,16 @@ impl Board {
                 crate::helpers::HelperStatus::Merged | crate::helpers::HelperStatus::Dropped
             )
         }) {
-            let worktree = Path::new(&helper.worktree);
+            let worktree = match folder {
+                None | Some("") => PathBuf::from(&helper.worktree),
+                Some(folder) => Path::new(&helper.worktree).join(folder),
+            };
             let Some(branch) = branch.as_deref().filter(|_| worktree.is_dir()) else {
                 continue;
             };
             let committed = git
                 .run(
-                    worktree,
+                    &worktree,
                     &[
                         "diff",
                         "--name-only",
@@ -904,7 +957,9 @@ impl Board {
                 )
                 .await
                 .unwrap_or_default();
-            let uncommitted = git.uncommitted_files(worktree).await.unwrap_or_default();
+            let uncommitted = crate::helpers::room::uncommitted(git, &worktree, &nested)
+                .await
+                .unwrap_or_default();
             for path in committed
                 .lines()
                 .filter(|l| !l.is_empty())

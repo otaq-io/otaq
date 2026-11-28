@@ -730,6 +730,12 @@ pub(super) async fn handle(
                 .await
                 .map(|c| Reply::ProjectChanges(Box::new(c)))
         }),
+        Request::FilesProjectRepoChanges(p) => boxed(move || async move {
+            board
+                .files_project_changes_in(&p.project, Some(&p.repo))
+                .await
+                .map(|c| Reply::ProjectChanges(Box::new(c)))
+        }),
         Request::FilesProjectSources(p) => boxed(move || async move {
             board
                 .files_project_sources(&p.project)

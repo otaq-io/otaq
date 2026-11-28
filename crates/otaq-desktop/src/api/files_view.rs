@@ -17,6 +17,7 @@ use otaq_view::view_models::board::{BoardInput, ticket_card};
 use otaq_view::view_models::diff_page;
 use otaq_view::view_models::files_tab::{self, SearchView, TreeRow};
 use otaq_view::view_models::files_view::{self as vm, Filter};
+use otaq_view::view_models::ticket_repos as repos_vm;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -84,6 +85,13 @@ async fn working(app: &App, project: &str) -> bool {
 
 pub async fn view(app: &App, params: ViewParams) -> Result<Load, RequestError> {
     let base_only = params.base_only.unwrap_or(false);
+    // Several repos: the repos at the top (D6-3), each opening on its own base.
+    if params.worktree.is_none() {
+        let repos = project_repos(app, &params.project).await?;
+        if repos_vm::several_in_project(&repos) {
+            return several_view(app, &params, &repos, base_only).await;
+        }
+    }
     let tree = |base_only| {
         app.service
             .send(Request::FilesProjectTree(ProjectFilesPathParams {
@@ -146,6 +154,144 @@ pub async fn view(app: &App, params: ViewParams) -> Result<Load, RequestError> {
     })
 }
 
+/// The project's repos (`ProjectInfo.repos`); none when the project isn't listed.
+async fn project_repos(
+    app: &App,
+    project: &str,
+) -> Result<Vec<otaq_core::repos::RepoInfo>, RequestError> {
+    match app.service.send(Request::ProjectList).await? {
+        Reply::Projects(projects) => Ok(projects
+            .into_iter()
+            .find(|p| p.key == project)
+            .map(|p| p.repos)
+            .unwrap_or_default()),
+        other => Err(unexpected("project.list", &other)),
+    }
+}
+
+/// Every repo's changes of a several-repo project, grouped by ticket and named across repos.
+async fn several_changes(
+    app: &App,
+    project: &str,
+    repos: &[otaq_core::repos::RepoInfo],
+) -> Result<otaq_core::board::project_files::ProjectChanges, RequestError> {
+    let mut per_repo = Vec::with_capacity(repos.len());
+    for repo in repos {
+        match app
+            .service
+            .send(Request::FilesProjectRepoChanges(
+                otaq_core::protocol::ProjectRepoParams {
+                    project: project.to_owned(),
+                    repo: repo.id.clone(),
+                },
+            ))
+            .await?
+        {
+            Reply::ProjectChanges(c) => per_repo.push((repo.name.clone(), *c)),
+            other => return Err(unexpected("files.project_repo_changes", &other)),
+        }
+    }
+    repos_vm::project_changes(per_repo)
+        .ok_or_else(|| RequestError::plain(format!("{project} has no repos")))
+}
+
+/// A several-repo project's view: under All files the repos at the top, home first; under a Changed filter the
+/// changed files of every repo, each repo a folder at the top. The counts add up every repo's.
+async fn several_view(
+    app: &App,
+    params: &ViewParams,
+    repos: &[otaq_core::repos::RepoInfo],
+    base_only: bool,
+) -> Result<Load, RequestError> {
+    let (keys, working) = tokio::join!(super::keymap::labels(app), working(app, &params.project));
+    let keys = vm::ViewKeys {
+        go_to_file: keys.label(KeyAction::GoToFile),
+        new_ticket: keys.label(KeyAction::NewTicket),
+    };
+    let first = repos
+        .iter()
+        .find(|r| r.home)
+        .or_else(|| repos.first())
+        .map(|r| r.id.clone());
+    let answer = match (params.filter, base_only) {
+        (Filter::All, true) => app
+            .service
+            .send(Request::FilesProjectTree(ProjectFilesPathParams {
+                project: params.project.clone(),
+                path: String::new(),
+                base_only: true,
+                worktree: None,
+                repo: first,
+            }))
+            .await
+            .and_then(|r| match r {
+                Reply::ProjectTree(t) => Ok(vm::page(
+                    &t.source,
+                    None,
+                    Filter::All,
+                    repos_vm::project_top_rows(repos),
+                    keys,
+                    working,
+                )),
+                other => Err(unexpected("files.project_tree", &other)),
+            }),
+        (Filter::All, false) => several_changes(app, &params.project, repos)
+            .await
+            .map(|c| {
+                vm::page(
+                    &c.source,
+                    Some(&c.counts),
+                    Filter::All,
+                    repos_vm::project_top_rows(repos),
+                    keys,
+                    working,
+                )
+            }),
+        (filter, _) => several_changes(app, &params.project, repos)
+            .await
+            .map(|c| {
+                vm::page(
+                    &c.source,
+                    Some(&c.counts),
+                    filter,
+                    repos_vm::mark_repo_rows(repos, vm::changed_rows(&c, filter)),
+                    keys,
+                    working,
+                )
+            }),
+    };
+    Ok(match answer {
+        Ok(page) => Load {
+            view: Some(page),
+            problem: None,
+        },
+        Err(e) => Load {
+            view: None,
+            problem: Some(e.message),
+        },
+    })
+}
+
+/// A several-repo project's path (`backend/src/users.ts`) as the service takes it: the repo's id, the path inside it
+/// and the repo's name; `None` for a one-repo project, or one of your own worktrees.
+async fn in_project_repo(
+    app: &App,
+    project: &str,
+    path: &str,
+    worktree: Option<&str>,
+) -> Result<Option<(String, String, String)>, RequestError> {
+    if worktree.is_some() {
+        return Ok(None);
+    }
+    let repos = project_repos(app, project).await?;
+    if !repos_vm::several_in_project(&repos) {
+        return Ok(None);
+    }
+    let (repo, rest) = repos_vm::project_split(&repos, path)
+        .ok_or_else(|| RequestError::plain(format!("{path} isn't in any of {project}'s repos")))?;
+    Ok(Some((repo.id.clone(), rest.to_owned(), repo.name.clone())))
+}
+
 /// A folder of the base, opened at `depth`.
 #[derive(Debug, Clone, Deserialize, TS)]
 #[ts(rename = "FilesViewTreeParams")]
@@ -160,18 +306,29 @@ pub struct TreeParams {
 }
 
 pub async fn tree(app: &App, params: TreeParams) -> Result<Vec<TreeRow>, RequestError> {
+    let picked = in_project_repo(app, &params.project, &params.path, params.worktree.as_deref()).await?;
+    let (repo, path, name) = match picked {
+        Some((repo, path, name)) => (Some(repo), path, Some(name)),
+        None => (None, params.path, None),
+    };
     match app
         .service
         .send(Request::FilesProjectTree(ProjectFilesPathParams {
             project: params.project,
-            path: params.path,
+            path,
             base_only: false,
             worktree: params.worktree,
-            repo: None,
+            repo,
         }))
         .await?
     {
-        Reply::ProjectTree(tree) => Ok(vm::entry_rows(&tree.entries, params.depth)),
+        Reply::ProjectTree(tree) => Ok(match name {
+            Some(name) => vm::entry_rows(
+                &repos_vm::project_entries_in(&name, &tree.entries),
+                params.depth,
+            ),
+            None => vm::entry_rows(&tree.entries, params.depth),
+        }),
         other => Err(unexpected("files.project_tree", &other)),
     }
 }
@@ -189,6 +346,12 @@ pub struct SearchParams {
 }
 
 pub async fn search(app: &App, params: SearchParams) -> Result<SearchView, RequestError> {
+    if params.worktree.is_none() {
+        let repos = project_repos(app, &params.project).await?;
+        if repos_vm::several_in_project(&repos) {
+            return several_search(app, &params, &repos).await;
+        }
+    }
     match app
         .service
         .send(Request::FilesProjectSearch(ProjectFilesSearchParams {
@@ -202,6 +365,46 @@ pub async fn search(app: &App, params: SearchParams) -> Result<SearchView, Reque
         Reply::ProjectSearch(found) => Ok(vm::search_view(&params.query, &found)),
         other => Err(unexpected("files.project_search", &other)),
     }
+}
+
+/// A several-repo project's search: every repo's matches, named across repos, in the repos' order.
+async fn several_search(
+    app: &App,
+    params: &SearchParams,
+    repos: &[otaq_core::repos::RepoInfo],
+) -> Result<SearchView, RequestError> {
+    let mut all: Option<otaq_core::board::project_files::ProjectSearch> = None;
+    for repo in repos {
+        let found = match app
+            .service
+            .send(Request::FilesProjectSearch(ProjectFilesSearchParams {
+                project: params.project.clone(),
+                query: params.query.clone(),
+                worktree: None,
+                repo: Some(repo.id.clone()),
+            }))
+            .await?
+        {
+            Reply::ProjectSearch(found) => *found,
+            other => return Err(unexpected("files.project_search", &other)),
+        };
+        let matches = repos_vm::project_matches_in(&repo.name, &found.matches);
+        match &mut all {
+            Some(all) => {
+                all.total = all.total.saturating_add(found.total);
+                all.matches.extend(matches);
+            }
+            None => {
+                all = Some(otaq_core::board::project_files::ProjectSearch {
+                    matches,
+                    ..found
+                })
+            }
+        }
+    }
+    let mut all = all.ok_or_else(|| RequestError::plain("no repos".to_owned()))?;
+    all.matches.truncate(otaq_core::board::files::SEARCH_LIMIT);
+    Ok(vm::search_view(&params.query, &all))
 }
 
 /// The shown project.
@@ -352,18 +555,26 @@ pub struct FileParams {
 /// A picked file (`files.project_read`): the base's lines with the bars, highlighted off the runtime's threads (a
 /// long file takes a while), and Changed by.
 pub async fn file(app: &App, params: FileParams) -> Result<vm::FilePane, RequestError> {
+    let picked = in_project_repo(app, &params.project, &params.path, params.worktree.as_deref()).await?;
+    let (repo, path, name) = match picked {
+        Some((repo, path, name)) => (Some(repo), path, Some(name)),
+        None => (None, params.path, None),
+    };
     let read = match app
         .service
         .send(Request::FilesProjectRead(ProjectFilesPathParams {
             project: params.project.clone(),
-            path: params.path,
+            path,
             base_only: false,
             worktree: params.worktree,
-            repo: None,
+            repo,
         }))
         .await?
     {
-        Reply::ProjectFile(file) => file,
+        Reply::ProjectFile(file) => match name {
+            Some(name) => Box::new(repos_vm::project_file_in(&name, *file)),
+            None => file,
+        },
         other => return Err(unexpected("files.project_read", &other)),
     };
     let keys: Vec<String> = read.owners.iter().map(|o| o.key.to_string()).collect();
@@ -391,19 +602,28 @@ pub struct DiffParams {
 
 /// Its hunks against the ticket's base (uncommitted edits included), highlighted; no line comments (d0017).
 pub async fn diff(app: &App, params: DiffParams) -> Result<diff_page::FileView, RequestError> {
-    let diff = match app
+    let picked = in_project_repo(app, &params.project, &params.path, None).await?;
+    let named = picked.is_some();
+    let (repo, path) = match picked {
+        Some((repo, path, _)) => (Some(repo), path),
+        None => (None, params.path.clone()),
+    };
+    let mut diff = match app
         .service
         .send(Request::FilesProjectDiff(ProjectFilesDiffParams {
             project: params.project,
-            path: params.path,
+            path,
             ticket: params.ticket,
-            repo: None,
+            repo,
         }))
         .await?
     {
         Reply::FileDiff(diff) => diff,
         other => return Err(unexpected("files.project_diff", &other)),
     };
+    if named {
+        diff.file.path = params.path.clone();
+    }
     tokio::task::spawn_blocking(move || diff_page::file_view(&diff))
         .await
         .map_err(|e| RequestError::plain(e.to_string()))
@@ -412,6 +632,29 @@ pub async fn diff(app: &App, params: DiffParams) -> Result<diff_page::FileView, 
 /// All changes (FIL-08): every ticket's changed files, grouped, without their lines (each file's come from
 /// `files.diff` of its ticket as it scrolls into view); Unified / Split as the Files tab keeps it.
 pub async fn changes(app: &App, params: ProjectOnly) -> Result<vm::ChangesPane, RequestError> {
+    let repos = project_repos(app, &params.project).await?;
+    let changes = if repos_vm::several_in_project(&repos) {
+        Box::new(several_changes(app, &params.project, &repos).await?)
+    } else {
+        one_repo_changes(app, &params.project).await?
+    };
+    let keys: Vec<String> = changes
+        .groups
+        .iter()
+        .map(|g| g.ticket.key.to_string())
+        .collect();
+    let facts = owner_facts(app, &params.project, &keys).await;
+    let memory = app.review.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Ok(vm::changes_pane(&changes, &facts, &memory))
+}
+
+async fn one_repo_changes(
+    app: &App,
+    project: &str,
+) -> Result<Box<otaq_core::board::project_files::ProjectChanges>, RequestError> {
+    let params = ProjectOnly {
+        project: project.to_owned(),
+    };
     let changes = match app
         .service
         .send(Request::FilesProjectChanges(ProjectParams {
@@ -422,14 +665,7 @@ pub async fn changes(app: &App, params: ProjectOnly) -> Result<vm::ChangesPane, 
         Reply::ProjectChanges(c) => c,
         other => return Err(unexpected("files.project_changes", &other)),
     };
-    let keys: Vec<String> = changes
-        .groups
-        .iter()
-        .map(|g| g.ticket.key.to_string())
-        .collect();
-    let facts = owner_facts(app, &params.project, &keys).await;
-    let memory = app.review.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    Ok(vm::changes_pane(&changes, &facts, &memory))
+    Ok(changes)
 }
 
 #[cfg(test)]
@@ -460,6 +696,96 @@ mod tests {
     use crate::service::testing::{Harness, connected};
 
     use super::*;
+
+    /// A several-repo project (tuq 122, frame D6-3): the tree opens on its repos, each with its base; a repo opens on
+    /// its own base, its files named `<repo>/<path>`; a file reads from its repo, and the search covers every repo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_several_repo_project_opens_on_its_repos() {
+        let h = Harness::new(None);
+        h.wait_for("connected", connected).await;
+        let repos = TempRepos::new();
+        let backend = repos.repo("backend", 2);
+        let frontend = repos.repo("frontend", 1);
+        let Reply::ProjectAdded { project, .. } = h
+            .app
+            .service
+            .send(Request::ProjectAdd(AddProject {
+                path: backend.display().to_string(),
+                key: Some("SHOP".into()),
+                base_branch: None,
+            }))
+            .await
+            .unwrap()
+        else {
+            panic!("no project");
+        };
+        h.app
+            .service
+            .send(Request::ProjectRepoAdd(otaq_core::protocol::RepoAddParams {
+                project: project.key.clone(),
+                path: frontend.display().to_string(),
+            }))
+            .await
+            .unwrap();
+        let key = project.key.clone();
+
+        let view = table(&h.app, "files_view.view", json!({ "project": key, "filter": "all" }))
+            .await
+            .unwrap();
+        let rows = &view["view"]["rows"];
+        assert_eq!(rows[0]["name"], "backend", "{view}");
+        assert_eq!(rows[0]["repo"]["base"], "main");
+        assert_eq!(rows[1]["name"], "frontend");
+        assert_eq!(rows[1]["kind"], "folder");
+
+        let inside = table(
+            &h.app,
+            "files_view.tree",
+            json!({ "project": key, "path": "frontend", "depth": 1 }),
+        )
+        .await
+        .unwrap();
+        let paths: Vec<&str> = inside
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["frontend/file1.txt"], "{inside}");
+        assert_eq!(inside[0]["depth"], 1);
+
+        let file = table(
+            &h.app,
+            "files_view.file",
+            json!({ "project": key, "path": "backend/file2.txt" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(file["subtitle"], "on main \u{b7} read-only", "{file}");
+        assert!(
+            table(&h.app, "files_view.file", json!({ "project": key, "path": "frontend/file2.txt" }))
+                .await
+                .is_err(),
+            "frontend has no file2.txt"
+        );
+
+        let found = table(&h.app, "files_view.search", json!({ "project": key, "query": "file1" }))
+            .await
+            .unwrap();
+        let found: Vec<&str> = found["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, ["backend/file1.txt", "frontend/file1.txt"]);
+
+        let changes = table(&h.app, "files_view.changes", json!({ "project": key }))
+            .await
+            .unwrap();
+        assert_eq!(changes["groups"], json!([]));
+        h.service.stop_all().await;
+    }
 
     /// A project nobody is changing: a file reads as on main, read-only, with no Changed by; All changes says nothing
     /// is changing; a file's menu and New ticket's description; Diff of a ticket that isn't changing files is refused;
