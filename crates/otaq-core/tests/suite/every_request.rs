@@ -46,6 +46,9 @@ fn sample(method: &str, unit: bool) -> Request {
         if method == "flow.propose" {
             params["source"] = json!({"from": "project", "project": "NOPE"});
         }
+        if method == "project.no_home" {
+            params["no_home"] = json!(true);
+        }
         if method == "project_view.set" {
             params["view"] = json!({});
         }
@@ -200,6 +203,9 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::ProjectRepoAdd(_)
         | Request::ProjectRepoRemove(_)
         | Request::ProjectRepoHome(_)
+        | Request::ProjectSharedDocs(_)
+        | Request::ProjectHomeMake(_)
+        | Request::ProjectNoHome(_)
         | Request::BoardSnapshot(_)
         | Request::TicketGet(_)
         | Request::TicketList(_)

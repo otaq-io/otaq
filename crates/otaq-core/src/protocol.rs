@@ -284,6 +284,17 @@ pub enum Request {
     /// Marks a repo as the project's home, or unmarks it (121, 133); answered with [`Reply::Project`].
     #[serde(rename = "project.repo_home")]
     ProjectRepoHome(RepoHomeParams),
+    /// Where the project's shared docs live, whether Otaq can make its home and what it would write, and the repos
+    /// whose settings are still empty (134, 137); answered with [`Reply::SharedDocs`]. Only reads.
+    #[serde(rename = "project.shared_docs")]
+    ProjectSharedDocs(ProjectParams),
+    /// Otaq makes the project's home from the folder its repos share (134); answered with [`Reply::Project`], refused
+    /// with `home_not_offered` and why.
+    #[serde(rename = "project.home_make")]
+    ProjectHomeMake(ProjectParams),
+    /// "No home: my docs live elsewhere" (134), or forgets it; answered with [`Reply::Ok`].
+    #[serde(rename = "project.no_home")]
+    ProjectNoHome(NoHomeParams),
 
     /// A project's columns with sorted cards; answered with [`Reply::Board`].
     #[serde(rename = "board.snapshot")]
@@ -1775,6 +1786,13 @@ pub struct RepoHomeParams {
     pub home: bool,
 }
 
+/// `{"project": "SHOP", "no_home": true}`: the project's shared docs live elsewhere (134), or that is forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoHomeParams {
+    pub project: String,
+    pub no_home: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageParams {
     /// The project whose tickets' tokens to include (its key).
@@ -2175,6 +2193,9 @@ impl Request {
             Self::ProjectRepoAdd(_) => "project.repo_add",
             Self::ProjectRepoRemove(_) => "project.repo_remove",
             Self::ProjectRepoHome(_) => "project.repo_home",
+            Self::ProjectSharedDocs(_) => "project.shared_docs",
+            Self::ProjectHomeMake(_) => "project.home_make",
+            Self::ProjectNoHome(_) => "project.no_home",
             Self::BoardSnapshot(_) => "board.snapshot",
             Self::TicketGet(_) => "ticket.get",
             Self::TicketList(_) => "ticket.list",
@@ -2422,6 +2443,8 @@ pub enum Reply {
     Branches(Branches),
     /// The answer to `project.repos_inside`: the git repos inside the folder (121).
     FoundRepos(Vec<crate::board::projects::FoundRepo>),
+    /// The answer to `project.shared_docs` (134).
+    SharedDocs(Box<crate::repos::home::SharedDocs>),
     PrProvider(crate::pr::provider::PrProvider),
     PrOutcome(crate::pr::service::PrOutcome),
     PrFlow(Box<crate::pr::flow::PrFlowView>),

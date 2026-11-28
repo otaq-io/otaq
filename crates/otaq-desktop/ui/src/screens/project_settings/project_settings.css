@@ -254,3 +254,171 @@
 .project-settings-remove-repo-note {
   color: var(--text-muted);
 }
+
+/* Repos → Shared docs (tuq 134; frames S-1, E1-B3, E2-A5, E2-A6). */
+.project-settings-shared-docs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--border-card);
+}
+
+.project-settings-shared-docs-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project-settings-shared-docs-title {
+  margin: 0;
+  color: var(--text-primary);
+  font: 600 13px var(--font-ui);
+}
+
+.project-settings-shared-docs-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  color: var(--text-body);
+  font: 400 13px var(--font-ui);
+}
+
+.project-settings-shared-docs-detail,
+.project-settings-shared-docs-note {
+  margin: 0;
+  color: var(--text-muted);
+  font: 400 12px var(--font-ui);
+}
+
+/* The multi-repo setup guide (tuq 134; frame E1-B). */
+.repos-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.repos-guide-heading,
+.repos-guide-empty-title {
+  margin: 0 0 4px;
+  color: var(--text-primary);
+  font: 600 14px var(--font-ui);
+}
+
+.repos-guide-intro,
+.repos-guide-not-offered,
+.repos-guide-answer-text,
+.repos-guide-empty-note,
+.repos-guide-writes-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font: 400 12px var(--font-ui);
+}
+
+.repos-guide-not-offered {
+  margin-top: 8px;
+  color: var(--text-muted);
+}
+
+.repos-guide-answers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.repos-guide-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--r-lg);
+  background: var(--bg-card);
+}
+
+.repos-guide-answer[data-picked] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.repos-guide-answer-title {
+  font-weight: 600;
+}
+
+.repos-guide-answer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.repos-guide-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--r-md);
+  background: var(--st-attn-bg);
+  color: var(--text-body);
+  font: 400 12px var(--font-ui);
+}
+
+.repos-guide-writes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.repos-guide-writes-heading,
+.repos-guide-file-label,
+.repos-guide-own-label {
+  margin: 0;
+  color: var(--text-secondary);
+  font: 600 12px var(--font-ui);
+}
+
+.repos-guide-file-lines {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  overflow-x: auto;
+  border-radius: var(--r-md);
+  background: var(--bg-panel);
+  color: var(--text-body);
+  font: 400 12px var(--font-mono);
+  white-space: pre;
+}
+
+.repos-guide-own {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.repos-guide-own-name {
+  font-weight: 600;
+}
+
+.repos-guide-own-folder,
+.repos-guide-own-picked {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font: 400 12px var(--font-mono);
+}
+
+.repos-guide-own-folder-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.repos-guide-empty ul {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  color: var(--text-body);
+  font: 400 13px var(--font-ui);
+}

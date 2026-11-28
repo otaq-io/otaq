@@ -215,6 +215,8 @@ stored_enum! {
         RepoChanged = "repo_changed",
         /// The project's only repo can't be removed: a project keeps at least one (133).
         LastRepo = "last_repo",
+        /// Otaq can't make the project's home from the folder its repos share (134): the message says why.
+        HomeNotOffered = "home_not_offered",
         /// The project key's format is wrong.
         BadKey = "bad_key",
         /// Another project uses the key.

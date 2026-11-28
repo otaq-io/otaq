@@ -104,6 +104,8 @@ pub use report::OpenReports;
 #[cfg(test)]
 pub use report::export_types as export_report_types;
 #[cfg(test)]
+pub use repos_guide::export_types as export_repos_guide_types;
+#[cfg(test)]
 pub use review::{
     Available as ReviewAvailable, ChangeParams as DecisionChangeParams,
     ChangeViewParams as DecisionChangeViewParams, MergeIntoParams, MergeParams as LocalMergeParams,
@@ -209,6 +211,7 @@ areas! {
     board,
     settings,
     project_settings,
+    repos_guide,
     drawer,
     onboarding,
     tools,

@@ -2,6 +2,7 @@
 import type { ProjectSettingsNavItem } from "./ProjectSettingsNavItem";
 import type { SettingsAddRepo } from "./SettingsAddRepo";
 import type { SettingsPage } from "./SettingsPage";
+import type { SharedDocsView } from "./SharedDocsView";
 
 /**
  * The whole page (`project_settings.view`): the project's name and folder over the section list, the list, the
@@ -24,4 +25,9 @@ page: SettingsPage,
  * A one-repo project's quiet "Add a repo…" at the end of the Repository card (frame FE); with several repos Add
  * repo is in the Repos card instead, so this is `None`.
  */
-add_repo?: SettingsAddRepo, };
+add_repo?: SettingsAddRepo, 
+/**
+ * With several repos: Repos → Shared docs, where the project's shared docs live (134; frames S-1, E2-A5), from
+ * [`super::repos_guide::shared_docs`]. `None` for one repo.
+ */
+shared_docs?: SharedDocsView, };

@@ -208,7 +208,14 @@ async fn view(app: &App, key: &str) -> Result<vm::View, RequestError> {
         Err(_) => true,
     };
     let delivery = current_delivery(app, key).await;
-    Ok(vm::view(&ProjectInputs {
+    // With several repos, Repos → Shared docs (134); a one-repo project sees nothing new.
+    let shared_docs = if info.repos.len() > 1 {
+        let docs = super::repos_guide::shared_docs(app, key).await?;
+        otaq_view::view_models::repos_guide::shared_docs(&info, &docs)
+    } else {
+        None
+    };
+    let mut view = vm::view(&ProjectInputs {
         info: &info,
         settings: &settings,
         problems: &problems,
@@ -220,7 +227,9 @@ async fn view(app: &App, key: &str) -> Result<vm::View, RequestError> {
         project_agent: &project_agent,
         tool_connected,
         delivery: delivery.as_ref(),
-    }))
+    });
+    view.shared_docs = shared_docs;
+    Ok(view)
 }
 
 /// Applies one edit. A refused value comes back as the request's error.

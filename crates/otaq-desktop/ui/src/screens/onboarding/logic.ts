@@ -1,6 +1,7 @@
 // Onboarding's moment of interaction, without the DOM: which step shows, what the Add project form holds, and what
 // adding a project asks of the app. Every word and rule is Rust's (`onboarding_page.rs`, `onboarding.rs`,
 // `add_project.rs`); this file only moves between them.
+import { openOverlay } from "../../app/overlays";
 import { selectProject } from "../../app/selection";
 import type { AddProjectFlowPick } from "../../generated/AddProjectFlowPick";
 import type { AddProjectParams } from "../../generated/AddProjectParams";
@@ -104,11 +105,16 @@ export interface AddedRoutes {
   select: (project: string) => void;
   editFlow: (project: string) => void;
   suggest: (project: string) => Promise<unknown>;
+  /** The multi-repo setup guide (tuq 134): it shows only when the project came with several repos. */
+  guide?: (project: string) => void;
 }
 
 export const ADDED_ROUTES: AddedRoutes = {
   select: (project) => {
     selectProject(project, AGENT_PANEL_ROUTES.selection);
+  },
+  guide: (project) => {
+    openOverlay("repos_guide", { project, from: "added" });
   },
   editFlow: (project) => {
     openFlowBoard({ project });
@@ -119,7 +125,8 @@ export const ADDED_ROUTES: AddedRoutes = {
 /**
  * A project was added (onboarding's Project step or the dialog): its board shows, on Otaq default or the flow it
  * copied. "Suggest one" opens Edit flow on it while Noyan's agent drafts a suggestion; the board stays on the default
- * until the user saves one.
+ * until the user saves one. A project added with several repos (a home's) gets the setup guide over it (134); for one
+ * repo the guide shows nothing.
  */
 export function added(
   project: string,
@@ -127,6 +134,7 @@ export function added(
   routes: AddedRoutes = ADDED_ROUTES,
 ): void {
   routes.select(project);
+  routes.guide?.(project);
   if (flow.kind !== "suggest") return;
   routes.editFlow(project);
   routes.suggest(project).catch(() => undefined);

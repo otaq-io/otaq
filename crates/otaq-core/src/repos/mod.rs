@@ -5,6 +5,7 @@
 //! when the ticket is created. What a ticket "changed" is never stored: [`changed`] asks git (commits beyond the base,
 //! or uncommitted files).
 
+pub mod home;
 pub mod inside;
 pub mod room;
 pub mod settings;
