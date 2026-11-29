@@ -520,6 +520,10 @@ impl Shared {
             let deliveries = self.deliveries.clone();
             let validation = self.validation.clone();
             let review = self.review.clone();
+            let prs = self.prs.clone();
+            // A turn that really ended, with no prompt open: a delivery session's work may be done (tuq 010).
+            let done = matches!(signal, Signal::TurnEnded | Signal::Idle { .. })
+                && self.signals.open_prompt(session).is_none();
             let (session, ticket_id) = (session.clone(), ticket_id.clone());
             tokio::spawn(async move {
                 if let Err(e) = validation.agent_turn_ended(&ticket_id).await {
@@ -529,8 +533,15 @@ impl Shared {
                 if let Err(e) = review.after_agent_turn(&ticket_id).await {
                     tracing::warn!(session, error = %e, "can't clean up after stage done");
                 }
-                if let Err(e) = deliveries.deliver_if_ready(&session).await {
-                    tracing::warn!(session, error = %e, "delivery failed");
+                match deliveries.deliver_if_ready(&session).await {
+                    // Nothing typed: a delivery session that wrote its message stops.
+                    Ok(0) if done => {
+                        if let Err(e) = prs.delivery_turn_ended(&session).await {
+                            tracing::warn!(session, error = %e, "can't end the delivery session");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(session, error = %e, "delivery failed"),
                 }
             });
         }

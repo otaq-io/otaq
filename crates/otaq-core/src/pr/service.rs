@@ -87,6 +87,10 @@ struct Inner {
     gate: std::sync::OnceLock<LaunchGate>,
     /// The local merge, for a home without a remote in a PR delivery (tuq 134; set by the service).
     review: std::sync::OnceLock<crate::review::Review>,
+    /// One lock per ticket, held by each PR step from reading the ticket's live session until the step is typed or its
+    /// session started, and by [`Prs::delivery_turn_ended`] from its checks until the writer's session has ended: a
+    /// step never types into a session being stopped, and a stop never comes between a step's checks and its typing.
+    steps: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// The size a resumed session starts with until a terminal attaches.
@@ -198,8 +202,20 @@ impl Prs {
                 events,
                 gate: std::sync::OnceLock::new(),
                 review: std::sync::OnceLock::new(),
+                steps: std::sync::Mutex::default(),
             }),
         }
+    }
+
+    /// The ticket's PR step lock ([`Inner::steps`]), waited for. Locks no other ticket holds or waits for are dropped
+    /// on the way.
+    async fn step_lock(&self, ticket_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut steps = self.inner.steps.lock().expect("PR step locks");
+            steps.retain(|id, lock| id == ticket_id || Arc::strong_count(lock) > 1);
+            steps.entry(ticket_id.to_owned()).or_default().clone()
+        };
+        lock.lock_owned().await
     }
 
     /// Gives the delivery sessions the check before every launch (SCH-04 `[M23]`).
@@ -284,6 +300,7 @@ impl Prs {
     ) -> Result<PrOutcome, BoardError> {
         let board = &self.inner.board;
         let ticket = board.ticket(key).await?;
+        let _step = self.step_lock(&ticket.id).await;
         // A PR whose message a hook refused, or whose push didn't land, waits in Review and opens again from there,
         // on the messages the user edited.
         if !matches!(ticket.status, Status::WaitingForYou | Status::ToDeliver) {
@@ -383,6 +400,7 @@ impl Prs {
     ) -> Result<PrOutcome, BoardError> {
         let board = &self.inner.board;
         let ticket = board.ticket(key).await?;
+        let _step = self.step_lock(&ticket.id).await;
         let flow = board
             .pr_flow(&ticket.id)
             .await?
@@ -473,6 +491,7 @@ impl Prs {
     ) -> Result<(), BoardError> {
         let board = &self.inner.board;
         let ticket = board.ticket(key).await?;
+        let _step = self.step_lock(&ticket.id).await;
         // Kept: the project's Resume runs the Deliveries that wait (PAU-04).
         crate::agents::pause::refuse_while_paused(board.store(), ticket.key.project.as_str())
             .await?;
@@ -547,6 +566,7 @@ impl Prs {
     ) -> Result<Ticket, BoardError> {
         let board = &self.inner.board;
         let ticket = board.pr_propose(key, text, actor).await?;
+        let _step = self.step_lock(&ticket.id).await;
         let Some(flow) = board
             .pr_flow(&ticket.id)
             .await?
@@ -608,6 +628,7 @@ impl Prs {
     pub async fn retry(&self, key: &str, clear_first: bool) -> Result<PrOutcome, BoardError> {
         let board = &self.inner.board;
         let ticket = board.ticket(key).await?;
+        let _step = self.step_lock(&ticket.id).await;
         let flow = board.pr_flow(&ticket.id).await?.ok_or_else(|| {
             BoardError::refused(
                 Refusal::MoveRefused,
@@ -972,6 +993,70 @@ impl Prs {
         Ok(())
     }
 
+    /// A delivery session's turn ended with nothing typed after it (its own session, never the ticket's agent's): once
+    /// it has written the delivery's message and has nothing left to do while the ticket waits in Review (tuq 010,
+    /// 2026-11-30), it stops as finished ([`crate::session::END_FINISHED`]), so nothing runs or counts as running for
+    /// the ticket. It has nothing left to do when the ticket waits for you, no PR step is under way (a PR flow), the
+    /// message is ready, nothing waits to be typed into it and no prompt is on its screen. Anything else is left as it
+    /// was: a writer still writing or waiting for permission, an Open PR or Push session, a ticket out of Review.
+    /// Approve & open PR then resumes that conversation, or starts a fresh delivery session when it can't be resumed
+    /// ([`Self::run_in_session`]). Held under the ticket's PR step lock until the session has ended, so a PR step
+    /// clicked meanwhile waits and then finds no live session. Whether it stopped the session.
+    pub async fn delivery_turn_ended(&self, session: &str) -> Result<bool, BoardError> {
+        let inner = &self.inner;
+        let Ok(info) = inner.sessions.info(session) else {
+            return Ok(false);
+        };
+        let Some(key) = info
+            .ticket
+            .as_ref()
+            .filter(|_| info.kind == SessionKind::Delivery)
+        else {
+            return Ok(false);
+        };
+        let board = &inner.board;
+        let ticket = match board.ticket(&key.to_string()).await {
+            Ok(ticket) => ticket,
+            Err(BoardError::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let _step = self.step_lock(&ticket.id).await;
+        // Read again under the lock: a PR step that held it may have changed any of these.
+        let ticket = board.ticket_by_id(&ticket.id).await?;
+        let running = inner.sessions.info(session).is_ok_and(|i| i.is_running());
+        if !running
+            || ticket.status != Status::WaitingForYou
+            || board.pr_flow(&ticket.id).await?.is_some()
+        {
+            return Ok(false);
+        }
+        let written = board
+            .delivery_message(&ticket.id)
+            .await?
+            .is_some_and(|m| m.is_ready());
+        if !written {
+            return Ok(false);
+        }
+        let waits = !inner
+            .deliveries
+            .pending(session)
+            .await
+            .map_err(other)?
+            .is_empty();
+        let prompt = board.session_prompts().on_screen(session).is_some()
+            || inner.sessions.dialog_prompt(session).is_some();
+        if waits || prompt {
+            return Ok(false);
+        }
+        tracing::info!(key = %ticket.key, session, "the delivery's message is written: its session stops");
+        inner
+            .sessions
+            .stop_as(session, crate::session::END_FINISHED)
+            .await
+            .map_err(other)?;
+        Ok(true)
+    }
+
     async fn spawn(
         &self,
         ticket: &Ticket,
@@ -1227,6 +1312,7 @@ impl Prs {
     /// [`Self::prepare_message`]; `again` asks even for the head already asked for.
     async fn ask_for_message(&self, ticket_id: &str, again: bool) -> Result<bool, BoardError> {
         let board = &self.inner.board;
+        let _step = self.step_lock(ticket_id).await;
         let ticket = board.ticket_by_id(ticket_id).await?;
         if !matches!(ticket.status, Status::WaitingForYou | Status::ToDeliver)
             || ticket.flags.pr_number.is_some()
@@ -1466,6 +1552,16 @@ impl Prs {
         let runs_on = RunsOn::resumed(&conversation);
         inner.adapters.unavailable(runs_on.tool)?;
         let worktree = room_root_of(ticket)?;
+        // A delivery session's conversation its tool no longer has (a writer stopped before its tool saved it, a
+        // conversation cleaned up since) can't be resumed: the caller starts a fresh delivery session instead
+        // ([`Self::run_in_session`]). The ticket's agent's goes on to its tool, as before.
+        if kind == SessionKind::Delivery && !self.can_resume(&conversation, &worktree).await {
+            tracing::info!(key = %ticket.key, "the delivery session's conversation can't be resumed");
+            return Err(BoardError::refused(
+                Refusal::SessionEnded,
+                format!("{}'s delivery conversation can't be resumed", ticket.key),
+            ));
+        }
         let first_prompt = self.first_prompt(ticket, step).await?;
         // Resumed with the Delivery's skill only on a tool that has it.
         self.refuse_missing_skill(ticket, runs_on.tool, &first_prompt)
@@ -1494,6 +1590,16 @@ impl Prs {
         self.add_room_to_launch(ticket, kind, &mut launched, &worktree)
             .await?;
         self.spawn(ticket, kind, launched, &runs_on, start).await
+    }
+
+    /// Whether `conversation`, which ran in `cwd`, is still there for its tool to resume (its adapter's check, which
+    /// may read files or, for OpenCode, run it).
+    async fn can_resume(&self, conversation: &StoredConversation, cwd: &std::path::Path) -> bool {
+        let adapters = self.inner.adapters.clone();
+        let (tool, id, cwd) = (conversation.tool, conversation.id.clone(), cwd.to_owned());
+        tokio::task::spawn_blocking(move || adapters.get(tool).can_resume(&id, &cwd))
+            .await
+            .unwrap_or(false)
     }
 
     /// A several-repo room's launch additions for a PR step's session starting at `root`, per kind: the ticket's agent,

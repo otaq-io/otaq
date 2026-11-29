@@ -137,6 +137,10 @@ pub const END_STOPPED_BY_RESTART: &str = "stopped by restart";
 /// A session Otaq ended because the tool refused its model on the first turn (AGT-05, d0088): it counts as not
 /// started (its row unlocks) and its conversation isn't kept for Resume.
 pub const END_MODEL_REFUSED: &str = "model refused";
+/// A delivery session Otaq ended once it had done its work: the message writer's, after it wrote the delivery's
+/// message (tuq 010, 2026-11-30). It reads as finished, as a session that exited on its own after its work does, and
+/// its conversation is kept (Approve & open PR resumes it).
+pub const END_FINISHED: &str = "finished";
 /// An agent session the user's **Pause** ended (PAU-02, d0112): recovery takes its ticket through a restart's path
 /// with the cause "paused" ([`crate::recovery::REASON_PAUSED`]); a Project agent becomes Paused.
 pub const END_PAUSED: &str = "paused";
