@@ -227,14 +227,14 @@ impl Board {
         if ticket.repos.len() > 1 {
             return Ok(None);
         }
-        let repo = self
-            .project(ticket.key.project.as_str())
-            .await?
-            .one_repo()
-            .path
-            .clone();
+        // Its one row's checkout, the repo its PR is in.
+        let Some(row) =
+            crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id).await?
+        else {
+            return Ok(None);
+        };
         Ok(Some(
-            self.feedback_of(Path::new(&repo), number, path).await?,
+            self.feedback_of(Path::new(&row.path), number, path).await?,
         ))
     }
 

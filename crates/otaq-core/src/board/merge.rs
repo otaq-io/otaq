@@ -334,45 +334,18 @@ impl Board {
     }
 
     /// The commits on the ticket's branch beyond its base: in its worktree, else on the branch; none without either.
-    /// A several-repo ticket's are every repo's together ([`Self::commits_per_repo`]).
+    /// A several-repo ticket's are every repo's together ([`Self::commits_per_repo`], which a one-repo ticket's one
+    /// repo goes through too).
     pub async fn commits_beyond_base(&self, ticket: &Ticket) -> Result<u32, BoardError> {
-        if ticket.repos.len() > 1 {
-            return Ok(self
-                .commits_per_repo(ticket)
-                .await?
-                .iter()
-                .map(|r| r.commits)
-                .sum());
-        }
-        let Some(work) = ticket.one_repo() else {
-            return Ok(0);
-        };
-        let Some(base) = self.current_base_sha(ticket).await? else {
-            return Ok(0);
-        };
-        let git = self.git()?;
-        let (cwd, head) = match (&work.worktree, &work.branch) {
-            (Some(worktree), _) if Path::new(worktree).is_dir() => {
-                (worktree.clone(), "HEAD".to_owned())
-            }
-            (_, Some(branch)) => (
-                self.project(ticket.key.project.as_str())
-                    .await?
-                    .one_repo()
-                    .path
-                    .clone(),
-                format!("refs/heads/{branch}"),
-            ),
-            _ => return Ok(0),
-        };
-        let range = format!("{base}..{head}");
-        let count = git
-            .run(Path::new(&cwd), &["rev-list", "--count", &range])
-            .await?;
-        Ok(count.trim().parse().unwrap_or(0))
+        Ok(self
+            .commits_per_repo(ticket)
+            .await?
+            .iter()
+            .map(|r| r.commits)
+            .sum())
     }
 
-    /// A several-repo ticket's commits beyond its base in each repo, in the room's order: in the repo's worktree, else
+    /// A ticket's commits beyond its base in each repo (a one-repo ticket's one), in the room's order: in the repo's worktree, else
     /// on its branch in the user's checkout, from where its base is now ([`Self::current_base_sha_in`]); a repo with
     /// neither, or not started, has none.
     pub async fn commits_per_repo(&self, ticket: &Ticket) -> Result<Vec<RepoCommits>, BoardError> {

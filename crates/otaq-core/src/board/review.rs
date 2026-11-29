@@ -572,8 +572,7 @@ impl Board {
         let (Some(reviewed), Some(branch)) = (row.review_head_sha, row.branch_name) else {
             return Ok(ApproveCheck::Unchanged);
         };
-        let project = self.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.one_repo().path);
+        let repo = Path::new(&row.path);
         let target = self.merge_target(&ticket).await?.target;
         Ok(
             match self
@@ -744,49 +743,13 @@ impl Board {
         if old_head == new_head {
             return Ok(());
         }
+        // A one-repo ticket's one row ([`Self::record_otaq_update_in`] names the repo of a ticket with several).
         let Some(row) = crate::repos::tickets::one_of_ticket(self.store.pool(), ticket_id).await?
         else {
             return Ok(());
         };
-        let approved = row.approved_sha.clone();
-        if row.review_head_sha.is_none() && approved.is_none() {
-            return Ok(());
-        }
-        let project_key: String = sqlx::query_scalar(
-            "SELECT p.key FROM projects p JOIN tickets t ON t.project_id = p.id WHERE t.id = ?",
-        )
-        .bind(ticket_id)
-        .fetch_one(self.store.pool())
-        .await?;
-        let project = self.project(&project_key).await?;
-        let repo = Path::new(&project.one_repo().path);
-        let git = self.git()?;
-        if let Some(reviewed) = row.review_head_sha
-            && let Some(moved_to) = followed(git, repo, &reviewed, old_head, new_head).await?
-        {
-            crate::repos::tickets::set(
-                self.store.pool(),
-                ticket_id,
-                &row.repo_id,
-                crate::repos::tickets::Field::ReviewHead,
-                Some(&moved_to),
-            )
-            .await?;
-        }
-        if let Some(approved) = approved
-            && let Some(moved_to) = followed(git, repo, &approved, old_head, new_head).await?
-        {
-            crate::repos::tickets::set_if(
-                self.store.pool(),
-                ticket_id,
-                &row.repo_id,
-                crate::repos::tickets::Field::Approved,
-                Some(&moved_to),
-                &approved,
-            )
-            .await?;
-        }
-        Ok(())
+        self.record_otaq_update_in(ticket_id, &row.repo_id, old_head, new_head)
+            .await
     }
 
     /// [`Self::record_otaq_update`] in one repo of a ticket with several: its branch there moved from `old_head` to

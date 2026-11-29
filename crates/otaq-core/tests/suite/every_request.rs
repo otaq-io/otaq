@@ -329,6 +329,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::TicketPrCancel(_)
         | Request::TicketPrRetry(_)
         | Request::TicketPrFlow(_)
+        | Request::TicketPrProvider(_)
         | Request::TicketPrBranchCheck(_)
         | Request::TicketMarkMerged(_)
         | Request::TicketMarkClosed(_)

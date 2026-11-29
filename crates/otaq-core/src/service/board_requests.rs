@@ -1215,6 +1215,13 @@ pub(super) async fn handle(
             }
             Ok(Reply::PrFlow(Box::new(view)))
         }),
+        Request::TicketPrProvider(p) => boxed(move || async move {
+            let ticket = board.ticket(&p.key).await?;
+            board
+                .ticket_pr_provider(&ticket, &shared.config.tools)
+                .await
+                .map(Reply::PrProvider)
+        }),
         Request::TicketPrBranchCheck(p) => boxed(move || async move {
             board
                 .check_branch_name(&p.key, &p.name)

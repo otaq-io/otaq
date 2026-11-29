@@ -580,7 +580,13 @@ impl Review {
                 .merge_repos(&ticket, &project, &room, message, None, actor)
                 .await;
         }
-        let repo = PathBuf::from(&project.one_repo().path);
+        // One repo: its room's, with that repo's own settings (137) and warm stock, whichever of the project's repos it is.
+        let in_repo = room
+            .repos
+            .first()
+            .and_then(|r| project.for_repo(&r.repo.id))
+            .unwrap_or_else(|| project.clone());
+        let repo = PathBuf::from(&in_repo.one_repo().path);
         let repo_name = repo
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -601,7 +607,9 @@ impl Review {
             tracing::warn!(ticket = %ticket.key, "not merged: git has no name and email for commits");
             return Ok(LocalMergeOutcome::NeedsIdentity { has, repo: None }.into());
         }
-        let settings = board.project_settings(&project.key).await?;
+        let settings = board
+            .settings_in_repo(&project.key, &in_repo.one_repo().id)
+            .await?;
         let command = settings.merge_check().map(str::to_owned);
         let check = command.as_deref().map(|command| {
             merge_check::merge_check(
@@ -609,7 +617,7 @@ impl Review {
                 &inner.data,
                 inner.ticket_env.seeder(),
                 git,
-                &project,
+                &in_repo,
                 &settings,
                 &ticket,
                 command,

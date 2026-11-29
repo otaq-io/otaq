@@ -6589,6 +6589,10 @@
           "ty": "bool",
           "required": true
         },
+        "branch_repos": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
         "commits": {
           "ty": "Vec<FlowCommit>",
           "required": true
@@ -9606,6 +9610,9 @@
         },
         "ticket.pr_propose": {
           "newtype": "PrProposeParams"
+        },
+        "ticket.pr_provider": {
+          "newtype": "KeyParams"
         },
         "ticket.pr_retry": {
           "newtype": "OpenPrParams"

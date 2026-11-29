@@ -171,15 +171,21 @@ impl Review {
                 ));
             }
         }
-        if ticket.repos.len() > 1 || host.repos.len() > 1 {
+        // Two one-repo tickets in one repo merge as always; several repos, or one-repo tickets in different repos of a
+        // several-repo project (one started before a repo was added or removed), go repo by repo.
+        let one_repo = match (ticket.repos.as_slice(), host.repos.as_slice()) {
+            ([mine], [theirs]) if mine.repo == theirs.repo => Some(mine.repo.clone()),
+            _ => None,
+        };
+        let Some(repo_id) = one_repo else {
             return self.merge_into_repos(&ticket, &host, actor).await;
-        }
+        };
         let branch = branch_of(&ticket)?;
         let host_branch = branch_of(&host)?;
         let ticket_wt = worktree_of(&ticket)?;
         let host_wt = worktree_of(&host)?;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.one_repo().path);
+        let repo = PathBuf::from(&checkout_of(board, &ticket, &repo_id).await?);
         // With the project's variables: the merge commit and the squash commit run the user's hooks (ENV-02).
         let git = board.project_git(&project.key).await?;
 
@@ -249,10 +255,7 @@ impl Review {
             .to_owned();
 
         // 4. Merged into the host, which is back in review; this ticket's worktree goes, its branch stays.
-        let host_repo = host
-            .one_repo()
-            .map_or_else(|| project.one_repo().id.clone(), |r| r.repo.clone());
-        let commits = Heads::one(host_repo, &commit);
+        let commits = Heads::one(repo_id, &commit);
         let (merged, host) = board
             .record_merged_into(&ticket, &host, &commits, actor)
             .await?;
@@ -592,20 +595,20 @@ impl Review {
                 }
             }
         }
-        // The early conflict flag reads one repo (a several-repo ticket's work is tested when it's delivered).
-        if let Some(first) = back.first().filter(|t| t.repos.len() <= 1) {
-            let project = board.project(first.key.project.as_str()).await;
-            if let Ok(project) = project
-                && let Err(e) = self
-                    .flag_conflicts(
-                        &first.key.project.to_string(),
-                        &PathBuf::from(&project.one_repo().path),
-                        first.base().branch(),
-                    )
-                    .await
-            {
-                tracing::warn!(error = %e, "can't test-merge the tickets in Review");
-            }
+        // The early conflict flag reads one repo (a several-repo ticket's work is tested when it's delivered): the one
+        // repo of the first ticket back.
+        if let Some(first) = back.first().filter(|t| t.repos.len() <= 1)
+            && let Some(repo) = first.one_repo()
+            && let Ok(checkout) = checkout_of(board, first, &repo.repo).await
+            && let Err(e) = self
+                .flag_conflicts(
+                    &first.key.project.to_string(),
+                    &PathBuf::from(checkout),
+                    first.base().branch(),
+                )
+                .await
+        {
+            tracing::warn!(error = %e, "can't test-merge the tickets in Review");
         }
         back
     }
@@ -619,7 +622,12 @@ impl Review {
         let board = &inner.board;
         let branch = branch_of(ticket)?.to_owned();
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.one_repo().path);
+        // Its one repo, whichever of the project's it is.
+        let repo_id = ticket
+            .one_repo()
+            .map(|r| r.repo.clone())
+            .ok_or_else(|| BoardError::NotFound(ticket.key.to_string()))?;
+        let repo = PathBuf::from(&checkout_of(board, ticket, &repo_id).await?);
         // With the project's variables: `worktree add` runs the user's hooks (ENV-02).
         let git = board.project_git(&project.key).await?;
         let repo_name = repo
@@ -633,7 +641,6 @@ impl Review {
         crate::start::worktree::add_worktree(&git, &repo, &path, &branch)
             .await
             .map_err(|e| BoardError::refused(Refusal::NoWorktree, e.to_string()))?;
-        let repo_id = project.one_repo().id.clone();
         let mut tx = board.store().begin_write().await?;
         sqlx::query("UPDATE tickets SET worktree_kept = FALSE WHERE id = ?")
             .bind(&ticket.id)
@@ -767,6 +774,18 @@ async fn host_commits_off(
         .resolve(repo, &branch_ref)
         .await?
         .map(|after| (before, after)))
+}
+
+/// The user's checkout of `ticket`'s repo `repo_id`, from its row there.
+async fn checkout_of(
+    board: &crate::board::Board,
+    ticket: &Ticket,
+    repo_id: &str,
+) -> Result<String, BoardError> {
+    crate::repos::tickets::row(board.store().pool(), &ticket.id, repo_id)
+        .await?
+        .map(|row| row.path)
+        .ok_or_else(|| BoardError::NotFound(format!("{} has no repo {repo_id}", ticket.key)))
 }
 
 fn branch_of(ticket: &Ticket) -> Result<&str, BoardError> {

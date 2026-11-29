@@ -124,6 +124,11 @@ async fn move_out(
         .project(ticket.key.project.as_str())
         .await
         .map_err(|e| e.to_string())?;
+    // The project as seen from the ticket's one repo: its base, its stock and its warm builds switch (137).
+    let project = ticket
+        .one_repo()
+        .and_then(|r| project.for_repo(&r.repo))
+        .unwrap_or(project);
     let collected = keep::collect(board, &project, worktree)
         .await
         .map_err(|e| e.to_string())?;

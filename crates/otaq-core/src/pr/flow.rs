@@ -119,6 +119,10 @@ pub struct PrFlowView {
     pub branch: String,
     /// The branch was pushed: its name can't change (GIT-07).
     pub branch_locked: bool,
+    /// With PRs in several repos (tuq 136): the repos the branch's one name goes to, in the room's order. Push & open PR
+    /// renames the ticket's branch to it in each, and the name must be free in all of them. Empty for one repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branch_repos: Vec<String>,
     /// Every commit of the PR, oldest first.
     pub commits: Vec<FlowCommit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,13 +216,8 @@ impl Board {
                 format!("{} has no branch to push", ticket.key),
             ));
         };
-        let repo = PathBuf::from(
-            &self
-                .project(ticket.key.project.as_str())
-                .await?
-                .one_repo()
-                .path,
-        );
+        // A one-repo ticket's ([`Self::pr_commits_all`] reads each repo of several): its one row's checkout.
+        let repo = PathBuf::from(&row.path);
         self.pr_commits_at(ticket, repo, branch, base_sha, row.pr_number.is_some())
             .await
     }
@@ -334,7 +333,23 @@ impl Board {
         }
         let target = match &commits.several {
             None => self.merge_target(&ticket).await?.target,
-            Some(_) => repo_row.base_branch.clone().unwrap_or_default(),
+            // Every repo the PRs go to, each into its own base ("main", or "main in backend, develop in frontend").
+            Some(_) => {
+                let rows =
+                    crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+                let pairs: Vec<(&str, &str)> = all
+                    .iter()
+                    .filter_map(|c| c.several.as_ref())
+                    .filter_map(|(id, name)| {
+                        let row = rows.iter().find(|r| &r.repo_id == id)?;
+                        Some((
+                            name.as_str(),
+                            row.base_branch.as_deref().unwrap_or_default(),
+                        ))
+                    })
+                    .collect();
+                crate::board::merge::targets_line(&pairs)
+            }
         };
         let step = match repo_row.pr_number {
             Some(_) => crate::board::settings::WorkflowStep::Push,
@@ -349,6 +364,10 @@ impl Board {
             target,
             branch: commits.branch.clone(),
             branch_locked: row.branch_pushed,
+            branch_repos: all
+                .iter()
+                .filter_map(|c| c.several.as_ref().map(|(_, name)| name.clone()))
+                .collect(),
             commits: all
                 .iter()
                 .flat_map(|commits| {
@@ -388,25 +407,28 @@ impl Board {
         if let Some(message) = proposal::branch_name_problem(name) {
             return Ok(BranchCheck::Problem { message });
         }
-        let current = ticket.branch().map(str::to_owned);
-        if current.as_deref() == Some(name) {
-            return Ok(BranchCheck::Ok);
-        }
-        // The name must be free in every repo the PRs go to (tuq 136), the one repo's today.
-        let repos: Vec<PathBuf> = match self.delivered_repos(&ticket).await? {
-            None => vec![PathBuf::from(
-                self.project(ticket.key.project.as_str())
-                    .await?
-                    .one_repo()
-                    .path
-                    .clone(),
-            )],
+        // One name for the branch in every repo the PRs go to (tuq 136; Push & open PR renames each repo's branch to
+        // it): it must be free in each repo whose branch isn't called that already. A one-repo ticket's one repo.
+        let named: Vec<(PathBuf, Option<String>)> = match self.delivered_repos(&ticket).await? {
+            None => crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
+                .await?
+                .map(|row| (PathBuf::from(row.path), row.branch_name))
+                .into_iter()
+                .collect(),
             Some(repos) => repos
                 .iter()
                 .filter(|r| r.by_pr())
-                .map(|r| r.checkout().to_path_buf())
+                .map(|r| (r.checkout().to_path_buf(), r.row.branch_name.clone()))
                 .collect(),
         };
+        let repos: Vec<PathBuf> = named
+            .into_iter()
+            .filter(|(_, branch)| branch.as_deref() != Some(name))
+            .map(|(repo, _)| repo)
+            .collect();
+        if repos.is_empty() {
+            return Ok(BranchCheck::Ok);
+        }
         let git = self.git()?;
         let heads = format!("refs/heads/{name}");
         for repo in &repos {

@@ -494,6 +494,11 @@ pub enum Request {
     /// What the Open PR / Push to PR dialog shows. Answered with [`Reply::PrFlow`].
     #[serde(rename = "ticket.pr_flow")]
     TicketPrFlow(KeyParams),
+    /// The PR provider a ticket's Open PR goes through and its CLI's login: a one-repo ticket's repo's; with several
+    /// repos (tuq 136) the one of the repos it delivers by a PR that holds Open PR up first. Answered with
+    /// [`Reply::PrProvider`]. Only reads.
+    #[serde(rename = "ticket.pr_provider")]
+    TicketPrProvider(KeyParams),
     /// The live branch-name check (valid ref, not taken locally or on origin). Answered with
     /// [`Reply::BranchCheck`].
     #[serde(rename = "ticket.pr_branch_check")]
@@ -2446,6 +2451,7 @@ impl Request {
             Self::TicketPrCancel(_) => "ticket.pr_cancel",
             Self::TicketPrRetry(_) => "ticket.pr_retry",
             Self::TicketPrFlow(_) => "ticket.pr_flow",
+            Self::TicketPrProvider(_) => "ticket.pr_provider",
             Self::TicketPrBranchCheck(_) => "ticket.pr_branch_check",
             Self::TicketMarkMerged(_) => "ticket.mark_merged",
             Self::TicketMarkClosed(_) => "ticket.mark_closed",

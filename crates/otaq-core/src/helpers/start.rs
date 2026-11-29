@@ -495,16 +495,13 @@ impl Helpers {
         if let Err(e) = begin_setup_log(&log, first.as_deref()) {
             tracing::warn!(helper = name, error = %e, "can't begin the setup log");
         }
-        // Each repo's own env files and setup command (137); one repo's are the project's settings, as before.
+        // Each repo's own env files and setup command (137); a one-repo project's repo's are the project's settings, as
+        // before.
         let mut in_repos = Vec::new();
         for in_repo in &made {
-            let own = if several {
-                board
-                    .settings_in_repo(&project.key, &in_repo.repo.id)
-                    .await?
-            } else {
-                settings.clone()
-            };
+            let own = board
+                .settings_in_repo(&project.key, &in_repo.repo.id)
+                .await?;
             copy_env_files(
                 Path::new(&in_repo.repo.path),
                 &in_repo.worktree,

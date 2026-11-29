@@ -314,8 +314,9 @@ impl Board {
         self.branches_in(key, None).await
     }
 
-    /// A repo's local and remote branches (read only): `repo`'s (an id of the project's repos), or without one the
-    /// first repo's, a one-repo project's only one.
+    /// A repo's local and remote branches (read only): `repo`'s (an id of the project's repos), or without one a
+    /// one-repo project's only one. A several-repo project's are each repo's own (137): asked without a repo, it is
+    /// refused, naming the repos, rather than answered with one repo's.
     pub async fn branches_in(&self, key: &str, repo: Option<&str>) -> Result<Branches, BoardError> {
         let project = self.project(key).await?;
         let path = match repo {
@@ -324,6 +325,16 @@ impl Board {
                 .iter()
                 .find(|r| r.id == id)
                 .ok_or_else(|| BoardError::NotFound(format!("{key} has no repo {id}")))?,
+            None if project.repos.len() > 1 => {
+                let names: Vec<String> = project.repos.iter().map(|r| r.name.clone()).collect();
+                return Err(BoardError::refused(
+                    Refusal::NotAllowed,
+                    format!(
+                        "{key} has several repos, {}: name the repo whose branches to list",
+                        and_list(&names)
+                    ),
+                ));
+            }
             None => project.one_repo(),
         };
         self.repo_branches(Path::new(&path.path)).await
@@ -381,8 +392,15 @@ impl Board {
             .as_deref()
             .map(non_empty_branch)
             .transpose()?;
-        // The base is a one-repo project's: the store leaves several repos' bases alone, each repo's is set on its own
-        // ([`Self::set_repo_base`]).
+        // The base is a one-repo project's. Each of several repos has its own (137), set on its own page
+        // ([`Self::set_repo_base`]): one branch for all would overwrite bases that differ on purpose and may not exist in
+        // every repo, so it is refused, naming the repos, and nothing is changed.
+        if base_branch.is_some() && project.repos.len() > 1 {
+            return Err(BoardError::refused(
+                Refusal::NotAllowed,
+                several_bases_message(&project),
+            ));
+        }
         self.store
             .update_project(&project.id, &name, base_branch.as_deref())
             .await?;
@@ -501,6 +519,17 @@ fn and_list(items: &[String]) -> String {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// "SHOP has several repos, backend and frontend, each with its own base branch: set it on that repo's page in
+/// Project settings." A project-wide base can't be set on a project with several repos (137).
+pub fn several_bases_message(project: &crate::store::projects::Project) -> String {
+    let names: Vec<String> = project.repos.iter().map(|r| r.name.clone()).collect();
+    format!(
+        "{} has several repos, {}, each with its own base branch: set it on that repo\u{2019}s page in Project settings",
+        project.key,
+        and_list(&names)
+    )
 }
 
 fn non_empty_branch(branch: &str) -> Result<String, BoardError> {

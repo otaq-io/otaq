@@ -94,17 +94,12 @@ impl Board {
         let row = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
             .await?
             .ok_or_else(|| BoardError::NotFound(ticket.key.to_string()))?;
+        // A one-repo ticket (its PRs in several go through [`Self::check_delivery_push_in`]): its one row's checkout.
         let Some(branch) = row.branch_name else {
             return Ok(None);
         };
-        let repo = PathBuf::from(
-            &self
-                .project(ticket.key.project.as_str())
-                .await?
-                .one_repo()
-                .path,
-        );
-        self.check_push_at(ticket, &repo, branch).await
+        self.check_push_at(ticket, Path::new(&row.path), branch)
+            .await
     }
 
     /// [`Self::check_delivery_push`] in one repo of a ticket whose PRs are in several (tuq 136, tuq 034 per repo):
@@ -193,13 +188,7 @@ impl Board {
         let (Some(branch), Some(reviewed)) = (row.branch_name, row.review_head_sha) else {
             return Ok(None);
         };
-        let repo = PathBuf::from(
-            &self
-                .project(ticket.key.project.as_str())
-                .await?
-                .one_repo()
-                .path,
-        );
+        let repo = PathBuf::from(&row.path);
         let Some(fetched) = self.fetch_pushed(ticket, &repo, &branch).await? else {
             return Ok(None);
         };

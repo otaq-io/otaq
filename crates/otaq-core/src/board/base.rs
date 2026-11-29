@@ -18,16 +18,26 @@ use crate::git::Git;
 use crate::repos::{Heads, RepoHead};
 
 impl Board {
-    /// The ticket's base now (see the module), recorded when it moved; `None` without a `base_sha`.
+    /// The ticket's base now (see the module), recorded when it moved; `None` without a `base_sha`. A one-repo
+    /// ticket's: with several repos each repo's is [`Self::current_base_sha_in`], and this is `None`, so nothing
+    /// counts one repo's base as the ticket's.
     pub async fn current_base_sha(&self, ticket: &Ticket) -> Result<Option<String>, BoardError> {
+        if ticket.repos.len() > 1 {
+            return Ok(None);
+        }
         let Some(repo) = ticket.one_repo() else {
             return Ok(None);
         };
         if repo.base_sha.is_none() || ticket.place.is_done() {
             return Ok(repo.base_sha.clone());
         }
-        let head = self.head_ref(ticket).await?;
-        self.current_base_sha_at(ticket, repo, head).await
+        let Some(row) =
+            crate::repos::tickets::row(self.store().pool(), &ticket.id, &repo.repo).await?
+        else {
+            return Ok(repo.base_sha.clone());
+        };
+        self.current_base_sha_at(ticket, repo, head_ref_in(repo, &row.path))
+            .await
     }
 
     /// [`Self::current_base_sha`] in one of the ticket's repos (tuq 122): `repo` is the ticket's row there and
@@ -86,31 +96,6 @@ impl Board {
         .await?;
         tracing::info!(key = %ticket.key, from = %stored, to = %fresh, "the ticket's base moved");
         Ok(Some(fresh))
-    }
-
-    /// Where the readers count a ticket's commits: the worktree's `HEAD` when it's there, else its branch in the
-    /// repository; `None` with neither. The folder to run git in, and the ref.
-    async fn head_ref(&self, ticket: &Ticket) -> Result<Option<(String, String)>, BoardError> {
-        let Some(repo) = ticket.one_repo() else {
-            return Ok(None);
-        };
-        Ok(
-            match (
-                repo.worktree.as_deref().filter(|w| Path::new(w).is_dir()),
-                &repo.branch,
-            ) {
-                (Some(worktree), _) => Some((worktree.to_owned(), "HEAD".to_owned())),
-                (None, Some(branch)) => Some((
-                    self.project(ticket.key.project.as_str())
-                        .await?
-                        .one_repo()
-                        .path
-                        .clone(),
-                    format!("refs/heads/{branch}"),
-                )),
-                (None, None) => None,
-            },
-        )
     }
 
     /// The commit the ticket's work stands at now in each of its repos (tuq 122): its worktree's `HEAD` there, else

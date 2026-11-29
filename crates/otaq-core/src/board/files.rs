@@ -735,13 +735,9 @@ impl Board {
         let git = self.git()?;
         let work = picked.info.clone();
         let base_branch = work.base.branch().to_owned();
-        let base_sha = match repo_id {
-            None => self.current_base_sha(ticket).await?,
-            Some(_) => {
-                self.current_base_sha_in(ticket, &work, &repo.to_string_lossy())
-                    .await?
-            }
-        };
+        let base_sha = self
+            .current_base_sha_in(ticket, &work, &repo.to_string_lossy())
+            .await?;
         // The cache keeps each repo's changes apart; a one-repo request keeps the ticket's own slot.
         let cache_key = match repo_id {
             None => ticket.id.clone(),

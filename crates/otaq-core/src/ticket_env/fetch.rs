@@ -92,12 +92,20 @@ async fn fetch_locked(
     };
     set_state(env, &now, BuildState::Fetching).await?;
     let project = board.project(now.key.project.as_str()).await?;
+    // A one-repo ticket's (a several-repo ticket's builds are never freed, [`super::free::to_free`]): the project as
+    // seen from its repo, with that repo's stock and setup command (137).
+    let in_repo = now
+        .one_repo()
+        .and_then(|r| project.for_repo(&r.repo))
+        .unwrap_or_else(|| project.clone());
     let git = board.project_git(&project.key).await?;
     let seeded = env
         .seeder()
-        .seed(board, &git, &project, &key, &worktree, true)
+        .seed(board, &git, &in_repo, &key, &worktree, true)
         .await;
-    let settings = board.project_settings(&project.key).await?;
+    let settings = board
+        .settings_in_repo(&project.key, &in_repo.one_repo().id)
+        .await?;
     let log = env.data().setup_log_path(&key)?;
     let first_line = seeded.as_ref().map(Seeded::log_line);
     if let Err(e) = begin_setup_log(&log, first_line.as_deref()) {

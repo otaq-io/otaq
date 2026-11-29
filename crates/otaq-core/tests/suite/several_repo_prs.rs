@@ -855,3 +855,215 @@ async fn a_deliverys_skill_may_be_a_repos_skill() {
     assert_eq!(w.board.repo_skill_prompt(&t, "my-pr", None).await, None);
     w.stop().await;
 }
+
+/// The ticket's branch has one name in every repo the PRs go to, whatever it is called in each now (a repo that already
+/// had `otaq/SHOP-1` has `otaq/SHOP-1-2`): the dialog's name check skips only the repos already on it, and `otaq
+/// branch rename` renames each repo's own branch.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_branch_name_is_checked_and_renamed_in_every_repo_whatever_it_is_called_there() {
+    let w = TestService::start().await;
+    let paths = shop(&w, false, false).await;
+    // frontend already has a branch of that name: its ticket branch gets `-2`.
+    git(&paths[1], &["branch", "otaq/SHOP-1"]);
+    let (t, wt) = started(&w).await;
+    let rows_now = rows(&w, &t).await;
+    assert_eq!(
+        row(&rows_now, "frontend").branch_name.as_deref(),
+        Some("otaq/SHOP-1-2")
+    );
+    commit(&wt("backend"), "avatar.rs", "GET /users/:id/avatar\n");
+    commit(&wt("frontend"), "Header.tsx", "<Avatar />\n");
+    in_review(&w, &t).await;
+
+    // backend's own name, but taken by another branch in frontend.
+    let check = w
+        .board
+        .check_branch_name("SHOP-1", "otaq/SHOP-1")
+        .await
+        .unwrap();
+    assert!(
+        matches!(check, otaq_core::pr::flow::BranchCheck::Problem { .. }),
+        "{check:?}"
+    );
+
+    let renamed = w
+        .board
+        .rename_branch("SHOP-1", "feature/SHOP-1-avatar", &me())
+        .await
+        .unwrap();
+    assert!(
+        renamed
+            .repos
+            .iter()
+            .all(|r| r.branch.as_deref() == Some("feature/SHOP-1-avatar")),
+        "{:?}",
+        renamed.repos
+    );
+    for repo in &paths {
+        assert!(
+            git(repo, &["branch", "--list", "feature/SHOP-1-avatar"])
+                .trim()
+                .ends_with("feature/SHOP-1-avatar"),
+            "renamed in {}",
+            repo.display()
+        );
+    }
+    assert!(
+        git(&paths[1], &["branch", "--list", "otaq/SHOP-1-2"])
+            .trim()
+            .is_empty()
+    );
+    assert!(
+        !git(&paths[1], &["branch", "--list", "otaq/SHOP-1"])
+            .trim()
+            .is_empty(),
+        "the other branch of that name stays"
+    );
+    w.stop().await;
+}
+
+/// The PR dialog says where every repo's PR goes, each into its own base, and which repos the one branch name goes to.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pr_dialog_names_each_repos_target_and_the_branchs_repos() {
+    let w = TestService::start().await;
+    let paths = shop(&w, false, false).await;
+    git(&paths[1], &["branch", "develop"]);
+    let project = w.board.project("SHOP").await.unwrap();
+    let frontend = project.repos.iter().find(|r| r.name == "frontend").unwrap();
+    w.board
+        .set_repo_base("SHOP", &frontend.id, "develop")
+        .await
+        .unwrap();
+    let (t, wt) = started(&w).await;
+    commit(&wt("backend"), "avatar.rs", "GET /users/:id/avatar\n");
+    commit(&wt("frontend"), "Header.tsx", "<Avatar />\n");
+    in_review(&w, &t).await;
+    let view = w.board.pr_flow_view("SHOP-1").await.unwrap();
+    assert_eq!(view.target, "main in backend, develop in frontend");
+    assert_eq!(view.branch_repos, ["backend", "frontend"]);
+    w.stop().await;
+}
+
+/// The provider a several-repo ticket's Open PR goes through is read from the repos it delivers by a PR: a home
+/// without a remote merges locally (134) and has no say.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tickets_pr_provider_is_read_from_its_pr_repos() {
+    let w = TestService::start().await;
+    shop(&w, true, false).await;
+    let (t, wt) = started(&w).await;
+    commit(&wt("shop"), "NOTES.md", "avatar\n");
+    commit(&wt("backend"), "avatar.rs", "GET /users/:id/avatar\n");
+    let t = in_review(&w, &t).await;
+    let env = otaq_core::tools::CheckEnv {
+        path: std::ffi::OsString::new(),
+        claude_config_dir: Some(w.data.root().join("claude")),
+        managed_settings_dir: w.data.root().join("managed"),
+    };
+    let found = w.board.ticket_pr_provider(&t, &env).await.unwrap();
+    let remote = found.remote.expect("a PR repo's remote");
+    assert!(remote.contains("backend"), "{remote}");
+    assert_eq!(w.board.open_pr_blocked_for(&t).await.unwrap(), None);
+    w.stop().await;
+}
+
+/// A project with several repos takes no project-wide base branch (each repo has its own, 137): it is refused, naming
+/// the repos, and so is a branch list that names no repo; the name still changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_several_repo_project_takes_no_project_wide_base() {
+    let w = TestService::start().await;
+    shop(&w, false, false).await;
+    let refused = w
+        .board
+        .update_project(
+            "SHOP",
+            &otaq_core::board::projects::ProjectUpdate {
+                base_branch: Some("develop".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("backend and frontend"), "{refused}");
+    let project = w.board.project("SHOP").await.unwrap();
+    assert!(project.repos.iter().all(|r| r.base_branch == "main"));
+    let renamed = w
+        .board
+        .update_project(
+            "SHOP",
+            &otaq_core::board::projects::ProjectUpdate {
+                name: Some("Shop".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Shop");
+    let listed = w
+        .board
+        .branches_in("SHOP", None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(listed.contains("backend and frontend"), "{listed}");
+    let backend = project.repos.iter().find(|r| r.name == "backend").unwrap();
+    assert!(w.board.branches_in("SHOP", Some(&backend.id)).await.is_ok());
+    w.stop().await;
+}
+
+/// A ticket that started in one repo keeps it when the project's first repo changes (133): its approve check and its
+/// commits read its own repo's branch, not the project's first repo's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_repo_ticket_reads_its_own_repo_once_the_project_has_another_first() {
+    let w = TestService::start().await;
+    let backend = w.repos.repo("backend", 1);
+    w.board
+        .add_project(&AddProject {
+            path: backend.display().to_string(),
+            key: Some("SHOP".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (t, wt) = started(&w).await;
+    assert_eq!(t.repos.len(), 1);
+    let frontend = w.repos.repo("frontend", 1);
+    w.board
+        .add_repo("SHOP", &frontend.display().to_string())
+        .await
+        .unwrap();
+    let backend_id = repo_id(&t, "backend");
+    // Unchanged, so backend can go: the project's first repo is frontend now, SHOP-1 keeps backend.
+    w.board
+        .remove_repo("SHOP", &backend_id, false)
+        .await
+        .unwrap();
+    let project = w.board.project("SHOP").await.unwrap();
+    assert_eq!(project.repos[0].name, "frontend");
+
+    commit(&wt("backend"), "avatar.rs", "one\n");
+    let reviewed = git(&wt("backend"), &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    otaq_core::repos::tickets::set(
+        w.board.store().pool(),
+        &t.id,
+        &backend_id,
+        otaq_core::repos::tickets::Field::ReviewHead,
+        Some(&reviewed),
+    )
+    .await
+    .unwrap();
+    commit(&wt("backend"), "avatar.rs", "two\n");
+    let t = in_review(&w, &t).await;
+    let check = w.board.approve_check("SHOP-1").await.unwrap();
+    assert!(
+        matches!(
+            &check,
+            otaq_core::board::review::ApproveCheck::Changed { new_commits, .. } if new_commits.len() == 1
+        ),
+        "{check:?}"
+    );
+    assert_eq!(w.board.commits_beyond_base(&t).await.unwrap(), 2);
+    w.stop().await;
+}

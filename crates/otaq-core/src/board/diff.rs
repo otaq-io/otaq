@@ -96,14 +96,18 @@ impl Board {
         repo: Option<&str>,
     ) -> Result<PickedRepo, BoardError> {
         let (info, checkout) = match repo {
-            None => (
-                ticket.one_repo().cloned().unwrap_or_default(),
-                self.project(ticket.key.project.as_str())
-                    .await?
-                    .one_repo()
-                    .path
-                    .clone(),
-            ),
+            // No repo named: the ticket's one repo, from its own row (a several-repo ticket's views name each repo).
+            None => {
+                let row =
+                    crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id).await?;
+                let info = row
+                    .as_ref()
+                    .and_then(|row| ticket.repos.iter().find(|r| r.repo == row.repo_id))
+                    .or(ticket.one_repo())
+                    .cloned()
+                    .unwrap_or_default();
+                (info, row.map(|r| r.path).unwrap_or_default())
+            }
             Some(id) => {
                 let info = ticket
                     .repos
@@ -279,13 +283,9 @@ impl Board {
         repo: Option<&str>,
     ) -> Result<DiffSource, BoardError> {
         let picked = self.picked_repo(ticket, repo).await?;
-        let base_sha = match repo {
-            None => self.current_base_sha(ticket).await?,
-            Some(_) => {
-                self.current_base_sha_in(ticket, &picked.info, &picked.checkout.to_string_lossy())
-                    .await?
-            }
-        };
+        let base_sha = self
+            .current_base_sha_in(ticket, &picked.info, &picked.checkout.to_string_lossy())
+            .await?;
         let (Some(branch), Some(base_sha)) = (picked.info.branch.clone(), base_sha) else {
             return Err(BoardError::refused(
                 Refusal::NoBranch,

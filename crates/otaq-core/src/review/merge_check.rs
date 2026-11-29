@@ -89,7 +89,8 @@ async fn run(
                 .repos
                 .iter()
                 .find(|r| &r.repo == repo_id)
-                .or(ticket.one_repo())
+                // A one-repo ticket's one worktree; with several only this repo's own, never another's build.
+                .or(ticket.one_repo().filter(|_| ticket.repos.len() == 1))
         })
         .and_then(|r| r.worktree.as_deref())
         .map(Path::new);

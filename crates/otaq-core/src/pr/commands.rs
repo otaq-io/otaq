@@ -161,10 +161,16 @@ impl Board {
         let Some(row) = self.store().ticket(&ticket.id).await? else {
             return Err(BoardError::NotFound(key.to_owned()));
         };
-        let Some(repo_row) = ticket.one_repo() else {
-            return Err(BoardError::NotFound(key.to_owned()));
-        };
-        let Some(current) = repo_row.branch.clone() else {
+        // Every repo of its room that has the ticket's branch (tech spec several-repos, decision 2): one repo's, or with
+        // several each repo's, whatever it is called there (a repo that already had `otaq/SHOP-40` has
+        // `otaq/SHOP-40-2`). All are renamed to the one new name, once it is free in every one of them.
+        let rows: Vec<crate::repos::TicketRepo> =
+            crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id)
+                .await?
+                .into_iter()
+                .filter(|r| r.branch_name.is_some())
+                .collect();
+        let Some(current) = rows.first().and_then(|r| r.branch_name.clone()) else {
             return Err(BoardError::refused(
                 Refusal::NoBranch,
                 format!(
@@ -182,29 +188,19 @@ impl Board {
         if let Some(problem) = proposal::branch_name_problem(name) {
             return Err(BoardError::refused(Refusal::BadBranchName, problem));
         }
-        if name == current {
+        // (repo id, checkout, the branch's name there), for the repos not on the new name yet.
+        let checkouts: Vec<(String, String, String)> = rows
+            .into_iter()
+            .filter_map(|r| {
+                let branch = r.branch_name?;
+                (branch != name).then_some((r.repo_id, r.path, branch))
+            })
+            .collect();
+        if checkouts.is_empty() {
             return Ok(ticket);
         }
-        // The ticket's branch has one name in every repo of its room (tech spec several-repos, decision 2): each repo
-        // on it is renamed, once the name is free in all of them.
-        let checkouts: Vec<(String, String)> = match ticket.repos.len() {
-            1 => vec![(
-                repo_row.repo.clone(),
-                self.project(ticket.key.project.as_str())
-                    .await?
-                    .one_repo()
-                    .path
-                    .clone(),
-            )],
-            _ => crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id)
-                .await?
-                .into_iter()
-                .filter(|r| r.branch_name.as_deref() == Some(current.as_str()))
-                .map(|r| (r.repo_id, r.path))
-                .collect(),
-        };
         let git = self.git()?;
-        for (_, repo) in &checkouts {
+        for (_, repo, _) in &checkouts {
             if git
                 .resolve(Path::new(repo), &format!("refs/heads/{name}"))
                 .await?
@@ -216,8 +212,8 @@ impl Board {
                 ));
             }
         }
-        for (_, repo) in &checkouts {
-            git.run(Path::new(repo), &["branch", "-m", &current, name])
+        for (_, repo, branch) in &checkouts {
+            git.run(Path::new(repo), &["branch", "-m", branch, name])
                 .await?;
         }
         let mut tx = self.store().begin_write().await?;
@@ -226,7 +222,7 @@ impl Board {
             .bind(&ticket.id)
             .execute(&mut *tx)
             .await?;
-        for (repo_id, _) in &checkouts {
+        for (repo_id, _, _) in &checkouts {
             crate::repos::tickets::set(
                 &mut *tx,
                 &ticket.id,

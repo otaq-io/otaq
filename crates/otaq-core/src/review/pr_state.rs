@@ -234,12 +234,15 @@ impl Review {
                     tracing::warn!(%target, error = %e, "can't test-merge the tickets in Review");
                 }
             }
-        } else if let Ok(target) = board.merge_target(&merged).await {
-            let project = board.project(ticket.key.project.as_str()).await?;
+        } else if let Ok(target) = board.merge_target(&merged).await
+            && let Some(row) =
+                crate::repos::tickets::one_of_ticket(board.store().pool(), &merged.id).await?
+        {
+            // Its one repo's checkout.
             if let Err(e) = self
                 .flag_conflicts(
                     &ticket.key.project.to_string(),
-                    &PathBuf::from(&project.one_repo().path),
+                    &PathBuf::from(&row.path),
                     &target.target,
                 )
                 .await
