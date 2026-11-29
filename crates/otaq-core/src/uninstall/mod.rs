@@ -634,11 +634,13 @@ impl Uninstall {
                     .or_else(|| {
                         let (p, t) = (project?, owner.ticket()?);
                         let shown = normalized(&folder.display().to_string());
-                        let row = t
-                            .repos
+                        let row = t.repos.iter().find(|r| {
+                            r.worktree.as_deref().map(normalized) == Some(shown.clone())
+                        })?;
+                        p.repos
                             .iter()
-                            .find(|r| r.worktree.as_deref().map(normalized) == Some(shown.clone()))?;
-                        p.repos.iter().find(|r| r.id == row.repo).map(|r| r.path.clone())
+                            .find(|r| r.id == row.repo)
+                            .map(|r| r.path.clone())
                     })
                     .or_else(|| only_repo(project)),
                 ticket,
