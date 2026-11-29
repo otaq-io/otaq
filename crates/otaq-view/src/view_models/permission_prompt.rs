@@ -15,6 +15,9 @@ const RUN_COMMAND: &str = "Run command: ";
 pub const SIGN_IN_THERE: &str =
     "Its sign-in ran out. Sign in in its terminal; the agent then goes on with the ticket.";
 
+/// What the Overview says under "Claude Code needs you to trust this folder" (decision 142).
+pub const TRUST_THERE: &str = "It asks whether you trust this folder. Answer in its terminal; the agent then goes on with the ticket.";
+
 /// "Developer wants to run a command" with `$ npm install` under it, or "Developer wants your permission" with the
 /// tool's words ("Claude needs your permission to use Bash").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -47,6 +50,14 @@ pub fn of(ticket: &Ticket, agent: Option<&str>) -> Option<PermissionPrompt> {
         return Some(PermissionPrompt {
             heading: prompt.to_owned(),
             text: SIGN_IN_THERE.to_owned(),
+            command: false,
+        });
+    }
+    // Its tool stopped at its own folder-trust prompt (decision 142): the answer is given in the terminal.
+    if !helper && otaq_core::signals::sign_in_screen::is_trust_prompt(prompt) {
+        return Some(PermissionPrompt {
+            heading: prompt.to_owned(),
+            text: TRUST_THERE.to_owned(),
             command: false,
         });
     }
@@ -110,6 +121,24 @@ mod tests {
             Some(PermissionPrompt {
                 heading: "Codex needs you to sign in".into(),
                 text: SIGN_IN_THERE.into(),
+                command: false,
+            })
+        );
+    }
+
+    /// Decision 142: Claude Code at its own folder-trust prompt asks for no permission; the Overview says to answer
+    /// it there.
+    #[test]
+    fn a_trust_prompt_says_to_answer_it_in_the_terminal() {
+        let t = at_prompt(
+            Status::NeedsYou,
+            Some("Claude Code needs you to trust this folder"),
+        );
+        assert_eq!(
+            of(&t, Some("Developer")),
+            Some(PermissionPrompt {
+                heading: "Claude Code needs you to trust this folder".into(),
+                text: TRUST_THERE.into(),
                 command: false,
             })
         );

@@ -374,6 +374,17 @@ fn one(item: &NeedsYouItem, facts: ItemText, choices: &Choices) -> OsNotificatio
                 Target::Ticket { key: key.clone() },
             )
         }
+        // "SHOP-19 needs you to trust this folder" · "Claude Code needs you to trust this folder" (decision 142).
+        Status::NeedsYou
+            if let Some(prompt) =
+                text.filter(|t| crate::signals::sign_in_screen::is_trust_prompt(t)) =>
+        {
+            (
+                format!("{key}{}", crate::signals::sign_in_screen::TRUST_PROMPT_END),
+                prompt.to_owned(),
+                Target::Ticket { key: key.clone() },
+            )
+        }
         Status::NeedsYou => (
             format!("{key} needs permission"),
             text.unwrap_or_default().to_owned(),
@@ -1697,6 +1708,20 @@ mod tests {
         let out = notifications(plan(&[waiting], &texts, &mut HashSet::new(), &on()));
         assert_eq!(out[0].title, "SHOP-22 needs you to sign in");
         assert_eq!(out[0].body, "Codex needs you to sign in");
+    }
+
+    /// Decision 142: an agent whose Claude Code stopped at its own folder-trust prompt asks the user to trust the
+    /// folder, not for a permission.
+    #[test]
+    fn a_trust_prompt_says_trust_this_folder() {
+        let waiting = item("SHOP-22", Status::NeedsYou, NeedsYouGroup::Family, 1);
+        let texts = HashMap::from([(
+            "SHOP-22".to_owned(),
+            ItemText::from("Claude Code needs you to trust this folder"),
+        )]);
+        let out = notifications(plan(&[waiting], &texts, &mut HashSet::new(), &on()));
+        assert_eq!(out[0].title, "SHOP-22 needs you to trust this folder");
+        assert_eq!(out[0].body, "Claude Code needs you to trust this folder");
     }
 
     /// T-0371 (d0090): an unticked kind posts nothing but is still remembered, so ticking it later doesn't bring

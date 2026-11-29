@@ -559,23 +559,26 @@ impl Signals {
         let Some((tool, tool_id, helper, ticket, project)) = row else {
             return Ok(StoredSession::default());
         };
-        // A helper's worktree, else its ticket's, else the project's repo.
+        // Where the session started, which the tool keys its sessions by: a helper's room root (`helpers.worktree`),
+        // else its ticket's room root (a one-repo ticket's worktree), else the project's Project agent folder (its home
+        // repo, else its first).
         let cwd = match helper {
             Some(worktree) => Some(worktree),
             None => {
                 let ticket_worktree = match &ticket {
-                    Some(id) => crate::repos::tickets::one_of_ticket(pool, id)
-                        .await?
-                        .and_then(|r| r.worktree_path),
+                    Some(id) => crate::repos::tickets::room_root(pool, id).await?,
                     None => None,
                 };
                 match (ticket_worktree, &project) {
                     (Some(worktree), _) => Some(worktree),
-                    (None, Some(project)) => crate::repos::list(pool, project)
-                        .await?
-                        .into_iter()
-                        .next()
-                        .map(|r| r.path),
+                    (None, Some(project)) => {
+                        let repos = crate::repos::list(pool, project).await?;
+                        repos
+                            .iter()
+                            .find(|r| r.home)
+                            .or(repos.first())
+                            .map(|r| r.path.clone())
+                    }
                     (None, None) => None,
                 }
             }

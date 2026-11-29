@@ -1147,6 +1147,19 @@ pub trait AgentTool: Send + Sync {
         false
     }
 
+    /// Whether the tool may stop at a folder-trust prompt of its own when a session starts, before it sends any hook,
+    /// though Otaq recorded the folder's trust (Claude Code's "Quick safety check", decision 142): Otaq then reads such
+    /// a session's screen until its first hook ([`crate::signals::sign_in_screen`]). Only Claude Code.
+    fn has_trust_prompt(&self) -> bool {
+        false
+    }
+
+    /// Whether `screen` (a session's screen as text, [`crate::session::Sessions::visible_screen`]) is the tool's own
+    /// folder-trust prompt ([`Self::has_trust_prompt`]).
+    fn shows_trust_prompt(&self, _screen: &str) -> bool {
+        false
+    }
+
     // Turn ends and models (ADP-12, AGT-05).
 
     /// Whether the tool's sessions pass long text to `otaq` through a file (`--stdin-file`) instead of stdin: Codex

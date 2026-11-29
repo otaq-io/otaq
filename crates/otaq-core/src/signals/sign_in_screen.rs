@@ -19,6 +19,14 @@
 //!   whatever its status command says, until a session of it sends its first hook after showing the screen (it got past
 //!   it) or a Sign in… terminal of it ends; the tool's own answer then stands again.
 //!
+//! Claude Code's folder-trust prompt (decision 142) is looked for the same way, for a tool that may stop at one
+//! ([`crate::agent_tools::AgentTool::has_trust_prompt`]): Claude Code opens its "Quick safety check" instead of the
+//! conversation in a folder whose trust it doesn't find, and sends no hook until the user answers it. Once a session
+//! shows it ([`crate::agent_tools::AgentTool::shows_trust_prompt`]), whoever the session works for reads **Needs you**
+//! with "Claude Code needs you to trust this folder" ([`trust_prompt`]), exactly as for a sign-in screen above; the
+//! user answers in its terminal, and its first hook (or Enter typed there) moves the card on. It says nothing about
+//! signing in: Settings → Agents is left as it is.
+//!
 //! Each session counts once per showing: a screen that goes and comes back counts again. In memory, like the turns.
 
 use std::collections::{HashMap, HashSet};
@@ -49,6 +57,40 @@ pub fn is_prompt(text: &str) -> bool {
     Tool::ALL.iter().any(|&tool| text == prompt(tool))
 }
 
+/// How the trust prompt's Needs you ends: "Claude Code needs you to trust this folder".
+pub const TRUST_PROMPT_END: &str = " needs you to trust this folder";
+
+/// What Needs you says while `tool`'s session shows its folder-trust prompt (decision 142): "Claude Code needs you to
+/// trust this folder".
+pub fn trust_prompt(tool: Tool) -> String {
+    format!("{}{TRUST_PROMPT_END}", tool.display_name())
+}
+
+/// Whether a Needs you prompt is a folder-trust prompt's ([`trust_prompt`]) rather than a permission prompt's.
+pub fn is_trust_prompt(text: &str) -> bool {
+    let text = text.trim();
+    Tool::ALL.iter().any(|&tool| text == trust_prompt(tool))
+}
+
+/// A screen of the tool's own that a session may stop at before its first hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// Its sign-in screen (decision 118).
+    SignIn,
+    /// Its folder-trust prompt (decision 142).
+    Trust,
+}
+
+impl Screen {
+    /// What Needs you says while `tool`'s session shows it.
+    fn prompt(self, tool: Tool) -> String {
+        match self {
+            Self::SignIn => prompt(tool),
+            Self::Trust => trust_prompt(tool),
+        }
+    }
+}
+
 /// The sessions looked at, in memory.
 #[derive(Debug, Default)]
 pub(super) struct SignInScreens {
@@ -56,8 +98,8 @@ pub(super) struct SignInScreens {
     heard: HashSet<String>,
     /// Sessions that showed the sign-in screen and haven't sent a hook since, with their tool.
     seen: HashMap<String, Tool>,
-    /// Sessions whose screen showed it at the last look.
-    showing: HashSet<String>,
+    /// Sessions whose screen showed a screen of the tool's own at the last look, with which.
+    showing: HashMap<String, Screen>,
 }
 
 /// What one look found.
@@ -81,8 +123,9 @@ impl Signals {
     }
 
     /// One look at the screens of the running sessions that haven't sent a hook yet, of a tool that may stop at a
-    /// sign-in screen of its own: one that starts showing it is applied to its session's kind (Needs you). Which tools
-    /// showed it, and which got past it.
+    /// sign-in screen or a folder-trust prompt of its own: one that starts showing either is applied to its session's
+    /// kind (Needs you). Which tools showed their sign-in screen, and which got past it (the trust prompt is in
+    /// neither: it says nothing about signing in).
     pub async fn look_for_sign_in_screens(&self) -> Looked {
         let running: Vec<_> = self
             .inner
@@ -91,7 +134,10 @@ impl Signals {
             .into_iter()
             .filter(|info| info.is_running())
             .filter_map(|info| info.tool.map(|tool| (info, tool)))
-            .filter(|(_, tool)| self.inner.adapters.get(*tool).has_sign_in_screen())
+            .filter(|(_, tool)| {
+                let adapter = self.inner.adapters.get(*tool);
+                adapter.has_sign_in_screen() || adapter.has_trust_prompt()
+            })
             .collect();
         let mut looked = Looked::default();
         let mut apply = Vec::new();
@@ -99,7 +145,7 @@ impl Signals {
             let mut screens = self.inner.sign_in.lock().expect("sign-in screens");
             let ids: HashSet<&str> = running.iter().map(|(info, _)| info.id.as_str()).collect();
             screens.seen.retain(|id, _| ids.contains(id.as_str()));
-            screens.showing.retain(|id| ids.contains(id.as_str()));
+            screens.showing.retain(|id, _| ids.contains(id.as_str()));
             for (info, tool) in &running {
                 if screens.heard.contains(&info.id) {
                     if let Some(tool) = screens.seen.remove(&info.id) {
@@ -113,15 +159,28 @@ impl Signals {
                     .inner
                     .sessions
                     .visible_screen(&info.id)
-                    .is_some_and(|screen| adapter.shows_sign_in_screen(&screen));
-                if !shows {
+                    .and_then(|screen| {
+                        if adapter.has_sign_in_screen() && adapter.shows_sign_in_screen(&screen) {
+                            Some(Screen::SignIn)
+                        } else if adapter.has_trust_prompt() && adapter.shows_trust_prompt(&screen)
+                        {
+                            Some(Screen::Trust)
+                        } else {
+                            None
+                        }
+                    });
+                let Some(shows) = shows else {
                     screens.showing.remove(&info.id);
                     continue;
+                };
+                if shows == Screen::SignIn {
+                    screens.seen.insert(info.id.clone(), *tool);
                 }
-                screens.seen.insert(info.id.clone(), *tool);
-                if screens.showing.insert(info.id.clone()) {
-                    looked.shown.push(*tool);
-                    apply.push((info.id.clone(), info.kind, *tool));
+                if screens.showing.insert(info.id.clone(), shows) != Some(shows) {
+                    if shows == Screen::SignIn {
+                        looked.shown.push(*tool);
+                    }
+                    apply.push((info.id.clone(), info.kind, *tool, shows.prompt(*tool)));
                 }
             }
             // Only the running sessions' hooks matter (any session's first hook comes while it runs).
@@ -136,27 +195,26 @@ impl Signals {
                 })
                 .collect();
         }
-        for (session, kind, tool) in apply {
-            self.at_sign_in_screen(&session, kind, tool).await;
+        for (session, kind, tool, prompt) in apply {
+            self.at_own_screen(&session, kind, tool, prompt).await;
         }
         looked
     }
 
-    /// `session` (of `kind`) shows `tool`'s sign-in screen: Needs you for whoever it works for, as a prompt drawn on
-    /// its screen.
-    async fn at_sign_in_screen(&self, session: &str, kind: SessionKind, tool: Tool) {
-        let prompt = prompt(tool);
+    /// `session` (of `kind`) shows a screen of `tool`'s own (its sign-in screen, its folder-trust prompt) whose Needs
+    /// you says `prompt`: Needs you for whoever it works for, as a prompt drawn on its screen.
+    async fn at_own_screen(&self, session: &str, kind: SessionKind, tool: Tool, prompt: String) {
         let Some(caller) = super::watch::caller_of(&self.inner.sessions, session) else {
-            tracing::info!(session, %tool, "a session of no ticket or agent shows the tool's sign-in screen");
+            tracing::info!(session, %tool, prompt, "a session of no ticket or agent shows a screen of the tool's own");
             return;
         };
-        tracing::info!(session, %tool, "the session shows the tool's sign-in screen: it needs the user to sign in");
+        tracing::info!(session, %tool, prompt, "the session shows a screen of the tool's own: it needs the user");
         match &caller {
             // The ticket's agent: Needs you, without moving its last signal or taking its first prompt as delivered
             // (it waits behind the screen).
             Caller::Agent { ticket_id, .. } if kind == SessionKind::Agent => {
                 if let Err(e) = self.apply(ticket_id, &Input::Drawn { prompt }).await {
-                    tracing::warn!(session, error = %e, "can't show the sign-in screen's Needs you");
+                    tracing::warn!(session, error = %e, "can't show the tool's own screen's Needs you");
                 }
             }
             // The ticket's other sessions (the message writer, an answer session): their screen's prompt, which their

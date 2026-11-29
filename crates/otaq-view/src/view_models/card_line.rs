@@ -278,12 +278,13 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         }),
         // A helper's prompt keeps the line that names the helper.
         Status::NeedsYou if x.helper_agent => None,
-        // Its tool stopped at its own sign-in screen (decision 118): "Codex needs you to sign in".
+        // Its tool stopped at its own sign-in screen (decision 118): "Codex needs you to sign in"; or at its own
+        // folder-trust prompt (decision 142): "Claude Code needs you to trust this folder".
         Status::NeedsYou | Status::CheckerNeedsYou
             if let Some(prompt) = x
                 .question
                 .as_deref()
-                .filter(|q| sign_in_screen::is_prompt(q)) =>
+                .filter(|q| sign_in_screen::is_prompt(q) || sign_in_screen::is_trust_prompt(q)) =>
         {
             asks(prompt.to_owned())
         }

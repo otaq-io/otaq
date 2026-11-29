@@ -172,14 +172,18 @@ pub async fn all(e: impl SqliteExecutor<'_>) -> Result<Vec<Repo>, StoreError> {
     )
 }
 
-/// Each project's repo while it has one ([`crate::store::projects::Project::one_repo`]), by project id: the folder
-/// callers that work on one repo use.
-pub async fn one_paths(
+/// Each project's Project agent folder ([`room::project_agent_folder`]), by project id: its home repo's checkout, else
+/// its first repo's. Where a session of the project's own (no ticket) starts.
+pub async fn project_agent_paths(
     e: impl SqliteExecutor<'_>,
 ) -> Result<std::collections::HashMap<String, String>, StoreError> {
     let mut out = std::collections::HashMap::new();
     for repo in all(e).await? {
-        out.entry(repo.project_id).or_insert(repo.path);
+        if repo.home {
+            out.insert(repo.project_id, repo.path);
+        } else {
+            out.entry(repo.project_id).or_insert(repo.path);
+        }
     }
     Ok(out)
 }
