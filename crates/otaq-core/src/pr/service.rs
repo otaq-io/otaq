@@ -882,11 +882,11 @@ impl Prs {
         // The Delivery's own skill (`skill: my-pr`) runs only on a tool that has it.
         self.refuse_missing_skill(ticket, runs_on.tool, &first_prompt)
             .await?;
-        let launched = self.inner.adapters.launch(
+        let mut launched = self.inner.adapters.launch(
             runs_on.tool,
             &LaunchRequest {
                 role: LaunchRole::Delivery,
-                cwd: worktree,
+                cwd: worktree.clone(),
                 project: ticket.key.project.to_string(),
                 ticket: Some(ticket.key.clone()),
                 port: 0,
@@ -898,6 +898,8 @@ impl Prs {
                 theme: self.inner.board.theme_in_use().await,
             },
         )?;
+        self.add_room_to_launch(ticket, SessionKind::Delivery, &mut launched, &worktree)
+            .await?;
         let session = self
             .spawn(ticket, SessionKind::Delivery, launched, &runs_on, start)
             .await?;
@@ -1473,11 +1475,11 @@ impl Prs {
             SessionKind::Delivery => LaunchRole::Delivery,
             _ => LaunchRole::TicketAgent,
         };
-        let launched = inner.adapters.launch(
+        let mut launched = inner.adapters.launch(
             runs_on.tool,
             &LaunchRequest {
                 role,
-                cwd: worktree,
+                cwd: worktree.clone(),
                 project: ticket.key.project.to_string(),
                 ticket: Some(ticket.key.clone()),
                 port,
@@ -1489,7 +1491,40 @@ impl Prs {
                 theme: self.inner.board.theme_in_use().await,
             },
         )?;
+        self.add_room_to_launch(ticket, kind, &mut launched, &worktree)
+            .await?;
         self.spawn(ticket, kind, launched, &runs_on, start).await
+    }
+
+    /// A several-repo room's launch additions for a PR step's session starting at `root`, per kind: the ticket's agent,
+    /// resumed for the step, everything it had when it started ([`crate::repos::config::add_to_launch`]: the repos'
+    /// MCP servers and git folders); a delivery session (the message writer's, Open PR's, Push's), which commits and
+    /// pushes in every repo, only the git folders ([`crate::repos::config::add_git_to_launch`]), never a repo's MCP
+    /// servers (piece 7). A one-repo ticket's launch stays byte for byte as it was.
+    async fn add_room_to_launch(
+        &self,
+        ticket: &Ticket,
+        kind: SessionKind,
+        launched: &mut Launched,
+        root: &std::path::Path,
+    ) -> Result<(), BoardError> {
+        let board = &self.inner.board;
+        let project = board.project(ticket.key.project.as_str()).await?;
+        let (adapters, key) = (&self.inner.adapters, ticket.key.to_string());
+        let (id, add) = (&ticket.id, launched);
+        match kind {
+            SessionKind::Delivery => {
+                crate::repos::config::add_git_to_launch(
+                    board, adapters, add, &project, id, &key, root,
+                )
+                .await;
+            }
+            _ => {
+                crate::repos::config::add_to_launch(board, adapters, add, &project, id, &key, root)
+                    .await;
+            }
+        }
+        Ok(())
     }
 }
 

@@ -9,9 +9,11 @@
 //! `--additional-mcp-config` with `cwd`; OpenCode `mcp.<n>.cwd` in its config content), as
 //! `ideas/home-folders/repo-config-orchestration-probe.md` found works in all four.
 //!
-//! What gets them: a ticket's agent, its checker and its helpers, each in its own room ([`add_to_launch`]); never a
-//! one-repo room (its session starts in the repo, whose servers the tool loads itself, tech spec decision 3), and never
-//! the folder the session starts in, the home (121): the tool loads its servers as it always does. A repo's servers are
+//! What gets them: a ticket's agent (also when resumed for a PR step), its checker and its helpers, each in its own room
+//! ([`add_to_launch`]); a delivery session (the message writer's, Open PR's, Push's) only the room's git folders
+//! ([`add_git_to_launch`]), and an answer session, whose skill changes nothing, neither; never a one-repo room (its
+//! session starts in the repo, whose servers the tool loads itself, tech spec decision 3), and never the folder the
+//! session starts in, the home (121): the tool loads its servers as it always does. A repo's servers are
 //! added only when the tool trusts that repo's checkout, as its hooks are run ([`super::hooks`]): a tool that trusts
 //! a folder before reading its project config (Copilot, Codex) would not have started them either.
 
@@ -215,11 +217,12 @@ pub fn room_servers(
     out
 }
 
-/// Adds the repos' servers to a ticket session's `launched` (its agent, its checker, a helper; tuq 140): the ticket's
-/// room, at `root` when the session's room is elsewhere (a helper's own), each repo's servers for the session's tool
-/// as [`room_servers`] picks them, trusted as [`crate::agent_tools::setup::Trust::trusts`] says, and the git folders
-/// its worktrees commit through ([`git_folders`], [`crate::agent_tools::AgentTool::add_repo_git_folders`]). A one-repo
-/// room and a room that can't be read leave the launch as it was.
+/// Adds the repos' servers to a ticket session's `launched` (its agent, its checker, a helper, and the agent resumed
+/// for a PR step; tuq 140): the ticket's room, at `root` when the session's room is elsewhere (a helper's own), each
+/// repo's servers for the session's tool as [`room_servers`] picks them, trusted as
+/// [`crate::agent_tools::setup::Trust::trusts`] says, and the git folders its worktrees commit through
+/// ([`add_git_to_launch`]'s). A one-repo room leaves the launch as it was; so does a room that can't be read, with a
+/// warning.
 pub async fn add_to_launch(
     board: &Board,
     adapters: &Adapters,
@@ -229,8 +232,52 @@ pub async fn add_to_launch(
     key: &str,
     root: &Path,
 ) {
-    if project.repos.len() < 2 {
+    let Some(room) = several_repo_room(board, project, ticket_id, key, root).await else {
         return;
+    };
+    // Every repo's git folders, trusted or not and the home's too: the session commits in each worktree.
+    adapters.add_repo_git_folders(launched, &git_folders(&room));
+    let tool = launched.tool;
+    let mut trusted = Vec::new();
+    for repo in &room.repos {
+        if board.trust().trusts(tool, Path::new(&repo.repo.path)).await {
+            trusted.push(repo.repo.id.clone());
+        }
+    }
+    let servers = room_servers(tool, &room, |r| trusted.contains(&r.repo.id));
+    adapters.add_repo_servers(launched, &servers);
+}
+
+/// Only the git part of [`add_to_launch`], for a ticket's delivery session (the message writer's, Open PR's, Push's),
+/// which commits and pushes in every repo but gets no repo's MCP servers (piece 7): every repo's git folders, trusted
+/// or not and the home's too, through the adapter's [`crate::agent_tools::AgentTool::add_repo_git_folders`] (Codex:
+/// `--add-dir` for each and git's automatic maintenance off in its environment). A one-repo room leaves the launch as
+/// it was; so does a room that can't be read, with a warning.
+pub async fn add_git_to_launch(
+    board: &Board,
+    adapters: &Adapters,
+    launched: &mut Launched,
+    project: &Project,
+    ticket_id: &str,
+    key: &str,
+    root: &Path,
+) {
+    if let Some(room) = several_repo_room(board, project, ticket_id, key, root).await {
+        adapters.add_repo_git_folders(launched, &git_folders(&room));
+    }
+}
+
+/// The ticket's room, at `root` ([`rebased`]), when the project and the room have several repos; `None` for one repo,
+/// and for a room that can't be read (logged as a warning: the session starts without the room's additions).
+async fn several_repo_room(
+    board: &Board,
+    project: &Project,
+    ticket_id: &str,
+    key: &str,
+    root: &Path,
+) -> Option<Room> {
+    if project.repos.len() < 2 {
+        return None;
     }
     let room = match super::room::ticket_room(
         board.store().pool(),
@@ -243,25 +290,15 @@ pub async fn add_to_launch(
     {
         Ok(room) => room,
         Err(e) => {
-            tracing::warn!(ticket = key, error = %e, "can't read the ticket's room for its repos' MCP servers");
-            return;
+            tracing::warn!(
+                ticket = key,
+                error = %e,
+                "can't read the ticket's room: its session starts without the repos' MCP servers and git folders"
+            );
+            return None;
         }
     };
-    if room.is_one_repo() {
-        return;
-    }
-    let room = rebased(room, root);
-    // Every repo's git folders, trusted or not and the home's too: the session commits in each worktree.
-    adapters.add_repo_git_folders(launched, &git_folders(&room));
-    let tool = launched.tool;
-    let mut trusted = Vec::new();
-    for repo in &room.repos {
-        if board.trust().trusts(tool, Path::new(&repo.repo.path)).await {
-            trusted.push(repo.repo.id.clone());
-        }
-    }
-    let servers = room_servers(tool, &room, |r| trusted.contains(&r.repo.id));
-    adapters.add_repo_servers(launched, &servers);
+    (!room.is_one_repo()).then(|| rebased(room, root))
 }
 
 /// The git folders outside a several-repo room that its worktrees commit through
