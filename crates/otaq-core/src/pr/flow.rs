@@ -519,8 +519,29 @@ impl Board {
         Ok(())
     }
 
-    /// Ends the flow (Cancel, or the PR was reported): the proposal is discarded.
+    /// Ends the flow (Cancel, or the PR was reported): the proposal is discarded. A prompt on screen that came in the
+    /// flow's skill turn keeps reading Needs you until it is answered (tuq 044): Cancel while pushing leaves the agent's
+    /// session waiting at it.
     pub(crate) async fn end_pr_flow(&self, ticket_id: &str) -> Result<(), BoardError> {
+        if !self.session_prompts().of_ticket(ticket_id).is_empty() {
+            let row: Option<(String, String, bool, String)> = sqlx::query_as(
+                "SELECT f.kind, f.state, f.automatic, t.state FROM pr_flows f JOIN tickets t ON t.id = f.ticket_id
+                 WHERE f.ticket_id = ?",
+            )
+            .bind(ticket_id)
+            .fetch_optional(self.store().pool())
+            .await?;
+            if let Some((kind, state, automatic, status)) = row {
+                let flow = crate::board::session_prompts::FlowUnderWay::of_row(
+                    Some(&kind),
+                    Some(&state),
+                    Some(automatic),
+                );
+                if let (Some(flow), Ok(status)) = (flow, status.parse()) {
+                    self.session_prompts().flow_ended(ticket_id, status, flow);
+                }
+            }
+        }
         sqlx::query("DELETE FROM pr_flows WHERE ticket_id = ?")
             .bind(ticket_id)
             .execute(self.store().pool())

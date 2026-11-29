@@ -682,12 +682,13 @@ async fn the_status_names_every_slot_holder() {
     assert_eq!(status.holding, 5, "the count is unchanged: one per holder");
     assert_eq!(status.holders[0].title, "no result");
     // Running lists only SHOP-5: the others are what the popover adds under it.
-    let at_work: Vec<String> = otaq_core::usage::activity::working(f.board.store())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|w| w.key)
-        .collect();
+    let at_work: Vec<String> =
+        otaq_core::usage::activity::working(f.board.store(), f.board.session_prompts())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| w.key)
+            .collect();
     assert_eq!(at_work, ["SHOP-5"]);
     let _ = (limit_wait, working);
     // The wire: an older service's status, without holders, still reads.

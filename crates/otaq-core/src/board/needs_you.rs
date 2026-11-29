@@ -605,7 +605,7 @@ impl Board {
             }
         }
         items.sort_by(needs_you_order);
-        let working = self.store().working_tickets().await?;
+        let working = self.store().working_tickets(self.session_prompts()).await?;
         Ok((items, running_items(&views, &working)))
     }
 }

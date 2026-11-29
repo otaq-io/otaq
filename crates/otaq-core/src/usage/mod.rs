@@ -445,8 +445,12 @@ impl Usage {
     }
 
     /// Activity's data per tool: agents running, today's tokens and the limit windows (`usage.activity`, SHL-03).
-    pub async fn activity(&self) -> Result<activity::Activity, StoreError> {
-        activity::activity(&self.inner.store, &self.inner.adapters).await
+    /// A delivery skill turn waiting at a prompt that reads Needs you (`prompts`) isn't running.
+    pub async fn activity(
+        &self,
+        prompts: &crate::board::session_prompts::SessionPrompts,
+    ) -> Result<activity::Activity, StoreError> {
+        activity::activity(&self.inner.store, &self.inner.adapters, prompts).await
     }
 
     /// The tokens of one day (`YYYY-MM-DD`) across all projects.

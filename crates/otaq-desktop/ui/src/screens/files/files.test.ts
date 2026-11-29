@@ -40,7 +40,7 @@ import {
   visibleRows,
   writesNew,
 } from "./logic";
-import { barParams, ReviewBarBody } from "./ReviewBar";
+import { approving, barParams, ReviewBarBody } from "./ReviewBar";
 
 vi.mock("../../tauri", () => ({
   request: vi.fn(() => new Promise(() => undefined)),
@@ -541,6 +541,37 @@ describe("the review bar (SHT-06)", () => {
     );
     expect(with_).toContain("1 line comment, 1 being written");
     expect(with_.indexOf("Approve")).toBeLessThan(with_.indexOf("Send back with comments"));
+  });
+
+  // Windows repro (several-repos, TWO-5): Approve & open PR's dialog draws nothing until its view is in, so the first
+  // clicks seemed to do nothing. While the ticket's Approve dialog is being opened, Approve shows the loader.
+  it("shows the loader on Approve while its dialog is being opened", () => {
+    const bar: FilesReviewBar = {
+      title: "",
+      line: "",
+      buttons: [{ action: "send_back", label: "Send back…", primary: false, keys: null }],
+      approve: {
+        label: "Approve & open PR",
+        choice: "open_pr",
+        menu: [],
+        menu_label: "Other ways to finish",
+      },
+    };
+    const idle = renderToStaticMarkup(createElement(ReviewBarBody, { ticket: "TWO-5", bar }));
+    expect(idle).not.toContain("aria-busy");
+    const loading = renderToStaticMarkup(
+      createElement(ReviewBarBody, { ticket: "TWO-5", bar, loading: true }),
+    );
+    expect(loading.match(/aria-busy="true"/g)).toHaveLength(1);
+    expect(loading).toContain("Approve &amp; open PR");
+
+    expect(approving([], "TWO-5")).toBe(false);
+    expect(approving([{ id: "local_merge", params: { ticket: "TWO-5", choice: "open_pr" } }], "TWO-5")).toBe(
+      true,
+    );
+    expect(approving([{ id: "open_pr", params: { ticket: "TWO-5" } }], "TWO-5")).toBe(true);
+    expect(approving([{ id: "open_pr", params: { ticket: "TWO-6" } }], "TWO-5")).toBe(false);
+    expect(approving([{ id: "send_back", params: { ticket: "TWO-5" } }], "TWO-5")).toBe(false);
   });
 });
 

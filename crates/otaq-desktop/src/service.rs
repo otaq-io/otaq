@@ -221,10 +221,11 @@ impl ServiceLink {
         self.shared.clients.subscribe()
     }
 
-    /// Sends a request. Fails at once while there is no connection. A click that can start a Local merge goes on a
-    /// connection of its own ([`Self::send_alone`], [`may_merge`]).
+    /// Sends a request. Fails at once while there is no connection. A click that can start a Local merge, and the
+    /// Files tab's reads of git, go on a connection of their own ([`Self::send_alone`], [`may_merge`],
+    /// [`reads_git`]).
     pub async fn send(&self, request: Request) -> Result<Reply, RequestError> {
-        if may_merge(&request) {
+        if may_merge(&request) || reads_git(&request) {
             return self.send_alone(request).await;
         }
         let client = self.shared.lock().client.clone();
@@ -439,6 +440,29 @@ pub fn may_merge(request: &Request) -> bool {
             | Request::TicketSubmitByUser(_)
             | Request::TicketValidationAction(_)
             | Request::FlowApplyNow(_)
+    )
+}
+
+/// The reads that ask git many times: the Files tab's and the project's Files reads, and the PR dialog's flow, which it
+/// reads again while the skill works. A big change or several repos take seconds, more on Windows. They go on a
+/// connection of their own, so a click sent while the Changes tab loads (Approve & open PR, the review's Approve) is
+/// answered at once, and the terminal over the PR dialog (Answer in terminal) attaches and takes keys, instead of
+/// waiting behind them.
+pub fn reads_git(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::FilesTree(_)
+            | Request::FilesSearch(_)
+            | Request::FilesDiff(_)
+            | Request::FilesChanges(_)
+            | Request::FilesRepos(_)
+            | Request::FilesStages(_)
+            | Request::FilesProjectTree(_)
+            | Request::FilesProjectSearch(_)
+            | Request::FilesProjectDiff(_)
+            | Request::FilesProjectChanges(_)
+            | Request::FilesProjectRepoChanges(_)
+            | Request::TicketPrFlow(_)
     )
 }
 
@@ -998,6 +1022,25 @@ mod tests {
 
     use super::testing::{Harness, connected};
     use super::*;
+
+    /// The reads that ask git many times go on a connection of their own; the board's quick reads and the terminals'
+    /// requests stay on the shared one.
+    #[test]
+    fn git_heavy_reads_go_alone() {
+        use otaq_core::protocol::{FilesPathParams, KeyParams};
+        let key = || KeyParams {
+            key: "TWO-6".into(),
+        };
+        assert!(reads_git(&Request::TicketPrFlow(key())));
+        assert!(reads_git(&Request::FilesRepos(key())));
+        assert!(reads_git(&Request::FilesDiff(FilesPathParams {
+            key: "TWO-6".into(),
+            path: "README.md".into(),
+            repo: None,
+        })));
+        assert!(!reads_git(&Request::TicketGet(key())));
+        assert!(!reads_git(&Request::ProjectList));
+    }
 
     fn info(compatibility: Compatibility) -> ServiceInfo {
         ServiceInfo {

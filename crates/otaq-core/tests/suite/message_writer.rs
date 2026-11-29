@@ -193,7 +193,7 @@ impl Setup {
     }
 
     async fn running_keys(&self) -> Vec<String> {
-        otaq_core::usage::activity::working(self.w.board.store())
+        otaq_core::usage::activity::working(self.w.board.store(), self.w.board.session_prompts())
             .await
             .unwrap()
             .into_iter()
