@@ -443,9 +443,11 @@ pub fn may_merge(request: &Request) -> bool {
     )
 }
 
-/// The Files tab's and the project's Files reads, which ask git: a big change or several repos take seconds, more on
-/// Windows. They go on a connection of their own, so a click sent while the Changes tab loads (Approve & open PR, the
-/// review's Approve) is answered at once instead of waiting behind them.
+/// The reads that ask git many times: the Files tab's and the project's Files reads, and the PR dialog's flow, which it
+/// reads again while the skill works. A big change or several repos take seconds, more on Windows. They go on a
+/// connection of their own, so a click sent while the Changes tab loads (Approve & open PR, the review's Approve) is
+/// answered at once, and the terminal over the PR dialog (Answer in terminal) attaches and takes keys, instead of
+/// waiting behind them.
 pub fn reads_git(request: &Request) -> bool {
     matches!(
         request,
@@ -460,6 +462,7 @@ pub fn reads_git(request: &Request) -> bool {
             | Request::FilesProjectDiff(_)
             | Request::FilesProjectChanges(_)
             | Request::FilesProjectRepoChanges(_)
+            | Request::TicketPrFlow(_)
     )
 }
 
@@ -1019,6 +1022,25 @@ mod tests {
 
     use super::testing::{Harness, connected};
     use super::*;
+
+    /// The reads that ask git many times go on a connection of their own; the board's quick reads and the terminals'
+    /// requests stay on the shared one.
+    #[test]
+    fn git_heavy_reads_go_alone() {
+        use otaq_core::protocol::{FilesPathParams, KeyParams};
+        let key = || KeyParams {
+            key: "TWO-6".into(),
+        };
+        assert!(reads_git(&Request::TicketPrFlow(key())));
+        assert!(reads_git(&Request::FilesRepos(key())));
+        assert!(reads_git(&Request::FilesDiff(FilesPathParams {
+            key: "TWO-6".into(),
+            path: "README.md".into(),
+            repo: None,
+        })));
+        assert!(!reads_git(&Request::TicketGet(key())));
+        assert!(!reads_git(&Request::ProjectList));
+    }
 
     fn info(compatibility: Compatibility) -> ServiceInfo {
         ServiceInfo {

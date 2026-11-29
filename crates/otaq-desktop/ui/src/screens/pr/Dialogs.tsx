@@ -25,6 +25,7 @@ import {
   fieldsOf,
   isStale,
   POLL_MS,
+  pollAfterAnswers,
   polls,
   type Press,
   proposalArrived,
@@ -361,16 +362,11 @@ export function OpenPrDialog({ params, close }: OverlayProps<"open_pr">) {
   }, [key, params.approveAnyway, params.intro, apply, close]);
 
   const view = answer?.outcome === "dialog" ? answer.view : null;
-  // While the skill works, the flow is asked again every second.
+  // While the skill works, the flow is asked again a second after each answer (`pollAfterAnswers`).
   const polling = view !== null && intro === null && polls(view);
   useEffect(() => {
     if (!polling) return;
-    const timer = setInterval(() => {
-      (request("pr.view", { key }) as Promise<PrAnswer>).then(apply, ignore);
-    }, POLL_MS);
-    return () => {
-      clearInterval(timer);
-    };
+    return pollAfterAnswers(() => request("pr.view", { key }) as Promise<PrAnswer>, apply, POLL_MS);
   }, [polling, key, apply]);
   // The branch name is checked once it stayed the same for a moment.
   useEffect(() => {
