@@ -1,5 +1,5 @@
 {
-  "protocol_version": 17,
+  "protocol_version": 18,
   "root": "crate::protocol::Message",
   "types": {
     "ActiveLimit": {
@@ -8658,6 +8658,9 @@
         "commits": {
           "ty": "u32",
           "required": true
+        },
+        "lands": {
+          "ty": "Option<bool>"
         },
         "repo": {
           "ty": "String",

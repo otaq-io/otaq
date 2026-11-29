@@ -82,27 +82,39 @@ impl Review {
         let inner = &self.inner;
         let board = &inner.board;
         let plain = board.project_git(&project.key).await?;
+        // The repos that land, as the dialog named them ([`crate::board::Board::landing`]): changed and not landed yet.
         // A repo landed already is left out, unless it is asked for (`only`) and its branch moved past what landed: a
         // home without a remote the agent reworked after Push to PR (134), whose new commits land too.
-        let mut again = Vec::new();
-        for r in room.repos.iter().filter(|r| is_landed(r)) {
-            if only.is_some_and(|only| only.contains(&r.repo.id))
-                && moved_since_landed(&plain, r).await?
-            {
-                again.push(r.repo.id.clone());
-            }
+        let landing = board.landing(ticket, only).await?;
+        // Git couldn't say whether a repo changed: nothing lands rather than leave its work out.
+        if let Some((repo, why)) = landing
+            .iter()
+            .find_map(|l| l.lands.as_ref().err().map(|why| (&l.target.repo, why)))
+        {
+            tracing::warn!(ticket = %ticket.key, %repo, %why, "not merged: can't read whether the repo changed");
+            return Err(BoardError::refused(
+                crate::board::Refusal::MoveRefused,
+                cant_read_changes(repo, why),
+            ));
         }
+        let again: Vec<String> = landing
+            .iter()
+            .filter(|l| l.again)
+            .map(|l| l.target.repo_id.clone())
+            .collect();
         let landed_before: Vec<&RoomRepo> = room
             .repos
             .iter()
             .filter(|r| is_landed(r) && !again.contains(&r.repo.id))
             .collect();
         let pending: Vec<RoomRepo> = room
-            .changed(&plain)
-            .await
-            .into_iter()
-            .filter(|r| !is_landed(r) || again.contains(&r.repo.id))
-            .filter(|r| only.is_none_or(|only| only.contains(&r.repo.id)))
+            .repos
+            .iter()
+            .filter(|r| {
+                landing
+                    .iter()
+                    .any(|l| l.target.repo_id == r.repo.id && l.lands())
+            })
             .cloned()
             .collect();
         if pending.is_empty() && landed_before.is_empty() && only.is_none() {
@@ -761,20 +773,13 @@ fn merged_repos(landed: &[LandedRepo]) -> Vec<MergedRepo> {
         .collect()
 }
 
-/// A landed repo's ticket branch moved past what landed ([`crate::repos::TicketRepo::landed_head`]): new commits that
-/// haven't landed. A repo landed with no head recorded (before Otaq kept one) never counts as moved.
-async fn moved_since_landed(git: &Git, repo: &RoomRepo) -> Result<bool, BoardError> {
-    let Some(row) = repo.row.as_ref() else {
-        return Ok(false);
-    };
-    let (Some(landed), Some(branch)) = (row.landed_head.as_deref(), row.branch_name.as_deref())
-    else {
-        return Ok(false);
-    };
-    let head = git
-        .resolve(Path::new(&repo.repo.path), &format!("refs/heads/{branch}"))
-        .await?;
-    Ok(head.is_some_and(|h| h != landed))
+/// The merge's refusal when git couldn't say whether a repo changed: "Otaq couldn't read whether frontend changed,
+/// so nothing was merged: <git's reason>".
+fn cant_read_changes(repo: &str, why: &str) -> String {
+    format!(
+        "{} couldn\u{2019}t read whether {repo} changed, so nothing was merged: {why}",
+        crate::naming::PRODUCT_NAME
+    )
 }
 
 /// The branch a repo of the ticket merges into: the ticket's base there, else the repo's.
