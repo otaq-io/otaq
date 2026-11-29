@@ -54,6 +54,9 @@ pub(super) async fn handle(
             .await
             .map(|mut p| {
                 p.long_text_file = super::board_requests::codex_long_text_file(shared, caller);
+                if let Some(repos) = p.repos.as_mut() {
+                    repos.sandboxed_git = super::board_requests::sandboxed_room_git(shared, caller);
+                }
                 Reply::HelperPrime(Box::new(p))
             })
             .map_err(|e| error_body(&e)),

@@ -2476,6 +2476,13 @@ pub(super) fn codex_long_text_file(shared: &Shared, caller: &Caller) -> Option<s
     caller_session(caller).map(crate::prime::long_text_file)
 }
 
+/// Whether the caller's session runs git in its tool's sandbox in a several-repo room
+/// ([`crate::agent_tools::AgentTool::sandboxed_room_git`]): its prime's Repos section then says which git error is
+/// harmless there. `false` for the user.
+pub(super) fn sandboxed_room_git(shared: &Shared, caller: &Caller) -> bool {
+    caller_tool(shared, caller).is_some_and(|tool| shared.adapters.get(tool).sandboxed_room_git())
+}
+
 async fn prime(shared: &Shared, caller: &Caller, key: &str) -> Result<Reply, BoardError> {
     // The ticket's validator gets its own prime from a plain `otaq prime` too (no-skill-copies F11): a user's own
     // validation skill needn't know `--validate`, and the read gate's "Run `otaq prime` first" holds for it as is.
@@ -2511,6 +2518,9 @@ async fn prime(shared: &Shared, caller: &Caller, key: &str) -> Result<Reply, Boa
         }
     }
     context.long_text_file = codex_long_text_file(shared, caller);
+    if let Some(repos) = context.repos.as_mut() {
+        repos.sandboxed_git = sandboxed_room_git(shared, caller);
+    }
     record_prime(&shared.board, caller, &context.ticket.id).await?;
     Ok(Reply::Prime(Box::new(context)))
 }

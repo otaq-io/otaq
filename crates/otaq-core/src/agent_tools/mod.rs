@@ -1169,6 +1169,14 @@ pub trait AgentTool: Send + Sync {
         false
     }
 
+    /// Whether the tool's sessions in a several-repo room run git in a sandbox that writes only the room and each
+    /// worktree's own git folders ([`Self::add_repo_git_folders`]), never a checkout's `.git` folder: every commit
+    /// there prints git's harmless `packed-refs.lock` error, which their prime then explains
+    /// ([`crate::prime::SANDBOXED_GIT_NOTE`]). Only Codex.
+    fn sandboxed_room_git(&self) -> bool {
+        false
+    }
+
     /// Whether the tool's turn end says what the turn left running (Claude Code's `background_tasks`). When not
     /// (Codex, Copilot, OpenCode), Otaq checks the agent's process tree (ADP-12).
     fn turn_end_reports_background(&self) -> bool {

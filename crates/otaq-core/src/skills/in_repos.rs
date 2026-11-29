@@ -40,6 +40,11 @@ pub struct ReposSection {
     pub has_home: bool,
     /// The home first, then the project's order.
     pub repos: Vec<SectionRepo>,
+    /// The session's tool runs its commands in a sandbox that writes only the room and each worktree's own git folders
+    /// (Codex, `--add-dir`), never a checkout's `.git` folder itself: the section says which harmless git error that
+    /// prints ([`crate::prime::SANDBOXED_GIT_NOTE`]). Set by the service for the caller's tool; `false` otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed_git: bool,
 }
 
 /// One repo of [`ReposSection`].
@@ -113,6 +118,7 @@ pub fn list(start: &Path, repos: &[RepoFolder]) -> ReposSection {
     ReposSection {
         has_home: repos.iter().any(|r| r.home),
         repos: ordered.into_iter().map(|r| read_repo(start, r)).collect(),
+        sandboxed_git: false,
     }
 }
 

@@ -98,6 +98,10 @@ pub fn render_repos(section: &ReposSection, reader: ReposReader) -> String {
         ),
     };
     let mut out = format!("\n## Repos\n\n{lead} {rule}\n\n");
+    if section.sandboxed_git && in_room && reader != ReposReader::Checker {
+        out.push_str(SANDBOXED_GIT_NOTE);
+        out.push_str("\n\n");
+    }
     for repo in &section.repos {
         let at = match (repo.home, repo.folder.as_str()) {
             (true, "") if in_room => "the home, this folder".to_owned(),
@@ -121,6 +125,18 @@ pub fn render_repos(section: &ReposSection, reader: ReposReader) -> String {
     }
     out
 }
+
+/// What a sandboxed session in a several-repo room (Codex) is told about the one git error its commits print
+/// ([`ReposSection::sandboxed_git`]). After a commit (and a merge, a rebase, a cherry-pick) git 2.56 always deletes
+/// the leftover `AUTO_MERGE` ref (`sequencer_post_commit_cleanup`, even when there is none), and any ref deletion
+/// takes the checkout's `packed-refs.lock` in its `.git` folder (`files_transaction_prepare`), which the sandbox
+/// doesn't let the session write: its config and hooks are there. No git setting skips either step.
+pub const SANDBOXED_GIT_NOTE: &str = "In this room your git commands can't write a checkout's own `.git` folder, \
+     only your worktrees' git folders. So after a commit (or a merge or a rebase) git prints `error: Unable to create \
+     '<the repo's checkout>/.git/packed-refs.lock': Permission denied`: that is git clearing a leftover marker, and \
+     the command still did its work when it exits 0. Ignore that line, and don't work around it (no other git \
+     options, no retries, no asking for more access). Only a command that deletes or renames a branch or a tag \
+     really fails with it.";
 
 /// "backend · run-tests: Runs the API's tests. Read backend/.claude/skills/run-tests/SKILL.md and follow it when
 /// relevant." (135).
@@ -353,7 +369,30 @@ mod tests {
         ReposSection {
             has_home: home,
             repos,
+            sandboxed_git: false,
         }
+    }
+
+    /// A sandboxed tool's session (Codex) in the room is told that git's `packed-refs.lock` line after a commit is
+    /// harmless, with the line itself; any other tool's, a checker (which never commits) and the project's own agent
+    /// (in the user's checkouts) are not.
+    #[test]
+    fn a_sandboxed_session_is_told_the_packed_refs_line_is_harmless() {
+        let sandboxed = ReposSection {
+            sandboxed_git: true,
+            ..two(false)
+        };
+        for reader in [ReposReader::Agent, ReposReader::Helper] {
+            let text = render_repos(&sandboxed, reader);
+            assert!(text.contains(SANDBOXED_GIT_NOTE), "{text}");
+            assert!(text.contains(
+                "`error: Unable to create '<the repo's checkout>/.git/packed-refs.lock': Permission denied`"
+            ));
+        }
+        for reader in [ReposReader::Checker, ReposReader::ProjectAgent] {
+            assert!(!render_repos(&sandboxed, reader).contains("packed-refs.lock"));
+        }
+        assert!(!render_repos(&two(false), ReposReader::Agent).contains("packed-refs.lock"));
     }
 
     /// A helper works in a room laid out as the ticket's: its own words, the same repos and skills.

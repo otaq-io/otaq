@@ -165,11 +165,14 @@ pub(super) fn add_writable_folders(args: &mut Vec<String>, folders: &[PathBuf]) 
 }
 
 /// The git config a several-repo room's session runs its git commands with: no automatic maintenance. git 2.56's
-/// `commit` (and `fetch`, `merge`, `rebase`) runs `git maintenance run --auto`, which packs refs into the checkout's
-/// `.git/packed-refs`, outside the folders [`add_writable_folders`] lets Codex write (adding the `.git` folder itself
-/// would let the session write the checkout's config and hooks): every commit printed "Unable to create
-/// '…/.git/packed-refs.lock': Permission denied" though it succeeded (Windows, 2026-11-29). `gc.auto=0` stops the
-/// older `gc --auto`, which does the same. Given as environment ([`crate::session::env::git_config_env`]), after any
+/// `commit` (and `fetch`, `merge`, `rebase`) runs `git maintenance run --auto`, which once its thresholds are passed
+/// (gc's 6700 loose objects, 50 packs) packs refs into the checkout's `.git/packed-refs` and writes `gc.pid` and
+/// `gc.log` beside it, outside the folders [`add_writable_folders`] lets Codex write (adding the `.git` folder itself
+/// would let the session write the checkout's config and hooks): in a large repo it would fail, and run again, at
+/// every commit. `gc.auto=0` stops the older `gc --auto`, which does the same. These don't stop the one
+/// `packed-refs.lock` line every commit prints there: that is the commit deleting its `AUTO_MERGE` ref
+/// (`sequencer_post_commit_cleanup`, unconditional), and no setting skips it; the prime says it is harmless
+/// ([`crate::prime::SANDBOXED_GIT_NOTE`]). Given as environment ([`crate::session::env::git_config_env`]), after any
 /// `GIT_CONFIG_*` entries already there: the user's git config files stay as they are, and the user's own git, and
 /// Otaq's, keep their maintenance.
 pub(super) const ROOM_GIT_CONFIG: [(&str, &str); 2] =

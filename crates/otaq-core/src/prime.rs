@@ -33,7 +33,7 @@ use crate::skills::in_repos::ReposSection;
 
 mod repos;
 pub(crate) use repos::list_repos;
-pub use repos::{ReposReader, render_repos, skill_line};
+pub use repos::{ReposReader, SANDBOXED_GIT_NOTE, render_repos, skill_line};
 
 /// Everything `prime` prints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

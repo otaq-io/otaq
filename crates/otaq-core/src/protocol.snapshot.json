@@ -8974,6 +8974,10 @@
         "repos": {
           "ty": "Vec<SectionRepo>",
           "required": true
+        },
+        "sandboxed_git": {
+          "ty": "bool",
+          "omittable": true
         }
       }
     },
