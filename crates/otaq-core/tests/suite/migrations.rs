@@ -4125,3 +4125,52 @@ async fn migration_0134_records_each_rounds_head_in_its_one_repo() {
     );
     store.close().await;
 }
+
+/// Migration 0135 (several-repos; tuq 122, 136): a merge into another ticket's squash commit, its host with one repo
+/// row, becomes that repo's entry in `commits_json`; `commit_sha` stays, and the rebuilt table still reads by host.
+#[tokio::test]
+async fn migration_0135_records_each_merges_squash_in_its_one_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 134).await;
+    exec(
+        &pool,
+        "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO project_repos (id, project_id, name, path, base_branch, position, created_at)
+         VALUES ('r1', 'p', 'shop-web', '/code/shop-web', 'main', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO tickets (id, project_id, number, title, state, created_by, created_at, updated_at)
+         VALUES ('t1', 'p', 1, 'Checkout', 'ready_for_review', 'me', 0, 0),
+                ('t2', 'p', 2, 'Coupons', 'merged_into', 'me', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO ticket_repos (ticket_id, repo_id, branch_name) VALUES ('t1', 'r1', 'otaq/SHOP-1'),
+                                                                        ('t2', 'r1', 'otaq/SHOP-2')",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO merged_into (ticket_id, into_id, commit_sha, merged_at) VALUES ('t2', 't1', 'def', 5)",
+    )
+    .await;
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let merged = otaq_core::store::merged_into::of_host(store.pool(), "t1")
+        .await
+        .unwrap();
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].commit, "def");
+    assert_eq!(merged[0].commits.of("r1"), Some("def"));
+    assert_eq!(merged[0].merged_at, 5);
+    store.close().await;
+}
