@@ -147,6 +147,12 @@ impl Review {
             }
         }
 
+        // A repo landing again: its branch first records the squash commit that landed as merged in, keeping its own
+        // files, so bringing it up to date merges only what the target got since and the squash is only the new work.
+        for repo in pending.iter().filter(|r| again.contains(&r.repo.id)) {
+            self.record_landed_in_branch(ticket, repo, git).await?;
+        }
+
         // 1. The scratch room: every repo at its target's latest, the home's first.
         let scratch = room::scratch_room(&inner.data, project, room).map_err(other)?;
         let mut latest = HashMap::new();
@@ -606,6 +612,70 @@ impl Review {
             hook_changed: landed.iter().find_map(|l| l.hook_changed.clone()),
         }
         .into())
+    }
+
+    /// A repo that landed and has new commits since (a home without a remote reworked after Push to PR, 134): its
+    /// ticket branch gets a merge of the squash commit that landed, with the branch's own tree, made with git's
+    /// plumbing (no hook runs, the worktree's files don't change). Without it, the target's squash of the first work and
+    /// the branch's reworked files would conflict. Recorded as Otaq's own update of the branch (GIT-05), not a change
+    /// to review. Nothing happens when the squash commit is in the branch already.
+    async fn record_landed_in_branch(
+        &self,
+        ticket: &Ticket,
+        repo: &RoomRepo,
+        git: &Git,
+    ) -> Result<(), BoardError> {
+        let Some(row) = repo.row.as_ref() else {
+            return Ok(());
+        };
+        let (Some(squash), Some(branch)) =
+            (row.merge_commit_sha.as_deref(), row.branch_name.as_deref())
+        else {
+            return Ok(());
+        };
+        let checkout = Path::new(&repo.repo.path);
+        let branch_ref = format!("refs/heads/{branch}");
+        let Some(head) = git.resolve(checkout, &branch_ref).await? else {
+            return Ok(());
+        };
+        if git.is_ancestor(checkout, squash, &head).await? {
+            return Ok(());
+        }
+        let tree = git
+            .run(checkout, &["rev-parse", &format!("{head}^{{tree}}")])
+            .await?
+            .trim()
+            .to_owned();
+        let message = format!(
+            "Record {} landed on {} by a local merge",
+            &squash[..7.min(squash.len())],
+            target_of(repo)
+        );
+        let merged = git
+            .run(
+                checkout,
+                &[
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    &head,
+                    "-p",
+                    squash,
+                    "-m",
+                    &message,
+                ],
+            )
+            .await?
+            .trim()
+            .to_owned();
+        git.run(checkout, &["update-ref", &branch_ref, &merged, &head])
+            .await?;
+        self.inner
+            .board
+            .record_otaq_update_in(&ticket.id, &repo.repo.id, &head, &merged)
+            .await?;
+        tracing::info!(ticket = %ticket.key, repo = %repo.repo.name, "the landed squash recorded in the branch");
+        Ok(())
     }
 
     /// After repos of a several-repo ticket landed (d0121): every repo whose fetch failed has its warning on the
