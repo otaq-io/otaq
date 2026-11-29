@@ -400,3 +400,105 @@ async fn an_agent_is_refused() {
     assert!(w.sessions.info(&agent.session).unwrap().is_running());
     assert!(!w.sessions.is_closed());
 }
+
+/// A several-repo project's scratch room (`scratch/rooms/SHOP`, tuq 136) is listed as the other merge worktrees are:
+/// each repo's scratch worktree with its repo, its project and the checkout that removes it, never `rooms` as one
+/// folder; and each repo's kept `otaq/` branches are counted in that repo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_several_repo_projects_scratch_room_lists_each_repos_worktree() {
+    use otaq_core::board::projects::AddProject;
+    let w = TestService::start().await;
+    let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    let project = w
+        .board
+        .add_project(&AddProject {
+            path: backend.display().to_string(),
+            key: Some("SHOP".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    otaq_core::repos::add(
+        w.board.store(),
+        &otaq_core::git::Git::find().unwrap(),
+        &project.id,
+        &frontend,
+    )
+    .await
+    .unwrap();
+    let t = w.create("SHOP", "Avatar").await;
+    otaq_core::start::prepare_room(&w.board, &w.data, &t.key.to_string())
+        .await
+        .expect("room prepared");
+    let t = w.board.ticket("SHOP-1").await.unwrap();
+    for r in &t.repos {
+        commit(Path::new(r.worktree.as_deref().unwrap()), "x.txt", "x\n");
+    }
+    w.force_status(&t, Status::WaitingForYou).await;
+    let merged = w
+        .review
+        .local_merge(
+            "SHOP-1",
+            "SHOP-1: Avatar",
+            false,
+            &otaq_core::domain::Actor::User("me".into()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(merged, otaq_core::review::LocalMergeOutcome::Merged { .. }),
+        "{merged:?}"
+    );
+
+    let scan = scan(&w).await;
+    let room = w.data.scratch_room_path("SHOP").unwrap();
+    type Listed = (String, String, Option<String>, Option<String>, bool);
+    let listed: Vec<Listed> = scan
+        .merge_worktrees
+        .iter()
+        .map(|m| {
+            (
+                m.path.clone(),
+                m.repo.clone(),
+                m.project.clone(),
+                m.repo_path.clone(),
+                m.registered,
+            )
+        })
+        .collect();
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+    let mut expected = vec![
+        (
+            canonical(&room.join("backend")),
+            "backend".to_owned(),
+            Some("SHOP".to_owned()),
+            Some(backend.display().to_string()),
+            true,
+        ),
+        (
+            canonical(&room.join("frontend")),
+            "frontend".to_owned(),
+            Some("SHOP".to_owned()),
+            Some(frontend.display().to_string()),
+            true,
+        ),
+    ];
+    let mut listed = listed;
+    listed.sort();
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert!(scan.merge_worktrees.iter().all(|m| !m.dirty));
+    assert!(
+        !scan.merge_worktrees.iter().any(|m| m.repo == "rooms"),
+        "{:?}",
+        scan.merge_worktrees
+    );
+    let branches: Vec<(&str, &str, u32)> = scan
+        .branches
+        .iter()
+        .map(|b| (b.project.as_str(), b.repo.as_str(), b.count))
+        .collect();
+    assert_eq!(branches, [("SHOP", "backend", 1), ("SHOP", "frontend", 1)]);
+    w.stop().await;
+}

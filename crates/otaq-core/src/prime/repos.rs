@@ -271,6 +271,26 @@ impl Board {
         }
     }
 
+    /// What a session is told to run `skill` when it is a repo's (`<repo>:<skill>`, 135), the delivery's `skill:`
+    /// included (`shop:open-pr`): "Read shop/.claude/skills/open-pr/SKILL.md and follow it: …", then `told`, the same
+    /// in every tool. `None` for any other skill, which is typed as the session's tool types a skill.
+    pub async fn repo_skill_prompt(
+        &self,
+        ticket: &Ticket,
+        skill: &str,
+        told: Option<&str>,
+    ) -> Option<String> {
+        let key = ticket.key.to_string();
+        let (repo, found, _) = self
+            .repo_skill(ticket.key.project.as_str(), Some(&key), skill)
+            .await?;
+        let follow = in_repos::follow_prompt(&repo, &found);
+        Some(match told.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(told) => format!("{follow} {told}"),
+            None => follow,
+        })
+    }
+
     /// Whether `named` is a skill of one of `project`'s repos (`<repo>:<skill>`, 135): then it is named as the flow
     /// gives it, never in a tool's skill syntax.
     pub async fn is_repo_skill(&self, project: &str, named: &str) -> bool {

@@ -28,13 +28,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::{CheckFailure, LocalMergeOutcome, Merge, Review, merge_check, other};
+use super::{CheckFailure, LocalMergeOutcome, Merge, MergedRepo, Review, merge_check, other};
 use crate::board::BoardError;
 use crate::board::conflicts::{Conflict, ConflictReason};
 use crate::board::merge::LandedRepo;
 use crate::board::tickets::Ticket;
 use crate::domain::validation::partly_landed;
-use crate::domain::{Actor, GitOperation};
+use crate::domain::{Actor, GitOperation, RepoMergeStep, RepoRemoteWarning};
 use crate::git::merge::{MergeOutcome, MergeRequest, Prepared, PreparedMerge};
 use crate::git::{Git, GitError};
 use crate::repos::room::{self, Room, RoomRepo};
@@ -82,36 +82,75 @@ impl Review {
         let inner = &self.inner;
         let board = &inner.board;
         let plain = board.project_git(&project.key).await?;
-        let landed_before: Vec<&RoomRepo> = room.repos.iter().filter(|r| is_landed(r)).collect();
-        let mut pending: Vec<RoomRepo> = room
+        // A repo landed already is left out, unless it is asked for (`only`) and its branch moved past what landed: a
+        // home without a remote the agent reworked after Push to PR (134), whose new commits land too.
+        let mut again = Vec::new();
+        for r in room.repos.iter().filter(|r| is_landed(r)) {
+            if only.is_some_and(|only| only.contains(&r.repo.id))
+                && moved_since_landed(&plain, r).await?
+            {
+                again.push(r.repo.id.clone());
+            }
+        }
+        let landed_before: Vec<&RoomRepo> = room
+            .repos
+            .iter()
+            .filter(|r| is_landed(r) && !again.contains(&r.repo.id))
+            .collect();
+        let pending: Vec<RoomRepo> = room
             .changed(&plain)
             .await
             .into_iter()
-            .filter(|r| !is_landed(r))
+            .filter(|r| !is_landed(r) || again.contains(&r.repo.id))
             .filter(|r| only.is_none_or(|only| only.contains(&r.repo.id)))
             .cloned()
             .collect();
         if pending.is_empty() && landed_before.is_empty() && only.is_none() {
-            // Nothing changed anywhere: merged as one repo merges an empty branch, in the first repo.
-            pending.extend(room.repos.first().cloned());
+            // Nothing changed in any repo: nothing lands anywhere, and the ticket ends as Done · nothing to merge, as the
+            // Approve menu's Done does (no empty squash commit in one of the repos).
+            tracing::info!(ticket = %ticket.key, "no repo changed: done, nothing to merge");
+            let done = self
+                .finish_without_merge(ticket, Some(""), true, actor)
+                .await?;
+            return Ok(LocalMergeOutcome::NothingToMerge {
+                ticket: done.ticket,
+                started: done.started,
+            }
+            .into());
         }
-        let first_target = pending
-            .first()
-            .or(room.repos.first())
-            .map(target_of)
-            .unwrap_or_default();
-        // The card and the Merging dialog say "preparing backend, frontend" until the targets move.
+        let pairs: Vec<(String, String)> = pending
+            .iter()
+            .map(|r| (r.repo.name.clone(), target_of(r)))
+            .collect();
+        let targets = crate::board::merge::targets_line(
+            &pairs
+                .iter()
+                .map(|(r, t)| (r.as_str(), t.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        // The card and the Merging dialog say "preparing backend, frontend" until the targets move; each repo's row its
+        // own step.
         let ids = pending.iter().map(|r| r.repo.id.clone()).collect();
-        let running =
-            board
-                .git_steps()
-                .begin_repos(ticket, GitOperation::Merge, &first_target, ids);
+        let running = board
+            .git_steps()
+            .begin_repos(ticket, GitOperation::Merge, &targets, ids);
         let git = &plain.watched(running.watch());
-        if let Some(first) = pending.first()
-            && let Some(has) = git.missing_identity(Path::new(&first.repo.path)).await?
-        {
-            tracing::warn!(ticket = %ticket.key, "not merged: git has no name and email for commits");
-            return Ok(LocalMergeOutcome::NeedsIdentity { has }.into());
+        // Every repo signs its commits with its own name and email: one repo's local config may have none.
+        for repo in &pending {
+            if let Some(has) = git.missing_identity(Path::new(&repo.repo.path)).await? {
+                tracing::warn!(ticket = %ticket.key, repo = %repo.repo.name, "not merged: git has no name and email for commits");
+                return Ok(LocalMergeOutcome::NeedsIdentity {
+                    has,
+                    repo: Some(repo.repo.name.clone()),
+                }
+                .into());
+            }
+        }
+
+        // A repo landing again: its branch first records the squash commit that landed as merged in, keeping its own
+        // files, so bringing it up to date merges only what the target got since and the squash is only the new work.
+        for repo in pending.iter().filter(|r| again.contains(&r.repo.id)) {
+            self.record_landed_in_branch(ticket, repo, git).await?;
         }
 
         // 1. The scratch room: every repo at its target's latest, the home's first.
@@ -237,25 +276,25 @@ impl Review {
                 .collect()
         };
         match ended {
-            // Only the repos asked for (a home without a remote in a PR delivery, 134): they landed, and the ticket
-            // goes on to its PRs.
+            // Only the repos asked for (a home without a remote in a PR delivery, 134): they landed, History says so
+            // as a local merge does, and the ticket goes on to its PRs.
             Ok(Ended::Landed(all)) if only.is_some() => {
-                let first = all.iter().find_map(|(i, o)| match o {
-                    MergeOutcome::Merged { commit, .. } => Some((*i, commit.clone())),
-                    _ => None,
-                });
-                for (i, _) in &all {
-                    tracing::info!(ticket = %ticket.key, repo = %merges[*i].repo.repo.name, "merged locally");
+                let landed = landed_repos(&merges, all);
+                for l in &landed.repos {
+                    tracing::info!(ticket = %ticket.key, repo = %l.repo, "merged locally");
                 }
+                board
+                    .record_merged_locally(ticket, &landed.repos, &again, actor)
+                    .await?;
+                self.remote_warnings_after_merge(ticket, &merges, &landed.fetch_failed, actor)
+                    .await?;
                 Ok(LocalMergeOutcome::Merged {
                     ticket: Box::new(board.ticket_by_id(&ticket.id).await?),
-                    target: first
-                        .as_ref()
-                        .map(|(i, _)| merges[*i].request.target.clone())
-                        .unwrap_or_default(),
-                    commit: first.map(|(_, c)| c).unwrap_or_default(),
+                    target: String::new(),
+                    commit: String::new(),
+                    repos: merged_repos(&landed.repos),
                     started: Vec::new(),
-                    hook_changed: None,
+                    hook_changed: landed.repos.iter().find_map(|l| l.hook_changed.clone()),
                 }
                 .into())
             }
@@ -306,6 +345,9 @@ impl Review {
         git: &Git,
     ) -> Result<Ended, (Option<usize>, BoardError)> {
         let at = |i: usize| move |e: GitError| (Some(i), BoardError::from(e));
+        let steps = self.inner.board.git_steps();
+        let step =
+            |m: &RepoMerge, step: RepoMergeStep| steps.repo_step(ticket, &m.repo.repo.id, step);
         // 2. Prepare every repo, its check left for when all are ready.
         for (i, m) in merges.iter_mut().enumerate() {
             let without_check = MergeRequest {
@@ -316,6 +358,7 @@ impl Review {
                 Prepared::Ready(prepared) => m.prepared = Some(prepared),
                 Prepared::Refused(outcome) => return Ok(Ended::Refused(i, outcome)),
             }
+            step(m, RepoMergeStep::Ready);
         }
         // 3. Each repo's Merge check, with every repo in the scratch room, when any target moved since the start.
         let unchanged_moved = room
@@ -331,6 +374,10 @@ impl Review {
             .any(|m| m.prepared.as_ref().is_some_and(|p| p.brought_in));
         let due = recheck || unchanged_moved || brought_in;
         for (i, m) in merges.iter_mut().enumerate() {
+            let checks = due && m.request.check.is_some();
+            if checks {
+                steps.repo_step(ticket, &m.repo.repo.id, RepoMergeStep::Checking);
+            }
             let Some(prepared) = m.prepared.as_mut() else {
                 continue;
             };
@@ -340,6 +387,9 @@ impl Review {
                 .map_err(at(i))?
             {
                 return Ok(Ended::Refused(i, outcome));
+            }
+            if checks {
+                steps.repo_step(ticket, &m.repo.repo.id, RepoMergeStep::Ready);
             }
         }
         // 4. Every target still where it was prepared, then each lands.
@@ -357,14 +407,28 @@ impl Review {
             let Some(prepared) = m.prepared.as_ref() else {
                 continue;
             };
+            step(m, RepoMergeStep::Landing);
             let why = match git.land(&m.request, prepared).await {
                 Ok(outcome @ MergeOutcome::Merged { .. }) => {
                     if let MergeOutcome::Merged { commit, onto, .. } = &outcome {
+                        // The branch as it was squashed: a head past it later is work not landed yet.
+                        let head = git
+                            .resolve(&m.request.repo, &format!("refs/heads/{}", m.request.branch))
+                            .await
+                            .ok()
+                            .flatten();
                         board
-                            .record_repo_landed(&ticket.id, &m.repo.repo.id, commit, onto)
+                            .record_repo_landed(
+                                &ticket.id,
+                                &m.repo.repo.id,
+                                commit,
+                                onto,
+                                head.as_deref(),
+                            )
                             .await
                             .map_err(|e| (Some(i), e))?;
                     }
+                    step(m, RepoMergeStep::Landed);
                     landed.push((i, outcome));
                     continue;
                 }
@@ -460,6 +524,7 @@ impl Review {
                         command: command.clone(),
                         exit,
                         output: tail,
+                        repo: Some(name.clone()),
                     },
                     failed: Some(CheckFailure {
                         repo: Some(name.clone()),
@@ -493,7 +558,7 @@ impl Review {
     ) -> Result<Merge, BoardError> {
         let inner = &self.inner;
         let board = &inner.board;
-        let mut landed: Vec<LandedRepo> = landed_before
+        let mut before: Vec<LandedRepo> = landed_before
             .iter()
             .map(|r| LandedRepo {
                 repo: r.repo.name.clone(),
@@ -507,41 +572,17 @@ impl Review {
                 post_merge: None,
             })
             .collect();
-        let mut fetch_failed = None;
-        let mut first_request = None;
-        for (i, outcome) in all {
-            let MergeOutcome::Merged {
-                commit,
-                fetch_failed: failed,
-                hook_changed,
-                post_merge,
-                ..
-            } = outcome
-            else {
-                continue;
-            };
-            let m = &merges[i];
-            first_request.get_or_insert(&m.request);
-            if fetch_failed.is_none() {
-                fetch_failed = failed;
-            }
-            landed.push(LandedRepo {
-                repo: m.repo.repo.name.clone(),
-                target: m.request.target.clone(),
-                commit,
-                hook_changed,
-                post_merge: post_merge.map(|p| *p),
-            });
-        }
+        let now = landed_repos(merges, all);
+        let fetch_failed = now.fetch_failed;
+        before.extend(now.repos);
+        let landed = before;
         // Its waiting children start below, from the fetched base, not in a pass the record sets off.
         let _landing = inner.scheduler.landing(&ticket.key);
         let merged = board
             .record_local_merge_repos(ticket, &landed, actor)
             .await?;
-        if let Some(request) = first_request {
-            self.remote_after_merge(&merged, request, fetch_failed, actor)
-                .await?;
-        }
+        self.remote_warnings_after_merge(&merged, merges, &fetch_failed, actor)
+            .await?;
         if let Err(e) = self.finish(&merged).await {
             tracing::warn!(ticket = %merged.key, error = %e, "Done cleanup failed");
         }
@@ -562,16 +603,178 @@ impl Review {
                 Vec::new()
             }
         };
-        let first = landed.iter().find(|l| !l.commit.is_empty());
         Ok(LocalMergeOutcome::Merged {
             ticket: Box::new(merged),
-            target: first.map(|l| l.target.clone()).unwrap_or_default(),
-            commit: first.map(|l| l.commit.clone()).unwrap_or_default(),
+            target: String::new(),
+            commit: String::new(),
+            repos: merged_repos(&landed),
             started,
             hook_changed: landed.iter().find_map(|l| l.hook_changed.clone()),
         }
         .into())
     }
+
+    /// A repo that landed and has new commits since (a home without a remote reworked after Push to PR, 134): its
+    /// ticket branch gets a merge of the squash commit that landed, with the branch's own tree, made with git's
+    /// plumbing (no hook runs, the worktree's files don't change). Without it, the target's squash of the first work and
+    /// the branch's reworked files would conflict. Recorded as Otaq's own update of the branch (GIT-05), not a change
+    /// to review. Nothing happens when the squash commit is in the branch already.
+    async fn record_landed_in_branch(
+        &self,
+        ticket: &Ticket,
+        repo: &RoomRepo,
+        git: &Git,
+    ) -> Result<(), BoardError> {
+        let Some(row) = repo.row.as_ref() else {
+            return Ok(());
+        };
+        let (Some(squash), Some(branch)) =
+            (row.merge_commit_sha.as_deref(), row.branch_name.as_deref())
+        else {
+            return Ok(());
+        };
+        let checkout = Path::new(&repo.repo.path);
+        let branch_ref = format!("refs/heads/{branch}");
+        let Some(head) = git.resolve(checkout, &branch_ref).await? else {
+            return Ok(());
+        };
+        if git.is_ancestor(checkout, squash, &head).await? {
+            return Ok(());
+        }
+        let tree = git
+            .run(checkout, &["rev-parse", &format!("{head}^{{tree}}")])
+            .await?
+            .trim()
+            .to_owned();
+        let message = format!(
+            "Record {} landed on {} by a local merge",
+            &squash[..7.min(squash.len())],
+            target_of(repo)
+        );
+        let merged = git
+            .run(
+                checkout,
+                &[
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    &head,
+                    "-p",
+                    squash,
+                    "-m",
+                    &message,
+                ],
+            )
+            .await?
+            .trim()
+            .to_owned();
+        git.run(checkout, &["update-ref", &branch_ref, &merged, &head])
+            .await?;
+        self.inner
+            .board
+            .record_otaq_update_in(&ticket.id, &repo.repo.id, &head, &merged)
+            .await?;
+        tracing::info!(ticket = %ticket.key, repo = %repo.repo.name, "the landed squash recorded in the branch");
+        Ok(())
+    }
+
+    /// After repos of a several-repo ticket landed (d0121): every repo whose fetch failed has its warning on the
+    /// ticket and in History, each naming its repo; when every fetch worked, an earlier warning goes.
+    async fn remote_warnings_after_merge(
+        &self,
+        ticket: &Ticket,
+        merges: &[RepoMerge],
+        failed: &[(usize, crate::git::FetchFailure)],
+        actor: &Actor,
+    ) -> Result<(), BoardError> {
+        let board = &self.inner.board;
+        if failed.is_empty() {
+            if merges.iter().any(|m| m.request.sync_target) {
+                board.clear_remote_warning(&ticket.id).await?;
+            }
+            return Ok(());
+        }
+        let warnings: Vec<RepoRemoteWarning> = failed
+            .iter()
+            .map(|(i, failure)| RepoRemoteWarning {
+                repo: merges[*i].repo.repo.name.clone(),
+                warning: crate::domain::RemoteWarning {
+                    went_on: crate::domain::WentOn::Merged,
+                    reason: failure.reason(),
+                    remote: failure.remote.clone(),
+                    branch: merges[*i].request.target.clone(),
+                },
+            })
+            .collect();
+        board
+            .record_remote_warnings(&ticket.id, &warnings, actor)
+            .await
+    }
+}
+
+/// What the repos that landed now said: each repo's record, and each fetch that failed (by the repo's index).
+struct LandedNow {
+    repos: Vec<LandedRepo>,
+    fetch_failed: Vec<(usize, crate::git::FetchFailure)>,
+}
+
+fn landed_repos(merges: &[RepoMerge], all: Vec<(usize, MergeOutcome)>) -> LandedNow {
+    let mut out = LandedNow {
+        repos: Vec::new(),
+        fetch_failed: Vec::new(),
+    };
+    for (i, outcome) in all {
+        let MergeOutcome::Merged {
+            commit,
+            fetch_failed,
+            hook_changed,
+            post_merge,
+            ..
+        } = outcome
+        else {
+            continue;
+        };
+        let m = &merges[i];
+        if let Some(failure) = fetch_failed {
+            out.fetch_failed.push((i, failure));
+        }
+        out.repos.push(LandedRepo {
+            repo: m.repo.repo.name.clone(),
+            target: m.request.target.clone(),
+            commit,
+            hook_changed,
+            post_merge: post_merge.map(|p| *p),
+        });
+    }
+    out
+}
+
+/// The outcome's every landed repo.
+fn merged_repos(landed: &[LandedRepo]) -> Vec<MergedRepo> {
+    landed
+        .iter()
+        .map(|l| MergedRepo {
+            repo: l.repo.clone(),
+            target: l.target.clone(),
+            commit: l.commit.clone(),
+        })
+        .collect()
+}
+
+/// A landed repo's ticket branch moved past what landed ([`crate::repos::TicketRepo::landed_head`]): new commits that
+/// haven't landed. A repo landed with no head recorded (before Otaq kept one) never counts as moved.
+async fn moved_since_landed(git: &Git, repo: &RoomRepo) -> Result<bool, BoardError> {
+    let Some(row) = repo.row.as_ref() else {
+        return Ok(false);
+    };
+    let (Some(landed), Some(branch)) = (row.landed_head.as_deref(), row.branch_name.as_deref())
+    else {
+        return Ok(false);
+    };
+    let head = git
+        .resolve(Path::new(&repo.repo.path), &format!("refs/heads/{branch}"))
+        .await?;
+    Ok(head.is_some_and(|h| h != landed))
 }
 
 /// The branch a repo of the ticket merges into: the ticket's base there, else the repo's.

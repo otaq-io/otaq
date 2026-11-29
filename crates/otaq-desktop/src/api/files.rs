@@ -243,15 +243,26 @@ async fn several_view(
             });
         }
     };
-    let count = changed?.map_or(0, |c| {
+    let changed = changed?;
+    let count = changed.as_ref().map_or(0, |c| {
         c.repos
             .iter()
             .map(|r| u32::try_from(r.changes.files.len()).unwrap_or(u32::MAX))
             .sum()
     });
-    let mut view = vm::tab_view(ticket, &tree.source, &[], count, search_keys);
+    // One repo changed: its own source (its branch and base) is where the files come from.
+    let one = match changed.as_ref().map(|c| c.repos.as_slice()) {
+        Some([one]) => Some(one.changes.source.clone()),
+        _ => None,
+    };
+    let source = one.clone().unwrap_or_else(|| tree.source.clone());
+    let mut view = vm::tab_view(ticket, &source, &[], count, search_keys);
     view.rows = repos_vm::top_rows(ticket);
-    view.source = repos_vm::source_view(ticket, &tree.source);
+    view.source = match one {
+        // "otaq/SHOP-40 · from develop": that repo's branch and base.
+        Some(_) => vm::source_view(&source),
+        None => repos_vm::source_view(ticket, &source),
+    };
     Ok(Load {
         view: Some(view),
         problem: None,

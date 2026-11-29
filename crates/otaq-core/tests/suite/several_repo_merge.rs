@@ -120,14 +120,16 @@ async fn two_changed_repos_land_together_as_one_squash_commit_each() {
     let LocalMergeOutcome::Merged {
         ticket,
         target,
-        commit: landed,
+        commit,
+        repos,
         ..
     } = outcome
     else {
         panic!("expected merged, got {outcome:?}");
     };
     assert_eq!(ticket.status, Status::Merged);
-    assert_eq!(target, "main");
+    // No first repo stands for the others: every landed repo with its own target and commit.
+    assert_eq!((target.as_str(), commit.as_str()), ("", ""));
     // One squash commit on each main, with the one message, and each user's checkout fast-forwarded.
     for (repo, before, file) in [
         (&backend, &back_main, "avatar.rs"),
@@ -141,7 +143,16 @@ async fn two_changed_repos_land_together_as_one_squash_commit_each() {
         assert!(repo.join(file).is_file(), "{file} in the checkout");
         assert_eq!(git(repo, &["status", "--porcelain"]), "");
     }
-    assert_eq!(landed, main_of(&backend));
+    assert_eq!(
+        repos
+            .iter()
+            .map(|r| (r.repo.as_str(), r.target.as_str(), r.commit.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("backend", "main", main_of(&backend)),
+            ("frontend", "main", main_of(&frontend))
+        ]
+    );
     let rows = rows(&w, &t).await;
     assert!(rows.iter().all(|r| r.landed), "{rows:?}");
     assert_eq!(
@@ -498,5 +509,337 @@ async fn a_target_moved_between_prepare_and_land_leaves_needs_you_and_retry_land
     assert_eq!(ticket.status, Status::Merged);
     assert_eq!(ticket.auto_merge_stop, None);
     assert!(rows(&w, &t).await.iter().all(|r| r.landed));
+    w.stop().await;
+}
+
+/// frontend merges into `develop`, backend into `main` (each repo's own base).
+async fn frontend_on_develop(w: &TestService, frontend: &Path) {
+    git(frontend, &["branch", "develop", "main"]);
+    let project = w.board.project("SHOP").await.unwrap();
+    sqlx::query(
+        "UPDATE project_repos SET base_branch = 'develop' WHERE project_id = ? AND name = 'frontend'",
+    )
+    .bind(&project.id)
+    .execute(w.board.store().pool())
+    .await
+    .unwrap();
+}
+
+/// The merge proposal, its commits and where it goes are every repo's, each on its own base: "main in backend, develop
+/// in frontend", 2 commits in backend and 1 in frontend. What lands names every repo, each with its target and commit,
+/// and History's Merged row has every repo's target.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_proposal_and_what_landed_are_every_repos_on_its_own_base() {
+    let w = TestService::start().await;
+    let (backend, frontend) = shop(&w).await;
+    frontend_on_develop(&w, &frontend).await;
+    let (t, back, front) = started(&w, "Avatar").await;
+    commit(&back, "avatar.rs", "GET /users/:id/avatar\n");
+    commit(&back, "avatar_test.rs", "test\n");
+    commit(&front, "Header.tsx", "<Avatar />\n");
+    let t = in_review(&w, &t).await;
+
+    let target = w.board.merge_target(&t).await.unwrap();
+    assert_eq!(target.target, "main in backend, develop in frontend");
+    let targets: Vec<(String, String)> = w
+        .board
+        .merge_targets(&t)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| (t.repo, t.target))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            ("backend".to_owned(), "main".to_owned()),
+            ("frontend".to_owned(), "develop".to_owned())
+        ]
+    );
+    let proposal = w.board.merge_proposal("SHOP-1").await.unwrap();
+    assert_eq!(proposal.target, "main in backend, develop in frontend");
+    assert_eq!(proposal.commits, 3);
+    assert_eq!(
+        proposal
+            .repos
+            .iter()
+            .map(|r| (r.repo.as_str(), r.target.as_str(), r.commits))
+            .collect::<Vec<_>>(),
+        [("backend", "main", 2), ("frontend", "develop", 1)]
+    );
+    assert_eq!(w.board.commits_beyond_base(&t).await.unwrap(), 3);
+    let front_main = main_of(&frontend);
+
+    let outcome = w
+        .review
+        .local_merge("SHOP-1", "SHOP-1: Avatar", false, &me())
+        .await
+        .unwrap();
+    let LocalMergeOutcome::Merged { repos, .. } = outcome else {
+        panic!("expected merged, got {outcome:?}");
+    };
+    assert_eq!(
+        repos
+            .iter()
+            .map(|r| (r.repo.as_str(), r.target.as_str(), r.commit.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("backend", "main", main_of(&backend)),
+            (
+                "frontend",
+                "develop",
+                git(&frontend, &["rev-parse", "develop"])
+            )
+        ]
+    );
+    assert_eq!(main_of(&frontend), front_main, "frontend's main untouched");
+    let history = w.board.history("SHOP-1").await.unwrap();
+    let merged = history
+        .iter()
+        .find(|e| e.kind == EventKind::Merged)
+        .expect("merged");
+    assert!(merged.payload.get("target").is_none(), "{}", merged.payload);
+    let targets: Vec<&str> = merged.payload["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["target"].as_str().unwrap())
+        .collect();
+    assert_eq!(targets, ["main", "develop"]);
+    w.stop().await;
+}
+
+/// Each repo signs its squash commit with its own git identity: one whose own settings have none stops the merge,
+/// naming it, before anything lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_without_a_git_identity_is_named_and_nothing_lands() {
+    let w = TestService::start().await;
+    let (backend, frontend) = shop(&w).await;
+    let (t, back, front) = started(&w, "Avatar").await;
+    commit(&back, "avatar.rs", "x\n");
+    commit(&front, "Header.tsx", "<Avatar />\n");
+    in_review(&w, &t).await;
+    // backend's own settings have a name and email; frontend's have none, and nothing else gives one.
+    let global = w.repos.root().join("empty-gitconfig");
+    std::fs::write(&global, "").unwrap();
+    git(&frontend, &["config", "--unset", "user.name"]);
+    git(&frontend, &["config", "--unset", "user.email"]);
+    git(&frontend, &["config", "user.useConfigOnly", "true"]);
+    let mut settings = w.board.project_settings("SHOP").await.unwrap();
+    settings.env_vars = vec![
+        otaq_core::board::settings::EnvVar::new("GIT_CONFIG_GLOBAL", global.to_str().unwrap()),
+        otaq_core::board::settings::EnvVar::new("GIT_CONFIG_NOSYSTEM", "1"),
+    ];
+    w.board
+        .save_project_settings("SHOP", &settings)
+        .await
+        .unwrap();
+    let (back_main, front_main) = (main_of(&backend), main_of(&frontend));
+
+    let outcome = w
+        .review
+        .local_merge("SHOP-1", "m", false, &me())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        LocalMergeOutcome::NeedsIdentity {
+            has: otaq_core::git::Identity::default(),
+            repo: Some("frontend".into()),
+        }
+    );
+    assert_eq!(main_of(&backend), back_main);
+    assert_eq!(main_of(&frontend), front_main);
+    assert_eq!(w.status("SHOP-1").await, Status::WaitingForYou);
+    w.stop().await;
+}
+
+/// A failed merge check names its repo in the outcome (the dialog), and History's line says it was the check, in
+/// which repo and on which target.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_merge_check_names_its_repo_in_the_outcome_and_history() {
+    let w = TestService::start().await;
+    let (backend, frontend) = shop(&w).await;
+    frontend_on_develop(&w, &frontend).await;
+    merge_check(&w, "frontend", "exit 1").await;
+    let (t, back, front) = started(&w, "Header").await;
+    commit(&back, "avatar.rs", "x\n");
+    commit(&front, "Header.tsx", "<Avatar />\n");
+    commit(&backend, "api.txt", "another ticket\n");
+    let t = in_review(&w, &t).await;
+    w.agent_shell(&t).await;
+
+    let outcome = w
+        .review
+        .local_merge("SHOP-1", "m", false, &me())
+        .await
+        .unwrap();
+    let LocalMergeOutcome::CheckFailed { target, repo, .. } = &outcome else {
+        panic!("expected a failed check, got {outcome:?}");
+    };
+    assert_eq!(
+        (target.as_str(), repo.as_deref()),
+        ("develop", Some("frontend"))
+    );
+    let history = w.board.history("SHOP-1").await.unwrap();
+    let sent = history
+        .iter()
+        .find(|e| e.kind == EventKind::SentToFix)
+        .expect("sent to fix");
+    assert_eq!(sent.payload["repo"], "frontend");
+    assert_eq!(sent.payload["target"], "develop");
+    assert_eq!(sent.payload["check"], true);
+    w.stop().await;
+}
+
+/// No repo changed: nothing lands anywhere (no empty squash commit in any repo), and the ticket ends as Done ·
+/// nothing to merge, as the Approve menu's Done ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_changed_in_any_repo_lands_nothing_and_ends_done_nothing_to_merge() {
+    let w = TestService::start().await;
+    let (backend, frontend) = shop(&w).await;
+    let (t, _, _) = started(&w, "Nothing").await;
+    in_review(&w, &t).await;
+    let (back_main, front_main) = (main_of(&backend), main_of(&frontend));
+
+    let outcome = w
+        .review
+        .local_merge("SHOP-1", "SHOP-1: Nothing", false, &me())
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, LocalMergeOutcome::NothingToMerge { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(main_of(&backend), back_main, "no commit in backend");
+    assert_eq!(main_of(&frontend), front_main, "no commit in frontend");
+    let ticket = w.board.ticket("SHOP-1").await.unwrap();
+    assert_eq!(ticket.status, Status::Merged);
+    assert_eq!(ticket.flags.nothing_to_merge.as_deref(), Some(""));
+    assert!(rows(&w, &t).await.iter().all(|r| !r.landed));
+    let history = w.board.history("SHOP-1").await.unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|e| e.kind == EventKind::DoneWithoutMerge)
+    );
+    assert!(!history.iter().any(|e| e.kind == EventKind::Merged));
+    w.stop().await;
+}
+
+/// Both repos' remotes can't be reached: each repo's warning is kept on the ticket and in History, naming its repo.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_repos_fetch_warning_is_kept_naming_the_repo() {
+    let w = TestService::start().await;
+    let (backend, frontend) = shop(&w).await;
+    let (t, back, front) = started(&w, "Avatar").await;
+    commit(&back, "avatar.rs", "x\n");
+    commit(&front, "Header.tsx", "<Avatar />\n");
+    in_review(&w, &t).await;
+    for (repo, name) in [(&backend, "backend"), (&frontend, "frontend")] {
+        let url = format!("/nonexistent/{name}-origin.git");
+        git(repo, &["remote", "add", "origin", &url]);
+    }
+
+    let outcome = w
+        .review
+        .local_merge("SHOP-1", "SHOP-1: Avatar", false, &me())
+        .await
+        .unwrap();
+    let LocalMergeOutcome::Merged { ticket, .. } = outcome else {
+        panic!("expected merged, got {outcome:?}");
+    };
+    let work = ticket.work.unwrap();
+    assert_eq!(
+        work.remote_warnings
+            .iter()
+            .map(|w| (
+                w.repo.as_str(),
+                w.warning.branch.as_str(),
+                w.warning.went_on
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("backend", "main", otaq_core::domain::WentOn::Merged),
+            ("frontend", "main", otaq_core::domain::WentOn::Merged)
+        ]
+    );
+    assert!(work.remote_warnings.iter().all(|w| {
+        w.warning
+            .reason
+            .starts_with("git fetch --quiet origin failed")
+    }));
+    let history = w.board.history("SHOP-1").await.unwrap();
+    let logged: Vec<&str> = history
+        .iter()
+        .filter(|e| e.kind == EventKind::RemoteUnreachable)
+        .map(|e| e.payload["repo"].as_str().unwrap())
+        .collect();
+    assert_eq!(logged.len(), 2);
+    assert!(logged.contains(&"backend") && logged.contains(&"frontend"));
+    w.stop().await;
+}
+
+/// Each repo's row follows its own step (tuq 136, E4-A): while frontend's merge check runs, backend is ready and
+/// frontend is checking; once the merge ends no repo has a step.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_repo_says_its_own_step_while_the_merge_runs() {
+    use otaq_core::domain::RepoMergeStep;
+    let w = TestService::start().await;
+    let (_, frontend) = shop(&w).await;
+    let mark = w.repos.root().join("checking");
+    let go = w.repos.root().join("go");
+    merge_check(
+        &w,
+        "frontend",
+        &format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+            mark.display(),
+            go.display()
+        ),
+    )
+    .await;
+    let (t, back, front) = started(&w, "Avatar").await;
+    commit(&back, "avatar.rs", "x\n");
+    commit(&front, "Header.tsx", "<Avatar />\n");
+    // frontend brings in a new commit: its check is due.
+    commit(&frontend, "other.ts", "another ticket\n");
+    in_review(&w, &t).await;
+
+    let review = w.review.clone();
+    let merging = tokio::spawn(async move {
+        review
+            .local_merge("SHOP-1", "SHOP-1: Avatar", false, &me())
+            .await
+    });
+    for _ in 0..1200 {
+        if mark.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(mark.exists(), "frontend's check started");
+    let steps = |t: &Ticket| -> Vec<(String, Option<RepoMergeStep>)> {
+        t.repos
+            .iter()
+            .map(|r| (r.name.clone(), r.merge_step))
+            .collect()
+    };
+    let now = w.board.ticket("SHOP-1").await.unwrap();
+    assert_eq!(
+        steps(&now),
+        [
+            ("backend".to_owned(), Some(RepoMergeStep::Ready)),
+            ("frontend".to_owned(), Some(RepoMergeStep::Checking))
+        ]
+    );
+    std::fs::write(&go, "").unwrap();
+    let outcome = merging.await.unwrap().unwrap();
+    assert!(
+        matches!(outcome, LocalMergeOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
+    let after = w.board.ticket("SHOP-1").await.unwrap();
+    assert!(after.repos.iter().all(|r| r.merge_step.is_none()));
     w.stop().await;
 }

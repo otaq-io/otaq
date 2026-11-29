@@ -1068,16 +1068,37 @@ impl Prs {
         step: PrStep<'_>,
     ) -> Result<FirstPrompt, BoardError> {
         Ok(match step {
-            PrStep::Skill(step) => FirstPrompt::Skill {
-                name: self
+            PrStep::Skill(step) => {
+                let name = self
                     .inner
                     .board
                     .delivery_skill_name(ticket.key.project.as_str(), step)
-                    .await?,
-                message: self.told(ticket).await?,
-            },
+                    .await?;
+                let message = self.told(ticket).await?;
+                // A repo's skill (`shop:open-pr`, tuq 135) is given as its file to follow, the same in every tool.
+                match self
+                    .repo_skill_text(ticket, &name, message.as_deref())
+                    .await
+                {
+                    Some(text) => FirstPrompt::Text(text),
+                    None => FirstPrompt::Skill { name, message },
+                }
+            }
             PrStep::Words(text) => FirstPrompt::Text(text.to_owned()),
         })
+    }
+
+    /// The delivery's skill when the flow names a repo's ([`Board::repo_skill_prompt`]).
+    async fn repo_skill_text(
+        &self,
+        ticket: &Ticket,
+        skill: &str,
+        told: Option<&str>,
+    ) -> Option<String> {
+        self.inner
+            .board
+            .repo_skill_prompt(ticket, skill, told)
+            .await
     }
 
     /// What follows the PR step's skill: an automatic Delivery's skill is told so (FLW-15); an Open PR's, started once
@@ -1368,11 +1389,11 @@ impl Prs {
                         };
                         self.refuse_missing_skill(ticket, session.tool, &named)
                             .await?;
-                        deliveries.skill_text(
-                            &session.id,
-                            &skill,
-                            self.told(ticket).await?.as_deref(),
-                        )
+                        let told = self.told(ticket).await?;
+                        match self.repo_skill_text(ticket, &skill, told.as_deref()).await {
+                            Some(text) => text,
+                            None => deliveries.skill_text(&session.id, &skill, told.as_deref()),
+                        }
                     }
                     PrStep::Words(text) => text.to_owned(),
                 };
@@ -1588,6 +1609,7 @@ fn not_merged_why(outcome: &crate::review::LocalMergeOutcome) -> String {
         O::NeedsIdentity { .. } => "git has no name and email for its commit".to_owned(),
         O::CheckStopped { .. } | O::Stopped { .. } => "it was stopped".to_owned(),
         O::Changed { .. } | O::Merged { .. } => "it changed since you reviewed it".to_owned(),
+        O::NothingToMerge { .. } => "it had nothing to merge".to_owned(),
     }
 }
 

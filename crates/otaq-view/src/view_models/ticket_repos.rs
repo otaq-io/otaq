@@ -110,6 +110,10 @@ pub fn phase(ticket: &Ticket) -> Phase {
 pub const RETRY: &str = "Retry";
 pub const PREPARING: &str = "preparing\u{2026}";
 pub const LANDING: &str = "landing\u{2026}";
+/// A repo whose merge check runs on its prepared commit while the others wait (tuq 137).
+pub const MERGE_CHECKING: &str = "merge checking\u{2026}";
+/// A repo prepared (and checked), waiting for the others before any lands.
+pub const READY: &str = "ready";
 pub const NOT_LANDED: &str = "not landed";
 /// The PR section's heading once the ticket delivers by PRs (PR-1).
 pub const PULL_REQUESTS: &str = "Pull requests";
@@ -152,6 +156,10 @@ pub struct ReposSection {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark_all: Option<String>,
+    /// "Open all on GitHub ↗" in the PR section's header while a PR is open (PR-1, PR-2): opens every open PR.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_all: Option<OpenAll>,
     /// The line under the PR rows while one is open: Otaq never watches PRs, and a home without a remote merged
     /// locally ("shop has no remote, so it merged locally on Approve.").
     #[ts(optional)]
@@ -238,6 +246,7 @@ pub fn section(ticket: &Ticket, facts: &Facts<'_>) -> Option<ReposSection> {
         hint,
         rows,
         mark_all: None,
+        open_all: None,
         note: None,
     })
 }
@@ -329,7 +338,66 @@ fn pr_section(ticket: &Ticket, changed: &[RepoChanges]) -> ReposSection {
         hint: None,
         rows,
         mark_all: any_open.then(|| MARK_ALL_MERGED.to_owned()),
+        open_all: open_all(ticket),
         note,
+    }
+}
+
+/// The PR section's header button (PR-1, PR-2): every open PR at once in the browser, "Open all on GitHub ↗".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "TicketReposOpenAll")]
+pub struct OpenAll {
+    pub label: String,
+    /// Every open PR's link, in the rows' order.
+    pub urls: Vec<String>,
+}
+
+/// [`OpenAll`] while any PR is open (reported, not marked); its label names the host when every PR is on one
+/// ("Open all on GitHub ↗"), else "Open all PRs ↗".
+pub fn open_all(ticket: &Ticket) -> Option<OpenAll> {
+    let urls: Vec<String> = ticket
+        .repos
+        .iter()
+        .filter(|r| !r.landed && r.pr_state.as_deref() != Some("closed"))
+        .filter_map(|r| r.pr_url.clone())
+        .collect();
+    if urls.is_empty() {
+        return None;
+    }
+    let mut hosts = urls.iter().map(|u| host_name(u));
+    let first = hosts.next().flatten();
+    let one_host = first.filter(|h| hosts.all(|other| other == Some(h)));
+    let label = match one_host {
+        Some(host) => format!("{OPEN_ALL_ON} {host} \u{2197}"),
+        None => format!("{OPEN_ALL_PRS} \u{2197}"),
+    };
+    Some(OpenAll { label, urls })
+}
+
+pub const OPEN_ALL_ON: &str = "Open all on";
+pub const OPEN_ALL_PRS: &str = "Open all PRs";
+
+/// The PR host a link is on, by name: GitHub, Azure DevOps, GitLab, Bitbucket; `None` for any other.
+fn host_name(url: &str) -> Option<&'static str> {
+    let host = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split(['/', ':'])
+        .next()?
+        .rsplit('@')
+        .next()?
+        .to_ascii_lowercase();
+    let on = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    if on("github.com") {
+        Some("GitHub")
+    } else if on("dev.azure.com") || on("visualstudio.com") {
+        Some("Azure DevOps")
+    } else if on("gitlab.com") {
+        Some("GitLab")
+    } else if on("bitbucket.org") {
+        Some("Bitbucket")
+    } else {
+        None
     }
 }
 
@@ -338,14 +406,17 @@ fn row(ticket: &Ticket, repo: &RepoChanges, phase: Phase) -> RepoRow {
     let landed = info.is_some_and(|r| r.landed);
     let base = &repo.changes.source.base_branch;
     let (status, retry) = match phase {
-        Phase::Preparing if info.is_some_and(|r| r.preparing) => {
-            let landing = ticket
-                .flags
-                .git
-                .as_ref()
-                .is_some_and(|g| g.step == Some(otaq_core::git::GitStep::MoveTarget));
-            let words = if landing { LANDING } else { PREPARING };
-            (words.to_owned(), None)
+        // Each repo says its own step (tuq 136, E4-A): no order, no count.
+        Phase::Preparing if let Some(step) = info.and_then(|r| r.merge_step) => {
+            use otaq_core::domain::RepoMergeStep as Step;
+            let words = match step {
+                Step::Preparing => PREPARING.to_owned(),
+                Step::Checking => MERGE_CHECKING.to_owned(),
+                Step::Ready => READY.to_owned(),
+                Step::Landing => LANDING.to_owned(),
+                Step::Landed => merged_into(base),
+            };
+            (words, None)
         }
         Phase::Preparing | Phase::Delivered if landed => (merged_into(base), None),
         // Retry only while the merge waits for it; while preparing, a repo not landed just isn't being prepared.
@@ -450,11 +521,17 @@ pub fn source_view(
         .repos
         .iter()
         .all(|r| r.base.branch() == source.base_branch);
-    if !one_base && source.from != otaq_core::board::files::FilesFrom::Base {
-        view.subtitle = source.branch.clone();
+    match source.from {
+        _ if one_base => {}
+        // Not started, the repos on different bases: no one repo's base stands for them all.
+        otaq_core::board::files::FilesFrom::Base => view.title = BASE_BRANCHES.to_owned(),
+        _ => view.subtitle = source.branch.clone(),
     }
     view
 }
+
+/// The source of a several-repo ticket not started yet whose repos have different bases.
+pub const BASE_BRANCHES: &str = "Each repo\u{2019}s base branch";
 
 /// The home is the repo whose worktree holds the others' (the room's root, tuq 121).
 fn is_home(ticket: &Ticket, repo: &TicketRepoInfo) -> bool {
@@ -610,7 +687,11 @@ pub fn summary(changed: &TicketRepoChanges, all: &FilesChanges) -> String {
     }
     let n = changed.repos.len();
     out.push_str(&match n {
-        1 => format!(" in {}", changed.repos[0].name),
+        // One repo shown: against its own base, as a one-repo ticket's line says it.
+        1 => format!(
+            " in {} against {}",
+            changed.repos[0].name, changed.repos[0].changes.source.base_branch
+        ),
         n => format!(" in {n} repos"),
     });
     out
@@ -920,8 +1001,8 @@ mod tests {
         use otaq_core::domain::{GitOperation, GitProgress};
         use otaq_core::git::GitStep;
         let mut t = three_repos(Status::WaitingForYou);
-        t.repos[0].preparing = true;
-        t.repos[1].preparing = true;
+        t.repos[0].merge_step = Some(otaq_core::domain::RepoMergeStep::Preparing);
+        t.repos[1].merge_step = Some(otaq_core::domain::RepoMergeStep::Preparing);
         t.flags.git = Some(GitProgress {
             operation: GitOperation::Merge,
             target: "main".into(),
@@ -947,6 +1028,7 @@ mod tests {
             ]
         );
         t.flags.git.as_mut().unwrap().step = Some(GitStep::MoveTarget);
+        t.repos[0].merge_step = Some(otaq_core::domain::RepoMergeStep::Landing);
         assert_eq!(statuses(&t, &changed)[0].1, LANDING);
 
         // Done: every repo landed at once.
@@ -1461,5 +1543,101 @@ mod tests {
         assert!(crate::view_models::pr_page::open_box(&one, 0).is_some());
         assert_eq!(all_buttons(&one).len(), 4);
         assert_eq!(flag(&one).as_deref(), Some("PR #481 open"));
+    }
+
+    /// Each repo's row says its own step of Approve & merge (tuq 136, E4-A): preparing, merge checking, ready,
+    /// landing, then merged into its own base; still no order and no count.
+    #[test]
+    fn each_repo_row_says_its_own_merge_step() {
+        use otaq_core::domain::RepoMergeStep as Step;
+        use otaq_core::domain::{GitOperation, GitProgress};
+        let mut t = three_repos(Status::WaitingForYou);
+        t.flags.git = Some(GitProgress {
+            operation: GitOperation::Merge,
+            target: "main in backend, develop in frontend".into(),
+            step: Some(otaq_core::git::GitStep::MergeCheck),
+            earlier: Vec::new(),
+            hook: None,
+        });
+        let changed = backend_and_frontend();
+        let statuses = |t: &Ticket| -> Vec<String> {
+            section(t, &Facts { changed: &changed })
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|r| r.status)
+                .collect()
+        };
+        for (back, front, words) in [
+            (Step::Preparing, Step::Preparing, [PREPARING, PREPARING]),
+            (Step::Ready, Step::Preparing, [READY, PREPARING]),
+            (Step::Ready, Step::Checking, [READY, MERGE_CHECKING]),
+            (Step::Landing, Step::Ready, [LANDING, READY]),
+        ] {
+            t.repos[0].merge_step = Some(back);
+            t.repos[1].merge_step = Some(front);
+            assert_eq!(phase(&t), Phase::Preparing);
+            assert_eq!(statuses(&t), words.map(str::to_owned));
+        }
+        t.repos[0].merge_step = Some(Step::Landed);
+        t.repos[1].merge_step = Some(Step::Landed);
+        assert_eq!(statuses(&t), ["merged into main", "merged into develop"]);
+        let all = statuses(&t).join(" ");
+        assert!(!all.contains(" of "), "no count: {all}");
+    }
+
+    /// PR-1, PR-2: "Open all on GitHub ↗" in the PR section's header opens every PR still open; none once every PR is
+    /// marked; another host is named, a mix of hosts isn't.
+    #[test]
+    fn open_all_opens_every_open_pr() {
+        let (mut t, changed) = with_prs(Status::PrOpen);
+        let s = section(&t, &Facts { changed: &changed }).unwrap();
+        let open = s.open_all.expect("open all");
+        assert_eq!(open.label, "Open all on GitHub \u{2197}");
+        assert_eq!(
+            open.urls,
+            [
+                "https://github.com/shop/backend/pull/12",
+                "https://github.com/shop/frontend/pull/31"
+            ]
+        );
+        // One marked merged: only the other is open.
+        t.repos[1].landed = true;
+        let s = section(&t, &Facts { changed: &changed }).unwrap();
+        assert_eq!(
+            s.open_all.unwrap().urls,
+            ["https://github.com/shop/frontend/pull/31"]
+        );
+        t.repos[2].pr_url = Some("https://dev.azure.com/shop/_git/frontend/pullrequest/31".into());
+        assert_eq!(
+            open_all(&t).unwrap().label,
+            "Open all on Azure DevOps \u{2197}"
+        );
+        t.repos[1].landed = false;
+        assert_eq!(open_all(&t).unwrap().label, "Open all PRs \u{2197}");
+        t.repos[2].pr_state = Some("closed".into());
+        t.repos[1].landed = true;
+        assert!(open_all(&t).is_none());
+    }
+
+    /// One repo changed in a several-repo ticket: its line names that repo's own base; not started with the repos on
+    /// different bases, no one repo's base stands for them all.
+    #[test]
+    fn one_repo_shown_names_its_own_base() {
+        let mut changed = backend_and_frontend();
+        changed.repos.remove(0);
+        let all = all_changes(&changed).unwrap();
+        assert_eq!(
+            summary(&changed, &all),
+            "1 file \u{b7} +70 \u{2212}4 in frontend against develop"
+        );
+        let t = three_repos(Status::Backlog);
+        let mut source = changed.repos[0].changes.source.clone();
+        source.from = otaq_core::board::files::FilesFrom::Base;
+        source.branch = "develop".into();
+        assert_eq!(source_view(&t, &source).title, BASE_BRANCHES);
+        // The tab's source for the one changed repo: its branch, from its own base.
+        let one = crate::view_models::files_tab::source_view(&changed.repos[0].changes.source);
+        assert!(one.subtitle.ends_with("from develop"), "{}", one.subtitle);
     }
 }

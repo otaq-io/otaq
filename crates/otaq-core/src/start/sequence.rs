@@ -793,12 +793,12 @@ impl Starter {
         // 1. The base, and which base branch to bring up to date.
         self.mark_step(ticket, StartStep::Base).await;
         // Each repo's base branch (the ticket's pick, else the repo's), in the repo's checkout.
-        let mut to_sync: Vec<(&Path, String)> = Vec::new();
+        let mut to_sync: Vec<(&Path, String, &str)> = Vec::new();
         if !keep_worktree {
             for row in &rows {
                 match row.base_branch.as_deref() {
                     Some(branch) if !branch.is_empty() => {
-                        to_sync.push((Path::new(&row.path), branch.to_owned()));
+                        to_sync.push((Path::new(&row.path), branch.to_owned(), &row.name));
                     }
                     _ => {
                         return Err((
@@ -813,7 +813,10 @@ impl Starter {
         // 2. Keep the base current, in every repo.
         self.mark_step(ticket, StartStep::SyncBase).await;
         let mut fetched_all = !to_sync.is_empty();
-        for (repo, branch) in to_sync {
+        // Several repos: every repo whose fetch failed is named on the ticket, all at once (tuq 136).
+        let several = to_sync.len() > 1;
+        let mut warnings = Vec::new();
+        for (repo, branch, name) in to_sync {
             git.step(GitStep::UpdateTarget);
             let synced = git
                 .sync_base(repo, &branch)
@@ -847,15 +850,26 @@ impl Starter {
                         remote: failure.remote,
                         branch: branch.clone(),
                     };
-                    board
-                        .record_remote_warning(&ticket.id, &warning, actor)
-                        .await
-                        .map_err(|e| (StartStep::SyncBase, e.into()))?;
+                    if several {
+                        warnings.push(crate::domain::RepoRemoteWarning {
+                            repo: name.to_owned(),
+                            warning,
+                        });
+                    } else {
+                        board
+                            .record_remote_warning(&ticket.id, &warning, actor)
+                            .await
+                            .map_err(|e| (StartStep::SyncBase, e.into()))?;
+                    }
                 }
                 _ => {}
             }
             fetched_all &= fetched;
         }
+        board
+            .record_remote_warnings(&ticket.id, &warnings, actor)
+            .await
+            .map_err(|e| (StartStep::SyncBase, e.into()))?;
         if fetched_all {
             board
                 .clear_remote_warning(&ticket.id)

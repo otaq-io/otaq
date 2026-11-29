@@ -142,6 +142,16 @@ pub fn merge_check_failed_told(key: &super::TicketKey, target: &str) -> String {
     )
 }
 
+/// [`merge_check_failed_told`] for one repo of a ticket with several (tuq 137): "SHOP-19's merge check failed in
+/// frontend on the result with `develop` merged in; …".
+pub fn merge_check_failed_told_in(key: &super::TicketKey, target: &str, repo: &str) -> String {
+    format!(
+        "{key}'s merge check failed in {repo} on the result with `{target}` merged in; the comment has its output. Run \
+         `{} prime`.",
+        crate::naming::COMMAND_NAME
+    )
+}
+
 /// "Couldn't deliver · git commit failed (exit 1): …": an automatic Delivery's git step failed (d0121).
 pub fn delivery_failed(reason: &str) -> String {
     format!("Couldn\u{2019}t deliver \u{b7} {reason}")

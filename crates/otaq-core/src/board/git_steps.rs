@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::tickets::Ticket;
 use super::{Board, BoardError, Refusal};
-use crate::domain::{GitHookRunning, GitOperation, GitProgress};
+use crate::domain::{GitHookRunning, GitOperation, GitProgress, RepoMergeStep};
 use crate::git::{GitWatch, shorten_home};
 use crate::protocol::Event;
 use crate::service::EventBus;
@@ -32,8 +32,9 @@ pub struct GitSteps {
 struct Operation {
     operation: GitOperation,
     target: String,
-    /// The ids of the repos a merge of a ticket with several prepares, then lands (tuq 136); empty for one repo.
-    repos: Vec<String>,
+    /// The repos a merge of a ticket with several prepares, then lands (tuq 136), by id, each with its step; empty for
+    /// one repo.
+    repos: Vec<(String, RepoMergeStep)>,
     watch: GitWatch,
 }
 
@@ -50,7 +51,7 @@ impl GitSteps {
     }
 
     /// [`Self::begin`] for a merge across several repos: `repos` (their ids) read as preparing on the ticket
-    /// ([`Self::preparing`]) until it ends.
+    /// ([`Self::repo_steps`]) until [`Self::repo_step`] moves each on, or the merge ends.
     pub(crate) fn begin_repos(
         &self,
         ticket: &Ticket,
@@ -64,7 +65,10 @@ impl GitSteps {
             Operation {
                 operation,
                 target: target.to_owned(),
-                repos,
+                repos: repos
+                    .into_iter()
+                    .map(|id| (id, RepoMergeStep::Preparing))
+                    .collect(),
                 watch: watch.clone(),
             },
         );
@@ -100,14 +104,31 @@ impl GitSteps {
         self.watch(ticket_id).is_some_and(|watch| watch.stop())
     }
 
-    /// The ids of the repos the merge the ticket with this id runs now prepares and lands, when it has several.
-    pub fn preparing(&self, ticket_id: &str) -> Vec<String> {
+    /// The repos the merge the ticket with this id runs now prepares and lands, when it has several: each repo's id
+    /// and the step it is on.
+    pub fn repo_steps(&self, ticket_id: &str) -> Vec<(String, RepoMergeStep)> {
         self.running
             .lock()
             .expect("git steps")
             .get(ticket_id)
             .map(|op| op.repos.clone())
             .unwrap_or_default()
+    }
+
+    /// One repo of `ticket`'s merge across several repos moved on to `step`: its row says so at once. Nothing happens
+    /// for a repo the merge doesn't hold, or once the merge has ended.
+    pub(crate) fn repo_step(&self, ticket: &Ticket, repo_id: &str, step: RepoMergeStep) {
+        let moved = {
+            let mut running = self.running.lock().expect("git steps");
+            running
+                .get_mut(&ticket.id)
+                .and_then(|op| op.repos.iter_mut().find(|(id, _)| id == repo_id))
+                .map(|(_, at)| *at = step)
+                .is_some()
+        };
+        if moved {
+            self.changed(ticket);
+        }
     }
 
     /// Where the operation the ticket with this id runs now is, if it runs one.

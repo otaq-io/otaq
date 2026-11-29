@@ -18,14 +18,16 @@ pub mod validation;
 pub use actor::Actor;
 pub use flags::{
     Flag, Flags, GitHookRunning, GitOperation, GitProgress, MergeCheckState, MissingSkill,
-    PieceWait, PieceWaitKind, PromptTurn, RunningApp, SentBack, SessionPrompt,
+    PieceWait, PieceWaitKind, PromptTurn, RepoMergeStep, RunningApp, SentBack, SessionPrompt,
 };
 pub use hand_off::HandOffKind;
 pub use key::{KeyError, ProjectKey, TicketKey};
 pub use outcome::Outcome;
 pub use priority::{PRIORITY_RANGE, Priority};
 pub use status::{Place, StartStep, Status, StatusSet};
-pub use ticket_env::{BuildState, RemoteWarning, ResourceState, SchemaOverlap, WentOn};
+pub use ticket_env::{
+    BuildState, RemoteWarning, RepoRemoteWarning, ResourceState, SchemaOverlap, WentOn,
+};
 pub use validation::{
     AutoMergeStop, MovedPast, ReviewEntry, ReviewEntryFlag, ValidationAction, ValidationOutcome,
     ValidationRound, ValidationTrigger,

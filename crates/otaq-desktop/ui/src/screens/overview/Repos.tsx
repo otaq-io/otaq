@@ -7,11 +7,13 @@
 //
 // Delivered by PRs (tuq 136, frames PR-1, PR-2, E3-A) the section is PULL REQUESTS: each row's PR and how it stands
 // (`PR #12 open`, `PR #31 closed unmerged`, a home without a remote `merged locally: no remote`), Mark closed and Mark
-// merged on each open PR (`onMarkPr`, that PR only), Mark all merged in the header (`onMarkAll`), and the note under
+// merged on each open PR (`onMarkPr`, that PR only), Open all on GitHub (every open PR in the browser) and Mark all
+// merged in the header (`onMarkAll`), and the note under
 // the rows. Once the ticket ended partly merged, the heading names the repos that didn't land, and each of them has
 // Follow up on frontend (`onFollowUp`, E3-A1): it files a ticket that starts from that repo's PR branch; once filed,
 // the row names it instead.
 import { Button } from "../../components";
+import { openInBrowser } from "../../markdown/link/url";
 import type { TicketReposSection } from "../../generated/TicketReposSection";
 
 export function Repos({
@@ -33,11 +35,21 @@ export function Repos({
       <div className="overview-repos-head">
         <span className="editor-section-name">{view.heading.toUpperCase()}</span>
         {view.hint !== null && <span className="in-review-muted">{view.hint}</span>}
+        {(view.open_all !== undefined || (view.mark_all !== undefined && onMarkAll !== undefined)) && (
+          <span className="in-review-spacer" />
+        )}
+        {view.open_all !== undefined && (
+          <Button
+            variant="secondary"
+            compact
+            label={view.open_all.label}
+            onClick={() => {
+              for (const url of view.open_all?.urls ?? []) openInBrowser(url);
+            }}
+          />
+        )}
         {view.mark_all !== undefined && onMarkAll !== undefined && (
-          <>
-            <span className="in-review-spacer" />
-            <Button variant="secondary" compact label={view.mark_all} onClick={onMarkAll} />
-          </>
+          <Button variant="secondary" compact label={view.mark_all} onClick={onMarkAll} />
         )}
       </div>
       <ul className="overview-repos-rows">

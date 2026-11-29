@@ -5,7 +5,12 @@
 // repo that didn't land and no marks are left. The words are Rust's (`ticket_repos.rs`).
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { opened } = vi.hoisted(() => ({ opened: [] as string[] }));
+vi.mock("../../markdown/link/url", () => ({
+  openInBrowser: (url: string) => opened.push(url),
+}));
 
 import type { TicketReposSection } from "../../generated/TicketReposSection";
 import { Repos } from "./Repos";
@@ -135,5 +140,28 @@ describe("the PR rows of a ticket delivered by PRs", () => {
     ]);
     expect(host.querySelector("button")).toBeNull();
     expect(host.querySelector(".overview-repos-note")).toBeNull();
+  });
+
+  it("opens every open PR at once from the header (PR-1, PR-2)", () => {
+    opened.length = 0;
+    const view: TicketReposSection = {
+      ...OPEN,
+      open_all: {
+        label: "Open all on GitHub ↗",
+        urls: ["https://github.com/shop/backend/pull/12", "https://github.com/shop/frontend/pull/31"],
+      },
+    };
+    act(() => {
+      root.render(createElement(Repos, { view, onMarkPr: () => undefined, onMarkAll: () => undefined }));
+    });
+    const header = [...host.querySelectorAll(".overview-repos-head button")].map((b) => b.textContent);
+    expect(header).toEqual(["Open all on GitHub ↗", "Mark all merged"]);
+    act(() => {
+      (host.querySelector(".overview-repos-head button") as HTMLButtonElement).click();
+    });
+    expect(opened).toEqual([
+      "https://github.com/shop/backend/pull/12",
+      "https://github.com/shop/frontend/pull/31",
+    ]);
   });
 });

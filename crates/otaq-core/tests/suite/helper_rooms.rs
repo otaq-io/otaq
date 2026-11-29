@@ -406,3 +406,53 @@ async fn a_helpers_prime_lists_its_rooms_repos() {
     );
     w.stop().await;
 }
+
+/// A helper's start that fails part-way (frontend's setup command fails after both worktrees were made) leaves nothing
+/// half-made in any repo (tuq 035): no worktree and no branch of the helper in either repo, and no room folder. The
+/// next start is a fresh one, which goes through once the setup works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_removes_what_it_made_in_every_repo() {
+    let w = TestService::start_with(sh_launch).await;
+    let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    project(&w, &backend, &[&frontend], None).await;
+    let set_setup = |command: &'static str| {
+        let w = &w;
+        async move {
+            let project = w.board.project("SHOP").await.unwrap();
+            let repo = project.repos.iter().find(|r| r.name == "frontend").unwrap();
+            let settings = RepoSettings {
+                setup_command: command.to_owned(),
+                warm_builds: false,
+                ..RepoSettings::read(&repo.settings_json)
+            };
+            otaq_core::repos::set_settings(w.board.store().pool(), &repo.id, &settings)
+                .await
+                .unwrap();
+        }
+    };
+    set_setup("exit 3").await;
+    let (_t, _agent, caller) = at_work(&w).await;
+    let room = w.data.room_path("SHOP", "SHOP-1.2").unwrap();
+
+    let failed = w
+        .helpers
+        .start(&caller, "SHOP-1", 2, "Avatar endpoint", None)
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    for repo in [&backend, &frontend] {
+        assert!(!has_branch(repo, "otaq/SHOP-1.2"), "{}", repo.display());
+        let worktrees = git(repo, &["worktree", "list", "--porcelain"]);
+        assert!(!worktrees.contains("SHOP-1.2"), "{worktrees}");
+    }
+    assert!(!room.exists(), "the room's folder is gone");
+
+    // Retry: a fresh start, every repo's worktree made again and set up.
+    set_setup("true").await;
+    let helper = start(&w, &caller, 2, "Avatar endpoint").await;
+    let root = PathBuf::from(&helper.worktree);
+    assert!(root.join("backend").join(".git").exists());
+    assert!(root.join("frontend").join(".git").exists());
+    assert!(has_branch(&backend, "otaq/SHOP-1.2") && has_branch(&frontend, "otaq/SHOP-1.2"));
+    w.stop().await;
+}

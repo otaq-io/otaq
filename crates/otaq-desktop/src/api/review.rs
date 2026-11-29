@@ -319,8 +319,11 @@ pub async fn local_merge(app: &App, params: MergeParams) -> Result<page::MergeRe
         }
     };
     let target = match &outcome {
-        otaq_core::review::LocalMergeOutcome::Merged { target, .. }
-        | otaq_core::review::LocalMergeOutcome::Conflict { target, .. } => target.clone(),
+        // Several repos: every landed repo's (tuq 136).
+        otaq_core::review::LocalMergeOutcome::Merged { target, repos, .. } => {
+            approve::landed_into(target, repos)
+        }
+        otaq_core::review::LocalMergeOutcome::Conflict { target, .. } => target.clone(),
         _ => match app
             .service
             .send(Request::TicketMergeProposal(KeyParams {
@@ -382,11 +385,12 @@ pub async fn done_not_merged_view(
         Reply::MergeProposal(p) => p,
         other => return Err(unexpected("ticket.merge_proposal", &other)),
     };
-    Ok(approve::done_not_merged_view(
-        &ticket,
-        &proposal.target,
-        proposal.commits,
-    ))
+    let mut view = approve::done_not_merged_view(&ticket, &proposal.target, proposal.commits);
+    // Several repos: the commits of each repo that has some (tuq 136).
+    if !proposal.repos.is_empty() {
+        view.message = approve::not_merged_in_repos(&ticket.key, &proposal.repos);
+    }
+    Ok(view)
 }
 
 /// "Done, don't merge", confirmed: the ticket finishes as Done does, counting as merged, with its commits left on
