@@ -304,7 +304,7 @@ impl Board {
         let skills_repo = project
             .repos
             .iter()
-            .find(|r| PathBuf::from(&r.path) == checkout);
+            .find(|r| Path::new(&r.path) == checkout);
         let mut base = skills_repo
             .map(|r| r.base_branch.clone())
             .unwrap_or_default();

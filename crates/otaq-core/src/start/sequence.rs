@@ -787,7 +787,7 @@ impl Starter {
         // The card follows the step git is really on and the hook that runs, until the worktree is ready.
         let running = board
             .git_steps()
-            .begin(ticket, GitOperation::Start, ticket.base().branch());
+            .begin(ticket, GitOperation::Start, &ticket.base_names());
         let git = &git.watched(running.watch());
 
         // 1. The base, and which base branch to bring up to date.

@@ -412,7 +412,7 @@ impl Board {
         let project = self.project(key).await?;
         self.store.delete_project(&project.id).await?;
         crate::repos::home::set_no_home(&self.store, &project.id, false).await?;
-        tracing::info!(key = %project.key, repo = %project.one_repo().path, "project removed");
+        tracing::info!(key = %project.key, folder = %project.folder().display(), "project removed");
         Ok(())
     }
 

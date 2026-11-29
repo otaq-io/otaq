@@ -96,6 +96,12 @@ pub struct UserWorktree {
     /// The project's own folder: the main checkout, "Your folder" in the picker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main_folder: bool,
+    /// With several repos, the repo it is a worktree of (`ProjectInfo.repos` id) and its name: the picker groups them
+    /// by repo. `None` for a one-repo project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_name: Option<String>,
 }
 
 impl UserWorktree {
@@ -1120,22 +1126,48 @@ impl Board {
     /// The user's own worktrees of the repository (#43): the project's folder (the main checkout) first, then the
     /// others by folder: `git worktree list` without bare or prunable entries, folders that are gone, and Otaq's own
     /// (under its data folder, or a ticket's worktree wherever it is).
+    ///
+    /// With several repos, every repo's, grouped by repo in the project's order (each tagged with its repo), the repo's
+    /// own checkout first in its group.
     async fn user_worktrees(
         &self,
         project: &Project,
         tickets: &[Ticket],
     ) -> Result<Vec<UserWorktree>, BoardError> {
+        let real = |p: &Path| crate::paths::canonical(p).unwrap_or_else(|_| p.to_owned());
+        // Every ticket's worktree in any repo: Otaq's own.
+        let tickets: HashSet<PathBuf> = tickets
+            .iter()
+            .flat_map(worktrees_on_disk)
+            .map(|p| real(&p))
+            .collect();
+        let several = project.repos.len() > 1;
+        let mut found = Vec::new();
+        for repo in &project.repos {
+            let mut own = self.repo_worktrees(Path::new(&repo.path), &tickets).await?;
+            own.sort_by(|a, b| (!a.main_folder, &a.path).cmp(&(!b.main_folder, &b.path)));
+            if several {
+                for w in &mut own {
+                    w.repo = Some(repo.id.clone());
+                    w.repo_name = Some(repo.name.clone());
+                }
+            }
+            found.extend(own);
+        }
+        Ok(found)
+    }
+
+    /// [`Self::user_worktrees`] of one repo, at its checkout `repo`, leaving out `tickets`' worktrees.
+    async fn repo_worktrees(
+        &self,
+        repo: &Path,
+        tickets: &HashSet<PathBuf>,
+    ) -> Result<Vec<UserWorktree>, BoardError> {
         let git = self.git()?;
-        let repo = Path::new(&project.one_repo().path);
         let list = git.run(repo, &["worktree", "list", "--porcelain"]).await?;
         let real = |p: &Path| crate::paths::canonical(p).unwrap_or_else(|_| p.to_owned());
         let main = real(repo);
         let ours = real(self.data.root());
-        let tickets: HashSet<PathBuf> = tickets
-            .iter()
-            .filter_map(worktree_on_disk)
-            .map(|p| real(&p))
-            .collect();
         let mut found = Vec::new();
         for block in list.split("\n\n") {
             let (mut path, mut head, mut branch, mut skip) = (None, None, None, false);
@@ -1167,19 +1199,20 @@ impl Board {
                 head_short: short_sha(&head),
                 head,
                 main_folder,
+                repo: None,
+                repo_name: None,
             });
         }
-        found.sort_by(|a, b| (!a.main_folder, &a.path).cmp(&(!b.main_folder, &b.path)));
         Ok(found)
     }
 
-    /// One of the user's worktrees as the view's source (`worktree`: its folder, as the picker gave it); refused for
-    /// any other folder.
+    /// One of the user's worktrees as the view's source (`worktree`: its folder, as the picker gave it), with the
+    /// checkout of the repo it is a worktree of (a one-repo project's one); refused for any other folder.
     async fn worktree_source(
         &self,
         key: &str,
         worktree: &str,
-    ) -> Result<(Project, ProjectSource), BoardError> {
+    ) -> Result<(Project, ProjectSource, PathBuf), BoardError> {
         let project = self.project(key).await?;
         let tickets = self.tickets(&project.key).await?;
         let real = |p: &Path| crate::paths::canonical(p).unwrap_or_else(|_| p.to_owned());
@@ -1195,6 +1228,13 @@ impl Board {
                     project.name
                 ))
             })?;
+        // Its repo: the one it is tagged with (several repos), else the project's one.
+        let checkout = match &found.repo {
+            Some(id) => project.repos.iter().find(|r| &r.id == id),
+            None => project.repos.first(),
+        }
+        .map(|r| PathBuf::from(&r.path))
+        .unwrap_or_default();
         let source = ProjectSource {
             project: project.key.clone(),
             base_branch: found.label().to_owned(),
@@ -1203,7 +1243,7 @@ impl Board {
             main_folder: found.main_folder,
             worktree: Some(found.path),
         };
-        Ok((project, source))
+        Ok((project, source, checkout))
     }
 
     /// `files.project_tree` of one of your worktrees (#43): the entries of `folder` at its HEAD, from git objects,
@@ -1215,8 +1255,7 @@ impl Board {
         folder: &str,
     ) -> Result<ProjectTree, BoardError> {
         let folder = clean_path(folder, true)?;
-        let (project, source) = self.worktree_source(project, worktree).await?;
-        let repo = PathBuf::from(&project.one_repo().path);
+        let (_, source, repo) = self.worktree_source(project, worktree).await?;
         let entries = list_folder(self.git()?, &repo, &source.base_sha, &folder).await?;
         if entries.is_empty() && !folder.is_empty() {
             return Err(not_a_folder(&folder, &source));
@@ -1241,11 +1280,10 @@ impl Board {
         worktree: &str,
         query: &str,
     ) -> Result<ProjectSearch, BoardError> {
-        let (project, source) = self.worktree_source(project, worktree).await?;
+        let (_, source, repo) = self.worktree_source(project, worktree).await?;
         let query = query.trim().to_owned();
         let mut ranked: Vec<(u8, usize, String, [u32; 2])> = Vec::new();
         if !query.is_empty() {
-            let repo = PathBuf::from(&project.one_repo().path);
             let all = self
                 .git()?
                 .run(
@@ -1297,9 +1335,8 @@ impl Board {
         path: &str,
     ) -> Result<ProjectFile, BoardError> {
         let path = clean_path(path, false)?;
-        let (project, source) = self.worktree_source(project, worktree).await?;
+        let (_, source, repo) = self.worktree_source(project, worktree).await?;
         let git = self.git()?;
-        let repo = PathBuf::from(&project.one_repo().path);
         let object = format!("{}:{path}", source.base_sha);
         let kind = git.run(&repo, &["cat-file", "-t", &object]).await;
         let blob = match kind.as_deref().map(str::trim) {
@@ -1573,11 +1610,14 @@ fn open(ticket: &Ticket) -> bool {
     ticket.status.set() != StatusSet::Done
 }
 
-fn worktree_on_disk(ticket: &Ticket) -> Option<PathBuf> {
+/// Every worktree of the ticket's room that is on disk (a one-repo ticket has one).
+fn worktrees_on_disk(ticket: &Ticket) -> Vec<PathBuf> {
     ticket
-        .worktree()
-        .map(PathBuf::from)
+        .worktrees()
+        .into_iter()
+        .map(|(_, wt)| PathBuf::from(wt))
         .filter(|wt| wt.is_dir())
+        .collect()
 }
 
 /// Every branch's tip in the repository, by name, in one `git` call.

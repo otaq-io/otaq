@@ -593,13 +593,14 @@ impl Board {
         if !flowing && ticket.flags.pr_number.is_none() {
             return Ok(None);
         }
-        let repo = self
-            .project(ticket.key.project.as_str())
-            .await?
-            .one_repo()
-            .path
-            .clone();
-        let url = crate::pr::provider::origin_url(self.git()?, std::path::Path::new(&repo)).await;
+        // A one-repo ticket's remote; with several repos each repo names its own (`repos` below), none for the ticket.
+        let project = self.project(ticket.key.project.as_str()).await?;
+        let url = match project.repos.as_slice() {
+            [only] => {
+                crate::pr::provider::origin_url(self.git()?, std::path::Path::new(&only.path)).await
+            }
+            _ => None,
+        };
         let provider_of = |url: Option<&str>| {
             url.and_then(crate::pr::provider::Provider::detect)
                 .map(|p| p.name().to_owned())
@@ -1820,19 +1821,49 @@ pub fn render_plan(plan: &str) -> String {
     out
 }
 
+/// The ticket's branch and where it merges, for the first line: `otaq/SHOP-18` and "into `main`". With several repos
+/// on different bases each repo's ("backend into `main`, frontend into `develop`"), and a repo whose branch got another
+/// name says so (`otaq/SHOP-18` (frontend: `otaq/SHOP-18-2`)).
+fn branch_and_base(t: &Ticket) -> (String, String) {
+    let branch = t
+        .branch()
+        .map(str::to_owned)
+        .unwrap_or_else(|| naming::branch(&t.key.to_string()));
+    let others: Vec<String> = t
+        .repos
+        .iter()
+        .filter_map(|r| {
+            let own = r.branch.as_deref()?;
+            (own != branch).then(|| format!("{}: `{own}`", r.name))
+        })
+        .collect();
+    let branch = if others.is_empty() {
+        format!("`{branch}`")
+    } else {
+        format!("`{branch}` ({})", others.join(", "))
+    };
+    let differ = t.repos.iter().any(|r| r.base != t.base());
+    let base = if differ {
+        t.repos
+            .iter()
+            .map(|r| format!("{} into {}", r.name, r.base.describe()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        format!("into {}", t.base().describe())
+    };
+    (branch, base)
+}
+
 /// The Markdown an agent reads.
 pub fn render(ctx: &PrimeContext) -> String {
     let t = &ctx.ticket;
     let cmd = naming::COMMAND_NAME;
     let mut out = format!("# {} · {}\n\n", t.key, t.title);
-    let base = t.base().describe();
-    let branch = t
-        .branch()
-        .map(str::to_owned)
-        .unwrap_or_else(|| naming::branch(&t.key.to_string()));
+    let (branch, base) = branch_and_base(t);
     out.push_str(&format!(
-        "You are the agent for {} ticket {}, working in its own worktree on branch `{branch}`. It merges into \
-         {base} once the user approves it.\n",
+        "You are the agent for {} ticket {}, working in its own worktree on branch {branch}. It merges {base} \
+         once the user approves it.\n",
         naming::PRODUCT_NAME,
         t.key
     ));

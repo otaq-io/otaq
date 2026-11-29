@@ -225,3 +225,25 @@ impl Board {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project's folder: its one repo; with several, the home's checkout, else the folder they share, else its
+    /// first repo.
+    #[test]
+    fn a_project_folder_is_its_home_else_the_folder_its_repos_share() {
+        let one = [("/code/shop-web", false)];
+        assert_eq!(project_folder(one).as_deref(), Some("/code/shop-web"));
+        let shared = [
+            ("/code/shop/backend", false),
+            ("/code/shop/frontend", false),
+        ];
+        assert_eq!(project_folder(shared).as_deref(), Some("/code/shop"));
+        let home = [("/code/shop/backend", false), ("/code/shop", true)];
+        assert_eq!(project_folder(home).as_deref(), Some("/code/shop"));
+        let apart = [("/srv/backend", false), ("/opt/frontend", false)];
+        assert_eq!(project_folder(apart).as_deref(), Some("/srv/backend"));
+    }
+}

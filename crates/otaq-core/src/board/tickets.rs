@@ -324,6 +324,22 @@ impl Ticket {
         })
     }
 
+    /// The branches the ticket starts from, each once, for a line: its base ("main"), or with repos on different bases
+    /// "main and develop".
+    pub fn base_names(&self) -> String {
+        let mut names: Vec<&str> = Vec::new();
+        for repo in &self.repos {
+            if !names.contains(&repo.base.branch()) {
+                names.push(repo.base.branch());
+            }
+        }
+        match names.split_last() {
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        }
+    }
+
     /// Each repo's base, by repo id, in the project's order.
     pub fn bases(&self) -> Vec<(&str, &Base)> {
         self.repos

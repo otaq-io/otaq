@@ -1784,11 +1784,8 @@ pub(super) async fn handle(
             Ok(Reply::AppliedNow(Box::new(answer)))
         }),
         Request::GitMissingIdentity(p) => boxed(move || async move {
-            let project = board.project(&p.project).await?;
-            let git = board.project_git(&project.key).await?;
-            let missing = git
-                .missing_identity(std::path::Path::new(&project.one_repo().path))
-                .await?;
+            // Every repo of the project: the first that lacks a name or email.
+            let missing = board.missing_identity(&p.project).await?;
             Ok(Reply::GitIdentity(missing))
         }),
         Request::ProjectViewSet(p) => boxed(move || async move {

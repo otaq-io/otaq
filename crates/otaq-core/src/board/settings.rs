@@ -971,19 +971,29 @@ impl Board {
     /// Refuses an agent session about to launch in `project` while git has no name and email to sign its commits
     /// with: an agent never commits under a borrowed name. The refusal says where to give them.
     pub async fn refuse_without_identity(&self, project: &str) -> Result<(), BoardError> {
-        let repo = self.project(project).await?.one_repo().path.clone();
-        match self
-            .project_git(project)
-            .await?
-            .missing_identity(Path::new(&repo))
-            .await?
-        {
+        match self.missing_identity(project).await? {
             None => Ok(()),
             Some(_) => Err(BoardError::refused(
                 Refusal::NotAvailableYet,
                 format!("Not started: {}", crate::start::sequence::NEEDS_IDENTITY),
             )),
         }
+    }
+
+    /// What git lacks to sign commits in `project`: in its one repo, or with several in the first repo that lacks a
+    /// name or email (a repo's own git config can set them); `None` when every repo has both.
+    pub async fn missing_identity(
+        &self,
+        project: &str,
+    ) -> Result<Option<crate::git::Identity>, BoardError> {
+        let found = self.project(project).await?;
+        let git = self.project_git(project).await?;
+        for repo in &found.repos {
+            if let Some(missing) = git.missing_identity(Path::new(&repo.path)).await? {
+                return Ok(Some(missing));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn project_git(&self, project: &str) -> Result<crate::git::Git, BoardError> {
@@ -1427,10 +1437,16 @@ impl Board {
         project: &str,
     ) -> Result<Vec<SettingProblem>, BoardError> {
         let settings = self.project_settings(project).await?;
-        let repo = self.project(project).await?.one_repo().path.clone();
+        let found = self.project(project).await?;
         let mut problems = Vec::new();
-        for file in &settings.env_files {
-            if let Some(message) = env_file_problem(Path::new(&repo), file) {
+        // A one-repo project's env files and apps are its repo's; with several each repo's page has its own problems
+        // ([`Self::setting_problems_in_repo`]), so the project's page checks only what is the project's.
+        let one = match found.repos.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        };
+        for file in one.map_or(&[][..], |_| settings.env_files.as_slice()) {
+            if let Some(message) = one.and_then(|r| env_file_problem(Path::new(&r.path), file)) {
                 problems.push(problem("env_files", &message));
             }
         }
@@ -1443,7 +1459,9 @@ impl Board {
             }
         }
         problems.extend(resource_problems(&settings));
-        problems.extend(app_problems(&settings.apps));
+        if one.is_some() {
+            problems.extend(app_problems(&settings.apps));
+        }
         Ok(problems)
     }
 }

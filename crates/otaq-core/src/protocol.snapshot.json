@@ -12613,6 +12613,10 @@
         "path": {
           "ty": "String",
           "required": true
+        },
+        "repos": {
+          "ty": "Vec<UninstallRepo>",
+          "omittable": true
         }
       }
     },
@@ -12622,6 +12626,23 @@
         "worktrees": {
           "ty": "bool",
           "omittable": true
+        }
+      }
+    },
+    "UninstallRepo": {
+      "kind": "struct",
+      "fields": {
+        "exists": {
+          "ty": "bool",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "path": {
+          "ty": "String",
+          "required": true
         }
       }
     },
@@ -12848,6 +12869,14 @@
         "path": {
           "ty": "String",
           "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "repo_name": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },

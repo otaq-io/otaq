@@ -163,6 +163,30 @@ pub async fn remove_interrupted_warm_work(data: &crate::data_dir::DataDir) -> Ve
     }
 }
 
+/// The folder a ticket's agent conversation ran in, where its tool keeps it: its room's root; without every worktree
+/// recorded, a one-repo ticket's checkout, as before, or a several-repo ticket's room as it is laid out.
+async fn session_folder(
+    board: &Board,
+    ticket: &crate::board::tickets::Ticket,
+) -> Result<std::path::PathBuf, BoardError> {
+    if let Some(root) = ticket.room_root() {
+        return Ok(root);
+    }
+    let project = board.project(ticket.key.project.as_str()).await?;
+    if let [only] = project.repos.as_slice() {
+        return Ok(std::path::PathBuf::from(&only.path));
+    }
+    let room = crate::repos::room::ticket_room(
+        board.store().pool(),
+        board.data(),
+        &project,
+        &ticket.id,
+        &ticket.key.to_string(),
+    )
+    .await?;
+    Ok(room.root)
+}
+
 /// "Before the restart" for a ticket (REC-02): the last `limit` messages and actions of its latest agent
 /// conversation, read by the adapter of the tool it ran on. Read-only; never an error that blocks the ticket.
 pub async fn before_restart(
@@ -184,17 +208,7 @@ pub async fn before_restart(
             tool_session_id: latest,
         });
     };
-    let cwd = match ticket.room_root() {
-        Some(root) => root,
-        None => std::path::PathBuf::from(
-            board
-                .project(ticket.key.project.as_str())
-                .await?
-                .one_repo()
-                .path
-                .clone(),
-        ),
-    };
+    let cwd = session_folder(board, &ticket).await?;
     let (adapters, id) = (adapters.clone(), session_id.clone());
     let entries =
         tokio::task::spawn_blocking(move || adapters.get(tool).last_entries(&id, &cwd, limit))
@@ -1071,18 +1085,7 @@ impl Recovery {
         if !self.inner.adapters.get(tool).checks_new_conversation() || tool_id.is_empty() {
             return Ok(true);
         }
-        let cwd = match ticket.room_root() {
-            Some(root) => root,
-            None => std::path::PathBuf::from(
-                self.inner
-                    .board
-                    .project(ticket.key.project.as_str())
-                    .await?
-                    .one_repo()
-                    .path
-                    .clone(),
-            ),
-        };
+        let cwd = session_folder(&self.inner.board, ticket).await?;
         let adapters = self.inner.adapters.clone();
         Ok(
             tokio::task::spawn_blocking(move || adapters.get(tool).can_resume(&tool_id, &cwd))

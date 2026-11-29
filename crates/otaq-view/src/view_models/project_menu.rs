@@ -197,4 +197,32 @@ mod tests {
         assert!(none.rows.iter().all(|r| !r.current));
         assert_eq!(gallery().cells.len(), 2);
     }
+
+    /// A project of two repos on different bases shows the project's folder, the one its repos share, or its home's;
+    /// never its first repo's. The rail and the remove dialog say the same.
+    #[test]
+    fn a_two_repo_project_shows_its_own_folder() {
+        let mut shop = example("SHOP", "shop", 0);
+        shop.repos = crate::view_models::card_fixtures::two_repos();
+        let menu = switcher(std::slice::from_ref(&shop), Some("SHOP"), str::to_owned);
+        assert_eq!(menu.rows[0].path, "/Users/me/work/shop");
+        shop.repos[1].home = true;
+        let menu = switcher(std::slice::from_ref(&shop), Some("SHOP"), str::to_owned);
+        assert_eq!(menu.rows[0].path, "/Users/me/work/shop/frontend");
+        shop.repos[1].home = false;
+        let now = std::time::Instant::now();
+        let mut model = crate::view_models::switcher::SwitcherModel::default();
+        model.set_projects(vec![shop.clone()], now);
+        let rail = model.rail(now);
+        assert_eq!(rail[0].repo_path, "/Users/me/work/shop");
+        let removing = crate::view_models::settings::remove_text(&shop, 0);
+        assert!(
+            removing.kept.contains(
+                &"Its repositories at /Users/me/work/shop/backend and /Users/me/work/shop/frontend"
+                    .to_owned()
+            ),
+            "{:?}",
+            removing.kept
+        );
+    }
 }

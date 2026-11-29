@@ -729,24 +729,56 @@ fn readiness_line(state: &Readiness) -> String {
 }
 
 fn project_line(project: &ProjectInfo) -> String {
-    format!(
-        "{:<6} {:<20} {:<12} {}",
-        project.key,
-        project.name,
-        project.one_repo().base_branch,
-        project.one_repo().path
-    )
+    match project.repos.as_slice() {
+        [] | [_] => format!(
+            "{:<6} {:<20} {:<12} {}",
+            project.key,
+            project.name,
+            project.repos.first().map_or("", |r| r.base_branch.as_str()),
+            project.folder()
+        ),
+        // Several repos: the project's folder, then each repo's base and checkout on its own line.
+        several => {
+            let mut out = format!(
+                "{:<6} {:<20} {:<12} {}",
+                project.key,
+                project.name,
+                "",
+                project.folder()
+            );
+            for repo in several {
+                out.push_str(&format!(
+                    "\n{:<6} {:<20} {:<12} {}",
+                    "", repo.name, repo.base_branch, repo.path
+                ));
+            }
+            out
+        }
+    }
 }
 
 fn project_text(project: &ProjectInfo) -> String {
+    let repos = match project.repos.as_slice() {
+        [] | [_] => format!(
+            "Repository:  {}\nBase branch: {}",
+            project.folder(),
+            project.repos.first().map_or("", |r| r.base_branch.as_str())
+        ),
+        several => {
+            let mut out = format!("Folder:      {}\nRepos:", project.folder());
+            for repo in several {
+                let home = if repo.home { " (home)" } else { "" };
+                out.push_str(&format!(
+                    "\n  {}{home}: {} on {}",
+                    repo.name, repo.path, repo.base_branch
+                ));
+            }
+            out
+        }
+    };
     format!(
-        "{} · {}\nRepository:  {}\nBase branch: {}\nAgents:      {} working, {} need you",
-        project.key,
-        project.name,
-        project.one_repo().path,
-        project.one_repo().base_branch,
-        project.agents_working,
-        project.needs_you
+        "{} · {}\n{repos}\nAgents:      {} working, {} need you",
+        project.key, project.name, project.agents_working, project.needs_you
     )
 }
 
@@ -956,5 +988,47 @@ mod tests {
             assert!(shown_by("merged", t), "{}", t.key);
             assert!(shown_by("done", t), "{}", t.key);
         }
+    }
+
+    /// `otaq project show` of a project with two repos on different bases lists each repo with its base; one repo
+    /// reads as today.
+    #[test]
+    fn a_project_shows_each_repos_base() {
+        use otaq_core::repos::RepoInfo;
+        let mut p = ProjectInfo {
+            key: "SHOP".into(),
+            name: "shop".into(),
+            repos: vec![RepoInfo::at("/code/shop-web", "main")],
+            agents_working: 1,
+            needs_you: 0,
+            paused_since: None,
+            paused_by: None,
+        };
+        assert_eq!(
+            project_text(&p),
+            "SHOP \u{b7} shop\nRepository:  /code/shop-web\nBase branch: main\nAgents:      1 working, 0 need you"
+        );
+        p.repos = vec![
+            RepoInfo::at("/code/shop/backend", "main"),
+            RepoInfo::at("/code/shop/frontend", "develop"),
+        ];
+        assert_eq!(
+            project_text(&p),
+            "SHOP \u{b7} shop\nFolder:      /code/shop\nRepos:\n  backend: /code/shop/backend on main\n  frontend: \
+             /code/shop/frontend on develop\nAgents:      1 working, 0 need you"
+        );
+        let line = project_line(&p);
+        let rows: Vec<Vec<&str>> = line
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                vec!["SHOP", "shop", "/code/shop"],
+                vec!["backend", "main", "/code/shop/backend"],
+                vec!["frontend", "develop", "/code/shop/frontend"],
+            ]
+        );
     }
 }

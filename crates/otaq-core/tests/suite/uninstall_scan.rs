@@ -502,3 +502,56 @@ async fn a_several_repo_projects_scratch_room_lists_each_repos_worktree() {
     assert_eq!(branches, [("SHOP", "backend", 1), ("SHOP", "frontend", 1)]);
     w.stop().await;
 }
+
+/// A project of two repos on different bases (shop-web main, frontend develop): a worktree of the second repo that git
+/// knows is that repo's (removed from its checkout), and the project lists both checkouts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_repo_projects_worktree_is_its_own_repos() {
+    let w = TestService::start().await;
+    let project = w.add_project("shop-web").await;
+    let frontend = w.repos.repo("frontend", 1);
+    git(&frontend, &["branch", "develop", "main"]);
+    otaq_core::repos::add(
+        w.board.store(),
+        &otaq_core::git::Git::find().unwrap(),
+        &project.id,
+        &frontend,
+    )
+    .await
+    .unwrap();
+    let ours = format!("{}SHOP-9", otaq_core::naming::branch_prefix());
+    git(&frontend, &["branch", &ours, "develop"]);
+    let worktree = w.data.worktrees_dir().join("frontend").join("SHOP-9");
+    git(
+        &frontend,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            &worktree.display().to_string(),
+            &ours,
+        ],
+    );
+
+    let s = scan(&w).await;
+    let found = s
+        .worktrees
+        .iter()
+        .find(|x| x.path.ends_with("SHOP-9"))
+        .unwrap_or_else(|| panic!("{:?}", s.worktrees));
+    assert!(found.registered);
+    let checkout = otaq_core::paths::canonical(&frontend).unwrap_or(frontend.clone());
+    assert!(
+        found.repo_path.as_deref().is_some_and(|p| {
+            otaq_core::paths::canonical(Path::new(p)).unwrap_or_else(|_| PathBuf::from(p)) == checkout
+        }),
+        "{:?}",
+        found.repo_path
+    );
+    let repos: Vec<&str> = s.projects[0]
+        .repos
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(repos, ["shop-web", "frontend"]);
+}

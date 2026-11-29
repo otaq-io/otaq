@@ -1296,7 +1296,19 @@ impl Board {
                 .ok()
                 .and_then(|p| p.provider)
                 .map(|p| p.name());
-            let mut found = warnings(&file.flow, &project.one_repo().base_branch, provider);
+            // Where a local merge goes: the base its repos share, else each base once ("main and develop").
+            let mut bases: Vec<&str> = Vec::new();
+            for repo in &project.repos {
+                if !bases.contains(&repo.base_branch.as_str()) {
+                    bases.push(&repo.base_branch);
+                }
+            }
+            let into = match bases.split_last() {
+                Some((last, [])) => (*last).to_owned(),
+                Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+                None => String::new(),
+            };
+            let mut found = warnings(&file.flow, &into, provider);
             found.extend(model_warnings(&file, models));
             found.extend(self.skill_warnings(&project.key, &file).await);
             found

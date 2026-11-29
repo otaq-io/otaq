@@ -45,13 +45,20 @@ const TWO: EditorForm = {
 
 let root: Root;
 let host: HTMLElement;
-let latest: EditorForm;
+// Every form the field handed back, the latest last.
+const changes: EditorForm[] = [];
 const ask = vi.mocked(request);
 
 function Harness({ start }: { start: EditorForm }) {
   const [form, setForm] = useState(start);
-  latest = form;
-  return createElement(BaseSelect, { view: VIEW, form, onChange: setForm });
+  return createElement(BaseSelect, {
+    view: VIEW,
+    form,
+    onChange: (f: EditorForm) => {
+      changes.push(f);
+      setForm(f);
+    },
+  });
 }
 
 beforeEach(() => {
@@ -90,7 +97,9 @@ describe("The editor's base with several repos", () => {
   it("moves frontend's base alone", async () => {
     await draw(TWO);
     act(() => {
-      host.querySelector<HTMLButtonElement>('button[aria-label="Start from and merge into · frontend"]')?.click();
+      host
+        .querySelector<HTMLButtonElement>('button[aria-label="Start from and merge into · frontend"]')
+        ?.click();
     });
     const release = [...document.querySelectorAll<HTMLButtonElement>(".menu-item")].find(
       (b) => b.textContent === "release/2.3",
@@ -98,8 +107,9 @@ describe("The editor's base with several repos", () => {
     act(() => {
       release?.click();
     });
-    expect(latest.base_branch).toBeNull();
-    expect(latest.repo_bases).toEqual([
+    const latest = changes.at(-1);
+    expect(latest?.base_branch).toBeNull();
+    expect(latest?.repo_bases).toEqual([
       { repo: "r1", name: "backend", base_branch: "main" },
       { repo: "r2", name: "frontend", base_branch: "release/2.3" },
     ]);

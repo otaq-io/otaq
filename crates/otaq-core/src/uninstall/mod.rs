@@ -626,11 +626,21 @@ impl Uninstall {
                 path: folder.display().to_string(),
                 repo,
                 project: project.map(|p| p.key.clone()),
-                // The repo git lists it in (a home's worktree is the home's), else the project's only one.
+                // The repo git lists it in (a home's worktree is the home's); else the ticket's repo whose worktree it is (a
+                // room has one per repo); else a one-repo project's only one.
                 repo_path: in_repo
                     .get(&normalized(&folder.display().to_string()))
                     .map(|r| r.path.clone())
-                    .or_else(|| project.map(|p| p.one_repo().path.clone())),
+                    .or_else(|| {
+                        let (p, t) = (project?, owner.ticket()?);
+                        let shown = normalized(&folder.display().to_string());
+                        let row = t
+                            .repos
+                            .iter()
+                            .find(|r| r.worktree.as_deref().map(normalized) == Some(shown.clone()))?;
+                        p.repos.iter().find(|r| r.id == row.repo).map(|r| r.path.clone())
+                    })
+                    .or_else(|| only_repo(project)),
                 ticket,
                 owner: match owner {
                     WorktreeOwner::Ticket(_) => WorktreeOwnerKind::Ticket,
@@ -662,12 +672,20 @@ impl Uninstall {
             let project = known.or_else(|| by_repo_name(&repo));
             merge_worktrees.push(MergeWorktree {
                 path: folder.display().to_string(),
-                repo,
+                repo: repo.clone(),
                 project: project.map(|p| p.key.clone()),
+                // The repo git lists it in; else the project's repo of that folder name; else a one-repo project's.
                 repo_path: in_repo
                     .get(&normalized(&folder.display().to_string()))
                     .map(|r| r.path.clone())
-                    .or_else(|| project.map(|p| p.one_repo().path.clone())),
+                    .or_else(|| {
+                        project?
+                            .repos
+                            .iter()
+                            .find(|r| crate::repos::folder_name(&r.path) == repo)
+                            .map(|r| r.path.clone())
+                    })
+                    .or_else(|| only_repo(project)),
                 registered: known.is_some(),
                 dirty: dirty(git, &folder).await,
                 size_bytes: size(folder.clone()).await,
@@ -910,6 +928,14 @@ async fn size(folder: PathBuf) -> u64 {
     tokio::task::spawn_blocking(move || folder_size(&folder))
         .await
         .unwrap_or_default()
+}
+
+/// A one-repo project's checkout; `None` with several repos, where a folder's repo is told by git or its ticket.
+fn only_repo(project: Option<&Project>) -> Option<String> {
+    match project?.repos.as_slice() {
+        [only] => Some(only.path.clone()),
+        _ => None,
+    }
 }
 
 fn parent_name(folder: &Path) -> String {

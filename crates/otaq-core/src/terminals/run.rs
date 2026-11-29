@@ -658,9 +658,9 @@ impl Runs {
             return self.info_of(ticket, &app).await;
         }
         let work = ticket.work.as_ref();
+        // Its room's root (a one-repo ticket's worktree): where an app no repo lists runs.
         let worktree = ticket
-            .worktree()
-            .map(PathBuf::from)
+            .room_root()
             .filter(|w| w.is_dir() && work.is_some_and(|w| w.agent_port.is_some()));
         let Some(worktree) = worktree else {
             return Err(BoardError::refused(

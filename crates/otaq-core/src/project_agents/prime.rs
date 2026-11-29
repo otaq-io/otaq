@@ -63,9 +63,28 @@ pub struct PrimeTicket {
     pub branch: Option<String>,
 }
 
+/// A ticket's branch: the name every repo has (`otaq/SHOP-18`); with a repo whose branch got another name, each
+/// repo's (`backend otaq/SHOP-18, frontend otaq/SHOP-18-2`). `None` before it has one.
+fn branches(t: &Ticket) -> Option<String> {
+    let first = t.branch()?;
+    if t.repos
+        .iter()
+        .all(|r| r.branch.as_deref().is_none_or(|b| b == first))
+    {
+        return Some(first.to_owned());
+    }
+    Some(
+        t.repos
+            .iter()
+            .filter_map(|r| Some(format!("{} {}", r.name, r.branch.as_deref()?)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
 impl PrimeTicket {
     fn of(t: &Ticket) -> Self {
-        let work = t.one_repo().filter(|_| t.has_started());
+        let started = t.has_started();
         Self {
             key: t.key.clone(),
             title: t.title.clone(),
@@ -73,8 +92,13 @@ impl PrimeTicket {
             priority: t.priority,
             depends_on: t.depends_on.clone(),
             editable: t.board_group() == StatusSet::Backlog && !t.has_started(),
-            worktree: work.and_then(|w| w.worktree.clone()),
-            branch: work.and_then(|w| w.branch.clone()),
+            // Where its sessions start: its room's root (a one-repo ticket's worktree).
+            worktree: t
+                .room_root()
+                .filter(|_| started)
+                .map(|p| p.display().to_string()),
+            // Its branch: the one every repo has; a repo whose branch got another name is listed with it.
+            branch: started.then(|| branches(t)).flatten(),
         }
     }
 }
