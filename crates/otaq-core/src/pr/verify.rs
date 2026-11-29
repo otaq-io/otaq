@@ -211,6 +211,58 @@ impl Board {
         self.tree_diff(repo, pushed, reviewed).await
     }
 
+    /// After `otaq pr opened`: the reported repo's branch tracks `origin/<branch>` in the user's checkout, as `git push
+    /// -u` would have set it. Otaq sets it, not the delivery's agent: a session in a sandbox (Codex in a several-repo
+    /// room) can write the branch's refs but not the checkout's `.git/config`, so its `push -u` pushed and then failed
+    /// to record the upstream. Once `refs/remotes/origin/<branch>` exists (fetched when the push didn't write it),
+    /// `git branch --set-upstream-to`; when no fetch refspec of `origin` maps it there, the two config entries `push
+    /// -u` writes. Nothing to track, or anything failing, is logged and changes nothing else.
+    pub(crate) async fn track_pushed(&self, ticket: &Ticket, repo_id: &str) {
+        if let Err(e) = self.try_track_pushed(ticket, repo_id).await {
+            tracing::warn!(key = %ticket.key, error = %e, "can't set the pushed branch's upstream");
+        }
+    }
+
+    async fn try_track_pushed(&self, ticket: &Ticket, repo_id: &str) -> Result<(), BoardError> {
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let Some(row) = rows.into_iter().find(|r| r.repo_id == repo_id) else {
+            return Ok(());
+        };
+        let Some(branch) = row.branch_name else {
+            return Ok(());
+        };
+        let repo = PathBuf::from(&row.path);
+        let git = self.git()?;
+        let tracking = format!("refs/remotes/origin/{branch}");
+        if git.resolve(&repo, &tracking).await?.is_none()
+            && self.fetch_pushed(ticket, &repo, &branch).await?.is_none()
+        {
+            return Ok(());
+        }
+        let upstream = format!("--set-upstream-to=origin/{branch}");
+        if git
+            .run(&repo, &["branch", "--quiet", &upstream, &branch])
+            .await
+            .is_err()
+        {
+            git.run(
+                &repo,
+                &["config", &format!("branch.{branch}.remote"), "origin"],
+            )
+            .await?;
+            git.run(
+                &repo,
+                &[
+                    "config",
+                    &format!("branch.{branch}.merge"),
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Fetches `origin/<branch>` and gives its tip; `None` when it can't be fetched or isn't there.
     async fn fetch_pushed(
         &self,

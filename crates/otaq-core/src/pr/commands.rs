@@ -146,6 +146,8 @@ impl Board {
         record_event(&mut tx, &ticket.id, EventKind::PrOpened, actor, payload).await?;
         tx.commit().await?;
         tracing::info!(key = %ticket.key, url, "PR reported");
+        // The skills push without `-u`: the branch's upstream is set here, outside any session's sandbox.
+        self.track_pushed(&ticket, &repo).await;
         self.ticket_by_id(&ticket.id).await
     }
 

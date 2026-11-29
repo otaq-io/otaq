@@ -274,6 +274,49 @@ async fn each_repo_gets_its_pr_and_the_ticket_is_pr_open_once_both_are_reported(
     w.stop().await;
 }
 
+/// The skills push without `-u` (a sandboxed session can't write the checkout's `.git/config`): once each repo's PR is
+/// reported, Otaq sets that repo's branch upstream in the user's checkout, `origin/<branch>`; a repo not reported yet
+/// has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_reported_repos_branch_tracks_its_pushed_branch() {
+    let w = TestService::start().await;
+    let paths = shop(&w, false, false).await;
+    let (t, wt) = started(&w).await;
+    commit(&wt("backend"), "avatar.rs", "x\n");
+    commit(&wt("frontend"), "Header.tsx", "y\n");
+    let t = in_review(&w, &t).await;
+    let _agent = open_and_confirm(&w, &t).await;
+    let branch = "feature/SHOP-1-avatar";
+    let upstream = |repo: &Path| {
+        std::process::Command::new("git")
+            .args([
+                "rev-parse",
+                "--abbrev-ref",
+                &format!("{branch}@{{upstream}}"),
+            ])
+            .current_dir(repo)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap()
+    };
+    for repo in &paths {
+        git(repo, &["push", "--quiet", "origin", branch]);
+        assert_eq!(upstream(repo), "", "a push without -u sets none");
+    }
+    w.prs
+        .opened_in("SHOP-1", &url("backend", 12), Some("backend"), &me())
+        .await
+        .unwrap();
+    assert_eq!(upstream(&paths[0]), format!("origin/{branch}"));
+    assert_eq!(upstream(&paths[1]), "", "frontend's PR isn't reported yet");
+    w.prs
+        .opened_in("SHOP-1", &url("frontend", 31), Some("frontend"), &me())
+        .await
+        .unwrap();
+    assert_eq!(upstream(&paths[1]), format!("origin/{branch}"));
+    w.stop().await;
+}
+
 /// tuq 034 per repo: a repo whose push isn't on its own remote stops the delivery with Needs you naming that repo.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repo_whose_push_did_not_land_needs_you_with_its_name() {

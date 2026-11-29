@@ -524,6 +524,43 @@ async fn confirmed(s: &Setup) {
     w.prs.confirm("SHOP-1", &edits, false, &me()).await.unwrap();
 }
 
+/// The Open PR skill pushes without `-u`: `pr opened` sets the branch's upstream in the user's checkout, as `push -u`
+/// did, even when the push left no tracking ref (Otaq fetches it first).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reported_prs_branch_tracks_its_pushed_branch() {
+    let s = setup().await;
+    confirmed(&s).await;
+    let branch = "feature/SHOP-1-login";
+    git(&s.repo, &["push", "--quiet", "origin", branch]);
+    // As a sandboxed session's push leaves it: no tracking ref, no upstream.
+    git(
+        &s.repo,
+        &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")],
+    );
+    let upstream = || {
+        std::process::Command::new("git")
+            .args([
+                "rev-parse",
+                "--abbrev-ref",
+                &format!("{branch}@{{upstream}}"),
+            ])
+            .current_dir(&s.repo)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap()
+    };
+    assert_eq!(upstream(), "");
+    let ran = s
+        .agent
+        .run(&format!(
+            "'{CB}' pr opened https://github.com/acme/shop-web/pull/7 --json"
+        ))
+        .await;
+    assert_eq!(ran.status, 0, "{ran:?}");
+    assert_eq!(upstream(), format!("origin/{branch}"));
+    s.w.stop().await;
+}
+
 /// The delivery agent's report isn't taken alone: `pr opened` with nothing pushed leaves the ticket in Review, in Needs
 /// you with "The branch isn't on the remote as expected" and what the remote has. The reworded commits stay on the
 /// local branch, and Retry push is Push to PR from Review, which only pushes.
