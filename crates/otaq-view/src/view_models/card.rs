@@ -2520,9 +2520,27 @@ fn fact_parts(ticket: &Ticket, x: &CardExtras) -> Vec<Part> {
             Part::quiet(text, Tone::Warning).hover(schema_overlap_hover(&work.schema_overlap)),
         );
     }
-    // d0121: it went on without its remote; git's reason on hover. Gone at the next fetch that works.
-    if let Some(warning) = ticket.work.as_ref().and_then(|w| w.remote_warning.as_ref())
-        && !matches!(ticket.status, Status::Merged | Status::ClosedNotMerged)
+    // d0121: it went on without its remote; git's reason on hover. Gone at the next fetch that works. With several
+    // repos, every repo whose fetch failed, each naming its repo (tuq 136): "frontend: Couldn't update develop…".
+    let delivered = matches!(ticket.status, Status::Merged | Status::ClosedNotMerged);
+    let several = ticket
+        .work
+        .as_ref()
+        .map_or(&[][..], |w| w.remote_warnings.as_slice());
+    if !delivered && !several.is_empty() {
+        for w in several {
+            let mut hover = remote_warning_hover(&w.warning);
+            hover.title = format!("{}: {}", w.repo, hover.title);
+            parts.push(
+                Part::quiet(
+                    format!("{}: {}", w.repo, remote_warning_text(&w.warning)),
+                    Tone::Warning,
+                )
+                .hover(Some(hover)),
+            );
+        }
+    } else if let Some(warning) = ticket.work.as_ref().and_then(|w| w.remote_warning.as_ref())
+        && !delivered
     {
         parts.push(
             Part::quiet(remote_warning_text(warning), Tone::Warning)
@@ -5161,6 +5179,34 @@ mod tests {
         for status in [Status::Working, Status::Merged] {
             t.status = status;
             assert_eq!(decisions_label(&t), None, "{status:?}");
+        }
+    }
+
+    /// Two repos on different bases whose fetches both failed: the card names each repo's warning, not only the first.
+    #[test]
+    fn a_two_repo_card_shows_every_repos_remote_warning() {
+        use otaq_core::domain::{RemoteWarning, RepoRemoteWarning, WentOn};
+        let warning = |repo: &str, branch: &str| RepoRemoteWarning {
+            repo: repo.into(),
+            warning: RemoteWarning {
+                went_on: WentOn::Started,
+                branch: branch.into(),
+                remote: "origin".into(),
+                reason: format!("{repo}: Host key verification failed."),
+            },
+        };
+        let mut t = card_fixtures::in_two_repos(ticket("SHOP-18", "Checkout API", Status::Working));
+        t.work = Some(otaq_core::board::tickets::Work {
+            remote_warning: Some(warning("backend", "main").warning),
+            remote_warnings: vec![warning("backend", "main"), warning("frontend", "develop")],
+            ..Default::default()
+        });
+        let shown = format!("{:?}", card(&t));
+        for line in [
+            "backend: Couldn\u{2019}t update main from origin \u{b7} started from your local main",
+            "frontend: Couldn\u{2019}t update develop from origin \u{b7} started from your local develop",
+        ] {
+            assert!(shown.contains(line), "{line} in {shown}");
         }
     }
 

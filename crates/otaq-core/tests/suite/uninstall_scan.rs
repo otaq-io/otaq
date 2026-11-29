@@ -543,7 +543,8 @@ async fn a_two_repo_projects_worktree_is_its_own_repos() {
     let checkout = otaq_core::paths::canonical(&frontend).unwrap_or(frontend.clone());
     assert!(
         found.repo_path.as_deref().is_some_and(|p| {
-            otaq_core::paths::canonical(Path::new(p)).unwrap_or_else(|_| PathBuf::from(p)) == checkout
+            otaq_core::paths::canonical(Path::new(p)).unwrap_or_else(|_| PathBuf::from(p))
+                == checkout
         }),
         "{:?}",
         found.repo_path

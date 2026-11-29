@@ -290,28 +290,22 @@ fn as_read<'a>(f: &ApproveFacts<'a>) -> &'a Ticket {
         .unwrap_or(f.ticket)
 }
 
-/// Where the merge goes, as the dialog names it: the target; with several repos, the bases of the repos it changed,
-/// each once ("main and develop"), and beside "Into" each repo's ("backend → main, frontend → develop").
-fn shown_targets(f: &ApproveFacts) -> (String, String) {
-    if f.ticket.repos.len() < 2 {
-        return (f.target.to_owned(), f.target.to_owned());
+/// Where the merge goes, as the dialog names it: the merge's target, which with several repos is its targets line
+/// (`MergeProposal.target`, [`otaq_core::board::merge::targets_line`]): "main", or "main in backend, develop in
+/// frontend" for the repos it changed. Unread, the repos the board read as changed (else every repo not landed).
+fn shown_targets(f: &ApproveFacts) -> String {
+    if f.ticket.repos.len() < 2 || !f.target.is_empty() {
+        return f.target.to_owned();
     }
     let read = as_read(f);
-    let short = crate::view_models::ticket_repos::targets_short(read);
-    let each = match crate::view_models::ticket_repos::one_target(read) {
-        Some(base) => base.to_owned(),
-        None => {
-            let changed = read.repos.iter().any(|r| r.changed);
-            crate::view_models::ticket_repos::repos_by_base(
-                read.repos
-                    .iter()
-                    .filter(|r| if changed { r.changed } else { !r.landed })
-                    .map(|r| (r.name.as_str(), r.base.branch())),
-                "\u{2192}",
-            )
-        }
-    };
-    (short, each)
+    let changed = read.repos.iter().any(|r| r.changed);
+    let pairs: Vec<(&str, &str)> = read
+        .repos
+        .iter()
+        .filter(|r| if changed { r.changed } else { !r.landed })
+        .map(|r| (r.name.as_str(), r.base.branch()))
+        .collect();
+    otaq_core::board::merge::targets_line(&pairs)
 }
 
 fn merge_lead(f: &ApproveFacts) -> String {
@@ -340,7 +334,7 @@ fn merge_lead(f: &ApproveFacts) -> String {
 pub fn approve_view(f: ApproveFacts) -> ApproveView {
     let ticket = f.ticket;
     // With several repos, the bases of the repos it changed (a one-repo ticket: the target).
-    let (target, each) = shown_targets(&f);
+    let target = shown_targets(&f);
     let other_base = if ticket.repos.len() < 2 {
         f.target != f.project_base
     } else {
@@ -371,7 +365,7 @@ pub fn approve_view(f: ApproveFacts) -> ApproveView {
                 .zip(f.asks_in)
                 .map(|(agent, session)| WriterAsks::new(session, agent, &ticket.key.to_string())),
             into: ap::into_label(ticket),
-            target: each,
+            target: target.clone(),
             // One repo's folder; a several-repo ticket's lead names its repos instead.
             repo: match ticket.repos.len() {
                 0 | 1 => crate::shell::tilde(f.repo),
@@ -421,7 +415,11 @@ fn merging_view(f: &ApproveFacts) -> MergingView {
         .filter(|g| g.operation == otaq_core::domain::GitOperation::Merge);
     MergingView {
         title: ap::confirm_title(ticket),
-        steps: ap::merging_steps(f.target, check),
+        steps: ap::merging_steps_in(
+            f.target,
+            check,
+            crate::view_models::ticket_repos::several(ticket),
+        ),
         current: ap::merging_step(progress, check),
         hook: progress.and_then(|g| {
             let hook = g.hook.as_ref()?;
@@ -1898,13 +1896,28 @@ mod tests {
     #[test]
     fn the_approve_dialog_names_each_repos_target() {
         let t = two_repo_ticket();
-        let v = approve_view(facts(&t, &[], "main", &ApproveCheck::Unchanged));
-        assert_eq!(v.confirm.title, "Merge SHOP-18 into main and develop");
+        // The merge proposal's target, its targets line, as the core words it.
+        let line =
+            otaq_core::board::merge::targets_line(&[("backend", "main"), ("frontend", "develop")]);
+        assert_eq!(line, "main in backend, develop in frontend");
+        let v = approve_view(facts(&t, &[], &line, &ApproveCheck::Unchanged));
+        assert_eq!(
+            v.confirm.title,
+            "Merge SHOP-18 into main in backend, develop in frontend"
+        );
         assert_eq!(v.confirm.into, "Into (SHOP-18\u{2019}s base branches)");
         assert_eq!(
-            v.confirm.target,
-            "backend \u{2192} main, frontend \u{2192} develop"
+            v.merging.steps[..3],
+            [
+                format!("Fetch {line} and bring each up to date"),
+                "Merge each into its repo's branch".to_owned(),
+                format!("Squash into {line}"),
+            ]
         );
+        assert_eq!(v.confirm.target, line);
+        // Unread by the service: the same line from the repos.
+        let v = approve_view(facts(&t, &[], "", &ApproveCheck::Unchanged));
+        assert_eq!(v.confirm.target, line);
         assert!(
             v.menu
                 .items

@@ -473,6 +473,25 @@ pub fn check_failed_help(key: &TicketKey, target: &str) -> String {
 
 /// The steps the "Merging…" state lists (*Local merge · merging*), in the order Local merge takes them; the Merge
 /// check's only when the project has one.
+/// [`merging_steps`] of a several-repo ticket: `target` is its targets line ("main in backend, develop in frontend"),
+/// so each step says each repo's, in as many steps as one repo has.
+pub fn merging_steps_in(target: &str, merge_check: bool, several: bool) -> Vec<String> {
+    if !several {
+        return merging_steps(target, merge_check);
+    }
+    let mut steps = vec![
+        format!("Fetch {target} and bring each up to date"),
+        "Merge each into its repo's branch".to_owned(),
+        format!("Squash into {target}"),
+    ];
+    if merge_check {
+        steps.push("Run the merge check".to_owned());
+    }
+    steps.push(format!("Move {target} to the new commits"));
+    steps.push("Start waiting tickets whose dependencies are all merged".to_owned());
+    steps
+}
+
 pub fn merging_steps(target: &str, merge_check: bool) -> Vec<String> {
     let mut steps = vec![
         format!("Fetch {target} and bring it up to date"),

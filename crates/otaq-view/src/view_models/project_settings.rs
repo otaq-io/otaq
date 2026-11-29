@@ -163,8 +163,8 @@ pub fn page_in_repos(input: &ProjectInputs, repo_inputs: &[RepoInputs]) -> Page 
     if let [only] = info.repos.as_slice() {
         repository_rows.push(base_branch_row(only, None));
     }
-    // With several repos each merges into its own base branch, named here ("Merge backend into main, frontend into
-    // develop"), and each repo's page says its own origin (137).
+    // With several repos each merges into its own base branch, named here ("Merge into main in backend, develop
+    // in frontend"), and each repo's page says its own origin (137).
     repository_rows.push(delivery_row_into(
         input.delivery,
         &crate::view_models::ticket_repos::project_into(&info.repos),
@@ -722,7 +722,7 @@ pub fn delivery_row(delivery: Option<&Delivery>, base: &str) -> Row {
 }
 
 /// [`delivery_row`] with where a local merge goes as a phrase: "into main", or with several repos on different bases
-/// "backend into main, frontend into develop" (the choice reads "Merge backend into main, frontend into develop").
+/// "into main in backend, develop in frontend" (the choice reads "Merge into main in backend, develop in frontend").
 pub fn delivery_row_into(delivery: Option<&Delivery>, into: &str) -> Row {
     let description = "How work leaves the flow.";
     let Some(d) = delivery else {
@@ -1099,7 +1099,7 @@ mod tests {
         };
         assert_eq!(
             delivers[0].label,
-            "Merge backend into main, frontend into develop"
+            "Merge into main in backend, develop in frontend"
         );
         for (id, base) in [("r1", "main"), ("r2", "develop")] {
             let page = all

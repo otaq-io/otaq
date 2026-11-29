@@ -936,8 +936,8 @@ pub fn into_short(ticket: &Ticket) -> String {
 }
 
 /// Where the ticket's work goes, in full, for the sheet and dialogs: "into main" while every repo shares its base;
-/// else each repo by name, grouped by base: "backend into main, frontend into develop", "backend and api into main,
-/// frontend into develop".
+/// else each base with its repos, as the merge's own targets line words them ([`otaq_core::board::merge::targets_line`]):
+/// "into main in backend, develop in frontend", "into main in backend and api, develop in frontend".
 pub fn into_each(ticket: &Ticket) -> String {
     if let Some(base) = one_target(ticket) {
         return format!("into {base}");
@@ -949,9 +949,11 @@ pub fn into_each(ticket: &Ticket) -> String {
     )
 }
 
-/// "backend and api into main, frontend into develop": repos by name, grouped by base.
+/// "into main in backend and api, develop in frontend": `(repo, base)` pairs grouped by base, in the merge's own words
+/// ([`otaq_core::board::merge::targets_line`]), so a label and the merge never word one target two ways.
 pub fn repos_into<'a>(repos: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
-    repos_by_base(repos, "into")
+    let pairs: Vec<(&str, &str)> = repos.into_iter().collect();
+    format!("into {}", otaq_core::board::merge::targets_line(&pairs))
 }
 
 /// Repos by name, grouped by base, with `word` before each base: "backend and api on main, frontend on develop".
@@ -971,8 +973,8 @@ pub fn repos_by_base<'a>(
         .join(", ")
 }
 
-/// Where a project's work goes: "into main" while its repos share a base, else each repo's, grouped ("backend into
-/// main, frontend into develop").
+/// Where a project's work goes: "into main" while its repos share a base, else each base with its repos ("into
+/// main in backend, develop in frontend").
 pub fn project_into(repos: &[RepoInfo]) -> String {
     match by_base(
         repos
@@ -1857,7 +1859,7 @@ mod tests {
     }
 
     /// One repo, or repos sharing a base: today's "into main". Bases apart: each base once on a card, each repo by
-    /// name in full, grouped by base; a changed repo alone names only its own.
+    /// name in full, grouped by base, in the merge's own targets line; a changed repo alone names only its own.
     #[test]
     fn the_targets_name_each_base_only_when_they_differ() {
         let one = ticket("SHOP-40", "Profile", Status::WaitingForYou);
@@ -1865,7 +1867,7 @@ mod tests {
         assert_eq!(into_each(&one), "into main");
         let mut two = crate::view_models::card_fixtures::in_two_repos(one.clone());
         assert_eq!(into_short(&two), "into main and develop");
-        assert_eq!(into_each(&two), "backend into main, frontend into develop");
+        assert_eq!(into_each(&two), "into main in backend, develop in frontend");
         assert_eq!(one_target(&two), None);
         // A third repo on main is grouped with backend.
         let mut api = two.repos[0].clone();
@@ -1874,7 +1876,7 @@ mod tests {
         two.repos.push(api);
         assert_eq!(
             into_each(&two),
-            "backend and api into main, frontend into develop"
+            "into main in backend and api, develop in frontend"
         );
         // Only frontend changed: it alone is delivered.
         two.repos[1].changed = true;
