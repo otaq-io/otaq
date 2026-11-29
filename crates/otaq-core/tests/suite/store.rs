@@ -767,7 +767,10 @@ async fn one_row_round_trips_through_every_table() {
 async fn agent_counts_come_from_live_agent_sessions() {
     use otaq_core::store::agents::AgentCounts;
     let (_tmp, store) = temp_store().await;
-    assert_eq!(store.agent_counts().await.unwrap(), AgentCounts::default());
+    assert_eq!(
+        store.agent_counts(&Default::default()).await.unwrap(),
+        AgentCounts::default()
+    );
 
     let project = store.insert_project(&shop_web()).await.unwrap();
     let at = now_ms();
@@ -802,7 +805,7 @@ async fn agent_counts_come_from_live_agent_sessions() {
     add(23, "working", "agent", Some(at + 1)).await; // ended: not counted
     add(24, "working", "shell", None).await; // not an agent
     assert_eq!(
-        store.agent_counts().await.unwrap(),
+        store.agent_counts(&Default::default()).await.unwrap(),
         AgentCounts {
             working: 3,
             waiting: 2
@@ -847,7 +850,7 @@ async fn agent_counts_follow_running() {
     let checked = ticket_in(8, "validating").await;
     session(&checked, "validator").await;
     assert_eq!(
-        store.agent_counts().await.unwrap(),
+        store.agent_counts(&Default::default()).await.unwrap(),
         AgentCounts {
             working: 1,
             waiting: 0
@@ -864,7 +867,7 @@ async fn agent_counts_follow_running() {
     let asking = ticket_in(11, "validator_needs_you").await;
     session(&asking, "validator").await;
     assert_eq!(
-        store.agent_counts().await.unwrap(),
+        store.agent_counts(&Default::default()).await.unwrap(),
         AgentCounts {
             working: 2,
             waiting: 1

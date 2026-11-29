@@ -538,10 +538,14 @@ impl Shared {
 
     async fn status(&self) -> ServiceStatus {
         let report = self.recovery.startup_report();
-        let counts = self.store.agent_counts().await.unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "can't count agents");
-            Default::default()
-        });
+        let counts = self
+            .store
+            .agent_counts(self.board.session_prompts())
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "can't count agents");
+                Default::default()
+            });
         ServiceStatus {
             pid: std::process::id(),
             build_id: self.config.build_id.clone(),

@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use super::plan::{self, ActiveLimit};
 use super::{DayRow, local_day, tokens};
 use crate::agent_tools::{Adapters, LimitWindow, Tool, WindowsSource};
+use crate::board::session_prompts::SessionPrompts;
 use crate::domain::Status;
-use crate::session::SessionKind;
+use crate::store::agents::LiveSession;
 use crate::store::{Store, StoreError, now_ms};
 
 /// The answer to `usage.activity`.
@@ -58,7 +59,7 @@ pub struct ToolActivity {
     pub limit: Option<ActiveLimit>,
 }
 
-/// A ticket with an agent working ([`SessionKind::works_now`]): one row of Running.
+/// A ticket with an agent working ([`crate::session::SessionKind::works_now`]): one row of Running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkingAgent {
     /// The project's key and name.
@@ -79,32 +80,40 @@ pub struct WorkingAgent {
     pub since: i64,
 }
 
-/// One live session of a ticket: project key and name, ticket id, number and title, its status, the session's
-/// kind, tool, agent name and start.
+/// One live session of a ticket: project key and name, the ticket's number and title, its live session as the counts
+/// read it ([`crate::store::agents::LiveRow`]), and the session's tool, agent name and start.
 type LiveRow = (
     String,
     String,
-    String,
     i64,
+    String,
+    String,
     String,
     String,
     String,
     Option<String>,
     Option<String>,
+    Option<bool>,
+    Option<String>,
+    Option<String>,
     i64,
-    bool,
 );
 
 /// The tickets with an agent working now, oldest project first, then the agent that started first: a live session
-/// that works for the ticket's status ([`SessionKind::works_now`]; a session kept while the ticket waits for your
-/// review isn't, nor an agent idle at its prompt or asking you, which Needs you lists). A ticket counts once, by its newest session at work (a check's checker, not the kept build
-/// session).
-pub async fn working(store: &Store) -> Result<Vec<WorkingAgent>, StoreError> {
+/// that works for the ticket's status ([`crate::session::SessionKind::works_now`]; a session kept while the ticket waits for your
+/// review isn't, nor an agent idle at its prompt or asking you, which Needs you lists, a delivery skill turn's prompt
+/// in `prompts` included, tuq 044). A ticket counts once, by its newest session at work (a check's checker, not the
+/// kept build session).
+pub async fn working(
+    store: &Store,
+    prompts: &SessionPrompts,
+) -> Result<Vec<WorkingAgent>, StoreError> {
     let rows: Vec<LiveRow> = sqlx::query_as(
-        "SELECT p.key, p.name, t.id, t.number, t.title, t.state, s.kind, s.tool, s.agent_name,
-                COALESCE(t.state_since, s.started_at),
-                EXISTS (SELECT 1 FROM pr_flows f WHERE f.ticket_id = t.id)
+        "SELECT p.key, p.name, t.number, t.title,
+                s.id, t.id, t.state, s.kind, f.kind, f.state, f.automatic,
+                s.tool, s.agent_name, COALESCE(t.state_since, s.started_at)
          FROM sessions s JOIN tickets t ON t.id = s.ticket_id JOIN projects p ON p.id = t.project_id
+         LEFT JOIN pr_flows f ON f.ticket_id = t.id
          WHERE s.ended_at IS NULL
          ORDER BY p.created_at, p.key, s.started_at DESC",
     )
@@ -113,15 +122,32 @@ pub async fn working(store: &Store) -> Result<Vec<WorkingAgent>, StoreError> {
     let mut seen = std::collections::HashSet::new();
     let mut projects: Vec<String> = Vec::new();
     let mut working = Vec::new();
-    for (project, project_name, id, number, title, state, kind, tool, agent, since, delivering) in
-        rows
+    for (
+        project,
+        project_name,
+        number,
+        title,
+        session,
+        id,
+        state,
+        kind,
+        flow_kind,
+        flow_state,
+        automatic,
+        tool,
+        agent,
+        since,
+    ) in rows
     {
-        let (Ok(status), Ok(kind)) = (state.parse::<Status>(), kind.parse::<SessionKind>()) else {
+        let Some(live) =
+            LiveSession::of_row((session, id, state, kind, flow_kind, flow_state, automatic))
+        else {
             continue;
         };
-        if !kind.works_now(status, delivering) || !seen.insert(id) {
+        if !live.works_now(prompts) || !seen.insert(live.ticket_id.clone()) {
             continue;
         }
+        let status = live.status;
         if projects.last() != Some(&project) {
             projects.push(project.clone());
         }
@@ -180,7 +206,11 @@ type ToolDayRow = (
 );
 
 /// The activity summary now.
-pub async fn activity(store: &Store, adapters: &Adapters) -> Result<Activity, StoreError> {
+pub async fn activity(
+    store: &Store,
+    adapters: &Adapters,
+    prompts: &SessionPrompts,
+) -> Result<Activity, StoreError> {
     let day = local_day(now_ms());
     // A session with no tool (or one this build doesn't know) counts for the tool a new session runs on, so the
     // total stays the header's.
@@ -192,7 +222,7 @@ pub async fn activity(store: &Store, adapters: &Adapters) -> Result<Activity, St
 
     // The header's count (`ProjectInfo::agents_working`): each ticket with an agent at work counts once, on the
     // tool of its session at work; split by tool.
-    let working = working(store).await?;
+    let working = working(store, prompts).await?;
     let mut running: BTreeMap<Tool, Vec<ProjectRunning>> = BTreeMap::new();
     for agent in &working {
         let projects = running.entry(tool_of(agent.tool.clone())).or_default();

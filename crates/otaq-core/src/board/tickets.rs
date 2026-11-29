@@ -1731,9 +1731,8 @@ impl Board {
                 let drawn = self.session_prompts().of_ticket(&row.id);
                 flags.prompts_drawn_in = drawn.iter().map(|p| p.session.clone()).collect();
                 flags.session_prompt = drawn.into_iter().find_map(|p| {
-                    let turn = super::session_prompts::shown_without_status(
+                    let turn = p.reads_needs_you(
                         status,
-                        p.kind,
                         flows.get(&row.id).copied(),
                         flags.answering.as_ref(),
                     )?;

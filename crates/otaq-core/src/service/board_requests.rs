@@ -197,7 +197,7 @@ pub(super) async fn handle(
             Ok(Reply::Usage(Box::new(summary)))
         }),
         Request::UsageActivity => boxed(move || async move {
-            match shared.usage.activity().await {
+            match shared.usage.activity(shared.board.session_prompts()).await {
                 Ok(activity) => Ok(Reply::Activity(Box::new(activity))),
                 Err(e) => Err(e.into()),
             }

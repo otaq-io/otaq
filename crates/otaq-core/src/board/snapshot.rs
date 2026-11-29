@@ -171,27 +171,21 @@ impl Board {
         tickets: &[Ticket],
     ) -> Result<ProjectInfo, BoardError> {
         // Tickets with an agent working, once each: a session kept while its ticket waits for review isn't running, nor an
-        // agent waiting for you.
-        let live: Vec<(String, String, String, bool)> = sqlx::query_as(
-            "SELECT t.id, t.state, s.kind, EXISTS (SELECT 1 FROM pr_flows f WHERE f.ticket_id = t.id)
+        // agent waiting for you (a delivery skill turn's prompt included, tuq 044).
+        let live: Vec<crate::store::agents::LiveRow> = sqlx::query_as(
+            "SELECT s.id, t.id, t.state, s.kind, f.kind, f.state, f.automatic
              FROM sessions s JOIN tickets t ON t.id = s.ticket_id
+             LEFT JOIN pr_flows f ON f.ticket_id = t.id
              WHERE t.project_id = ? AND s.ended_at IS NULL",
         )
         .bind(&project.id)
         .fetch_all(self.store.pool())
         .await?;
         let working = live
-            .iter()
-            .filter(|(_, state, kind, delivering)| {
-                match (
-                    state.parse::<crate::domain::Status>(),
-                    kind.parse::<crate::session::SessionKind>(),
-                ) {
-                    (Ok(status), Ok(kind)) => kind.works_now(status, *delivering),
-                    _ => false,
-                }
-            })
-            .map(|(id, _, _, _)| id)
+            .into_iter()
+            .filter_map(crate::store::agents::LiveSession::of_row)
+            .filter(|live| live.works_now(self.session_prompts()))
+            .map(|live| live.ticket_id)
             .collect::<std::collections::HashSet<_>>()
             .len();
         // The project's needs-you count (ATT-10): the same items Needs you lists for it.
