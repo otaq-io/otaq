@@ -619,8 +619,9 @@ impl Usage {
         )
         .fetch_all(self.inner.store.pool())
         .await?;
-        let worktrees = crate::repos::tickets::one_worktrees(self.inner.store.pool()).await?;
-        let repos = crate::repos::one_paths(self.inner.store.pool()).await?;
+        // Where a ticket's sessions start, which the tool keys them by: its room root (a one-repo ticket's worktree).
+        let worktrees = crate::repos::tickets::room_roots(self.inner.store.pool()).await?;
+        let repos = crate::repos::project_agent_paths(self.inner.store.pool()).await?;
         Ok(rows
             .into_iter()
             .map(

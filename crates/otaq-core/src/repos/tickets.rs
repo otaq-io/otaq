@@ -100,24 +100,44 @@ pub async fn of_project(
         .await?)
 }
 
-/// Each ticket's worktree in its one repo ([`one_of_ticket`]), by ticket id, for the tickets that have one.
-pub async fn one_worktrees(
+/// The root of the room of a ticket with `rows` ([`crate::board::tickets::Ticket::room_root`]): where its sessions
+/// start, once every repo has its worktree. A one-repo ticket's is its worktree.
+pub fn room_root_of(rows: &[TicketRepo]) -> Option<String> {
+    let worktrees: Option<Vec<&Path>> = rows
+        .iter()
+        .map(|r| r.worktree_path.as_deref().map(Path::new))
+        .collect();
+    crate::repos::room::root_of(&worktrees?).map(|root| root.display().to_string())
+}
+
+/// The root of `ticket_id`'s room ([`room_root_of`]), where its agent's and checkers' sessions start.
+pub async fn room_root(
+    e: impl SqliteExecutor<'_>,
+    ticket_id: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(room_root_of(&of_ticket(e, ticket_id).await?))
+}
+
+/// Each ticket's room root ([`room_root_of`]), by ticket id, for the tickets that have one.
+pub async fn room_roots(
     e: impl SqliteExecutor<'_>,
 ) -> Result<std::collections::HashMap<String, String>, StoreError> {
     let sql = format!("{SELECT} ORDER BY tr.ticket_id, r.position, r.created_at");
     let rows: Vec<TicketRepo> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(e)
         .await?;
-    let mut out = std::collections::HashMap::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut by_ticket: std::collections::HashMap<String, Vec<TicketRepo>> =
+        std::collections::HashMap::new();
     for row in rows {
-        if seen.insert(row.ticket_id.clone())
-            && let Some(worktree) = row.worktree_path
-        {
-            out.insert(row.ticket_id, worktree);
-        }
+        by_ticket
+            .entry(row.ticket_id.clone())
+            .or_default()
+            .push(row);
     }
-    Ok(out)
+    Ok(by_ticket
+        .into_iter()
+        .filter_map(|(ticket, rows)| Some((ticket, room_root_of(&rows)?)))
+        .collect())
 }
 
 /// A ticket's row in one repo.

@@ -546,6 +546,24 @@ impl TestService {
         self.shell_spawn(ticket, kind, Some(tool), args, size).await
     }
 
+    /// [`Self::shell_showing`] drawing `screen` one second after the session starts: time for a test to make the
+    /// session a checker's or a helper's before Otaq looks at it.
+    pub async fn shell_showing_later(
+        &self,
+        ticket: &Ticket,
+        kind: SessionKind,
+        tool: crate::agent_tools::Tool,
+        screen: &Path,
+        size: TerminalSize,
+    ) -> AgentShell {
+        let file = screen.display().to_string().replace('\\', "/");
+        let args = vec![
+            "-c".to_owned(),
+            format!("sleep 1; cat '{file}'; printf '\\033[?9001l'; exec sh"),
+        ];
+        self.shell_spawn(ticket, kind, Some(tool), args, size).await
+    }
+
     async fn shell_spawn(
         &self,
         ticket: &Ticket,

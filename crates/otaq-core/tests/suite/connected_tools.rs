@@ -895,3 +895,218 @@ async fn sign_in_from_settings_lets_codex_read_signed_in_again() {
     );
     w.stop().await;
 }
+
+/// Claude Code 2.1.325's folder-trust prompt as captured in the Windows VM (120 × 30), its terminal unfocused.
+fn claude_trust_prompt() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/input-line/claude-trust-unfocused.bin")
+}
+
+const CAPTURE_SIZE: otaq_core::session::TerminalSize = otaq_core::session::TerminalSize {
+    cols: 120,
+    rows: 30,
+};
+
+/// What Needs you says while Claude Code shows its folder-trust prompt (decision 142).
+const TRUST_THIS_FOLDER: &str = "Claude Code needs you to trust this folder";
+
+/// A Claude Code hook `event` sent from inside `shell`'s session, as `otaq hook` sends it.
+async fn claude_hook(
+    w: &TestService,
+    shell: &otaq_core::service::testing::AgentShell,
+    event: &str,
+    payload: Value,
+) {
+    let request = json!({"protocol_version": otaq_core::protocol::PROTOCOL_VERSION, "id": 1, "request":
+        {"method": "hook", "params": {"tool": "claude", "event": event, "payload": payload}}});
+    let ran = shell
+        .send_raw(&w.data.socket_path(), &request.to_string())
+        .await;
+    assert!(ran.stdout.contains("\"reply\":\"ok\""), "{ran:?}");
+}
+
+/// Waits until `key`'s card reads `status`.
+async fn until_status(w: &TestService, key: &str, status: otaq_core::domain::Status) {
+    let reached = tokio::time::timeout(Duration::from_secs(20), async {
+        while w.status(key).await != status {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "never {status:?}: {:?}",
+        w.status(key).await
+    );
+}
+
+/// Decision 142: a Claude Code agent whose session opens Claude Code's own folder-trust prompt (before any hook)
+/// reads Needs you "Claude Code needs you to trust this folder" on its card and in Needs you, the session is kept, and
+/// Settings → Agents still says Claude Code is signed in; once the user answers there and Claude Code runs its launch
+/// prompt (its first hooks), the agent reads Working again and Claude Code is still signed in.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_code_at_its_trust_prompt_needs_you_and_stays_signed_in() {
+    use otaq_core::domain::Status;
+    let tools = Tools::new();
+    tools.claude();
+    let w = TestService::start_with(tools.with()).await;
+    let client = Client::connect(ClientConfig::new(&w.data)).await.unwrap();
+    assert!(
+        row(&recheck(&client).await, Tool::Claude)
+            .state
+            .is_connected()
+    );
+
+    w.add_project("shop-web").await;
+    let ticket = w.create("SHOP", "Order email").await;
+    let key = ticket.key.to_string();
+    w.force_status(&ticket, Status::Working).await;
+    let agent = w
+        .shell_showing(
+            &ticket,
+            otaq_core::session::SessionKind::Agent,
+            Tool::Claude,
+            &claude_trust_prompt(),
+            CAPTURE_SIZE,
+        )
+        .await;
+    until_status(&w, &key, Status::NeedsYou).await;
+    let waiting = w.board.ticket(&key).await.unwrap();
+    assert_eq!(
+        waiting.signal.and_then(|s| s.text).as_deref(),
+        Some(TRUST_THIS_FOLDER)
+    );
+    let items = w
+        .board
+        .needs_you_items(otaq_core::store::now_ms())
+        .await
+        .unwrap();
+    let item = items
+        .iter()
+        .find(|i| i.key == ticket.key)
+        .expect("in Needs you");
+    assert_eq!(item.reason, TRUST_THIS_FOLDER);
+    assert!(
+        w.sessions.info(&agent.session).unwrap().is_running(),
+        "the session is kept"
+    );
+    // Nothing about signing in: Claude Code still reads signed in, also after a check of the tools.
+    assert!(w.connected.status(Tool::Claude).state.is_connected());
+    let checked = recheck(&client).await;
+    assert!(row(&checked, Tool::Claude).state.is_connected());
+
+    // Trusted there, Claude Code starts and runs its launch prompt: its first hooks.
+    claude_hook(
+        &w,
+        &agent,
+        "SessionStart",
+        json!({"hook_event_name": "SessionStart", "source": "startup", "model": "claude-opus-4-1"}),
+    )
+    .await;
+    claude_hook(
+        &w,
+        &agent,
+        "UserPromptSubmit",
+        json!({"hook_event_name": "UserPromptSubmit", "prompt": "/otaq:work-ticket"}),
+    )
+    .await;
+    assert_eq!(w.status(&key).await, Status::Working);
+    // The screen is looked at no more: Needs you doesn't come back while the capture is still on it.
+    tokio::time::sleep(otaq_core::signals::sign_in_screen::LOOK_EVERY * 2).await;
+    assert_eq!(w.status(&key).await, Status::Working);
+    assert!(w.connected.status(Tool::Claude).state.is_connected());
+    w.stop().await;
+}
+
+/// Decision 142 for the ticket's other Claude Code sessions: a checker's and a helper's trust prompt read Needs you
+/// (the checker's as Checker needs you) with the same words, and a delivery session's shows as its screen's prompt
+/// (what a delivery turn's Needs you reads); each clears once the session's first hook comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkers_a_helpers_and_a_deliverys_trust_prompt_needs_you() {
+    use otaq_core::domain::Status;
+    use otaq_core::session::SessionKind;
+    let w = TestService::start().await;
+    w.signals.set_stage_reminders(false);
+    w.add_project("shop-web").await;
+    let prompt_submitted =
+        json!({"hook_event_name": "UserPromptSubmit", "prompt": "/otaq:check-ticket"});
+
+    // A checker.
+    let ticket = w.create("SHOP", "Coupon field").await;
+    let key = ticket.key.to_string();
+    let checker = w
+        .shell_showing_later(
+            &ticket,
+            SessionKind::Validator,
+            Tool::Claude,
+            &claude_trust_prompt(),
+            CAPTURE_SIZE,
+        )
+        .await;
+    w.validating_with(&ticket, &checker.session).await;
+    until_status(&w, &key, Status::CheckerNeedsYou).await;
+    let waiting = w.board.ticket(&key).await.unwrap();
+    assert_eq!(
+        waiting.signal.and_then(|s| s.text).as_deref(),
+        Some(TRUST_THIS_FOLDER)
+    );
+    claude_hook(&w, &checker, "UserPromptSubmit", prompt_submitted.clone()).await;
+    assert_eq!(w.status(&key).await, Status::Checking);
+
+    // A helper of a ticket at work.
+    let ticket = w.create("SHOP", "Gift cards").await;
+    let key = ticket.key.to_string();
+    w.force_status(&ticket, Status::Working).await;
+    let helper = w
+        .shell_showing_later(
+            &ticket,
+            SessionKind::Helper,
+            Tool::Claude,
+            &claude_trust_prompt(),
+            CAPTURE_SIZE,
+        )
+        .await;
+    sqlx::query(
+        "INSERT INTO helpers (id, ticket_id, piece, title, branch, worktree, session_id, status, started_at,
+                              updated_at)
+         VALUES ('helper-1', ?, 1, 'A piece', 'otaq/SHOP-2-piece', '/nonexistent', ?, 'working', 1, 1)",
+    )
+    .bind(&ticket.id)
+    .bind(&helper.session)
+    .execute(w.board.store().pool())
+    .await
+    .unwrap();
+    until_status(&w, &key, Status::NeedsYou).await;
+    let waiting = w.board.ticket(&key).await.unwrap();
+    let text = waiting.signal.and_then(|s| s.text).unwrap_or_default();
+    assert!(text.ends_with(TRUST_THIS_FOLDER), "{text}");
+    claude_hook(&w, &helper, "UserPromptSubmit", prompt_submitted.clone()).await;
+    assert_eq!(w.status(&key).await, Status::Working);
+
+    // A delivery session: its screen's prompt, which a delivery turn reads as Needs you.
+    let ticket = w.create("SHOP", "Order email").await;
+    let delivery = w
+        .shell_showing(
+            &ticket,
+            SessionKind::Delivery,
+            Tool::Claude,
+            &claude_trust_prompt(),
+            CAPTURE_SIZE,
+        )
+        .await;
+    let prompts = w.board.session_prompts();
+    let shown = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(prompt) = prompts.on_screen(&delivery.session) {
+                return prompt;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the delivery's prompt on screen");
+    assert_eq!(shown, TRUST_THIS_FOLDER);
+    claude_hook(&w, &delivery, "UserPromptSubmit", prompt_submitted).await;
+    assert_eq!(prompts.on_screen(&delivery.session), None);
+    w.stop().await;
+}

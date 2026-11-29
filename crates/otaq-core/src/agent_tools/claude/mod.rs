@@ -303,6 +303,16 @@ impl AgentTool for ClaudeCode {
         Tool::Claude
     }
 
+    /// Claude Code opens its "Quick safety check" in a folder whose trust it doesn't find, and sends no hook until the
+    /// user answers it (decision 142).
+    fn has_trust_prompt(&self) -> bool {
+        true
+    }
+
+    fn shows_trust_prompt(&self, screen: &str) -> bool {
+        trust::trust_prompt(screen)
+    }
+
     fn display_name(&self) -> &'static str {
         DISPLAY_NAME
     }

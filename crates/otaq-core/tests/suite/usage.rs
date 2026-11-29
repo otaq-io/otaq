@@ -311,6 +311,90 @@ async fn counts_are_read_per_response_incrementally_and_read_only() {
     world.w.stop().await;
 }
 
+/// A several-repo ticket's sessions (its agent's, its checker's) start at its room's root, not in its first repo's
+/// worktree: Claude Code keeps their conversations under that folder, and that is where they are read. A one-repo
+/// ticket's room root is its worktree, as the other tests here show.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_repo_rooms_sessions_are_read_at_the_room_root() {
+    let world = World::new().await;
+    let w = &world.w;
+    w.add_project("shop-web").await;
+    let shop1 = w.create("SHOP", "Upgrade to Next.js 15").await;
+    let project = w.board.project("SHOP").await.unwrap();
+    let pool = w.board.store().pool();
+    // A second repo, and the ticket's worktree in each: `<room>/shop-web` and `<room>/shop-api`, no home.
+    let api = new_id();
+    sqlx::query(
+        "INSERT INTO project_repos (id, project_id, name, path, base_branch, position, created_at)
+         VALUES (?, ?, 'shop-api', '/nonexistent/shop-api', 'main', 1, 1)",
+    )
+    .bind(&api)
+    .bind(&project.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO ticket_repos (ticket_id, repo_id) VALUES (?, ?)")
+        .bind(&shop1.id)
+        .bind(&api)
+        .execute(pool)
+        .await
+        .unwrap();
+    let room = tempfile::TempDir::new().unwrap();
+    let root = room.path().to_owned();
+    for (repo, folder) in [(&project.one_repo().id, "shop-web"), (&api, "shop-api")] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        otaq_core::repos::tickets::set(
+            pool,
+            &shop1.id,
+            repo,
+            otaq_core::repos::tickets::Field::Worktree,
+            Some(&root.join(folder).display().to_string()),
+        )
+        .await
+        .unwrap();
+    }
+    let ticket = w.board.ticket("SHOP-1").await.unwrap();
+    assert_eq!(ticket.room_root(), Some(root.clone()));
+    assert_eq!(
+        otaq_core::repos::tickets::room_root(pool, &shop1.id)
+            .await
+            .unwrap(),
+        Some(root.display().to_string())
+    );
+
+    let t0 = now_ms() - 60_000;
+    let agent = world.session(&shop1, S1, t0 - 1000, None).await;
+    let checker = world
+        .session_of_kind(&shop1, "validator", S2, t0 - 500, Some(t0 + 5000))
+        .await;
+    let mut first = bookkeeping(t0);
+    first.push(assistant("msg_1", t0 + 1000, 2, 226, 11_524, 28_134));
+    std::fs::write(world.transcript(&root, S1), lines(&first)).unwrap();
+    std::fs::write(
+        world.transcript(&root, S2),
+        lines(&[assistant("msg_2", t0 + 2000, 3, 100, 500, 40_000)]),
+    )
+    .unwrap();
+    // Conversations of the same ids in the first repo's worktree aren't these sessions'.
+    std::fs::write(
+        world.transcript(&root.join("shop-web"), S1),
+        lines(&[assistant("msg_9", t0 + 3000, 9, 9, 9, 9)]),
+    )
+    .unwrap();
+
+    assert!(w.usage.read_now().await.unwrap());
+    let day = local_day(t0 + 1000);
+    assert_eq!(
+        world.rows(&agent).await,
+        vec![(day.clone(), 2 + 11_524, 226, 28_134)]
+    );
+    assert_eq!(
+        world.rows(&checker).await,
+        vec![(local_day(t0 + 2000), 3 + 500, 100, 40_000)]
+    );
+    world.w.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_or_unrecognised_file_is_unknown_and_nothing_else() {
     let world = World::new().await;
