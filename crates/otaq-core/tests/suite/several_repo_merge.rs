@@ -843,3 +843,78 @@ async fn each_repo_says_its_own_step_while_the_merge_runs() {
     assert!(after.repos.iter().all(|r| r.merge_step.is_none()));
     w.stop().await;
 }
+
+/// A formatter's pre-commit changes what lands in both repos: the merge's hook changes name every repo's files across
+/// repos (`backend/avatar.rs`, `frontend/Header.tsx`), each with its own repo's commits, in the outcome and in
+/// History's Merged row.
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_changes_in_every_repo_are_named_across_repos() {
+    let w = TestService::start().await;
+    let (backend, frontend) = shop(&w).await;
+    let (t, back, front) = started(&w, "Avatar").await;
+    commit(&back, "avatar.rs", "GET /users/:id/avatar\n");
+    commit(&front, "Header.tsx", "<Avatar />\n");
+    in_review(&w, &t).await;
+    // Only Otaq's squash commits run them: the ticket's own commits are made already.
+    hook(
+        &backend,
+        "pre-commit",
+        "[ -f avatar.rs ] || exit 0\necho '// formatted' >> avatar.rs\ngit add avatar.rs",
+    );
+    hook(
+        &frontend,
+        "pre-commit",
+        "[ -f Header.tsx ] || exit 0\necho '// formatted' >> Header.tsx\ngit add Header.tsx",
+    );
+
+    let outcome = w
+        .review
+        .local_merge("SHOP-1", "SHOP-1: Avatar", false, &me())
+        .await
+        .unwrap();
+    let LocalMergeOutcome::Merged {
+        hook_changed: Some(changes),
+        ..
+    } = outcome
+    else {
+        panic!("expected merged with hook changes, got {outcome:?}");
+    };
+    assert_eq!(changes.files, ["backend/avatar.rs", "frontend/Header.tsx"]);
+    assert_eq!(changes.hook.as_deref(), Some("pre-commit"));
+    assert_eq!(changes.sentence(), "Your pre-commit hook changed 2 files");
+    assert_eq!(
+        changes
+            .repos
+            .iter()
+            .map(|r| (r.repo.as_str(), r.landed.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("backend", main_of(&backend)),
+            ("frontend", main_of(&frontend))
+        ]
+    );
+    assert_eq!(
+        changes.range_of("frontend/Header.tsx").1,
+        main_of(&frontend).as_str()
+    );
+    let history = w.board.history("SHOP-1").await.unwrap();
+    let merged = history
+        .iter()
+        .find(|e| e.kind == EventKind::Merged)
+        .expect("merged");
+    let files: Vec<&str> = merged.payload["hook_changed"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["backend/avatar.rs", "frontend/Header.tsx"]);
+    assert_eq!(
+        merged.payload["hook_changed"]["repos"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    w.stop().await;
+}

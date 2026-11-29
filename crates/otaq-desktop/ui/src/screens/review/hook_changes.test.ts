@@ -141,3 +141,35 @@ test("Show changes reads each file from what was reviewed to what landed and dra
   });
   host.remove();
 });
+
+test("with several repos each file is named across repos and read between its own repo's commits", async () => {
+  asked.mockReset();
+  asked.mockImplementation((method: string, params?: unknown) => {
+    if (method === "files.diff") return Promise.resolve(header((params as { path: string }).path));
+    return new Promise(() => undefined);
+  });
+  const several: HookChangesView = {
+    ...CHANGES,
+    reviewed: "",
+    landed: "",
+    files: ["backend/calc.rs", "frontend/Header.tsx"],
+    ranges: [
+      { path: "backend/calc.rs", reviewed: "b-rev", landed: "b-land" },
+      { path: "frontend/Header.tsx", reviewed: "f-rev", landed: "f-land" },
+    ],
+  };
+  const files = await loadHookChanges("SHOP-18", several);
+  expect(files.map((f) => f.path)).toEqual(["backend/calc.rs", "frontend/Header.tsx"]);
+  expect(asked).toHaveBeenCalledWith("files.diff", {
+    key: "SHOP-18",
+    path: "backend/calc.rs",
+    since: "b-rev",
+    until: "b-land",
+  });
+  expect(asked).toHaveBeenCalledWith("files.diff", {
+    key: "SHOP-18",
+    path: "frontend/Header.tsx",
+    since: "f-rev",
+    until: "f-land",
+  });
+});

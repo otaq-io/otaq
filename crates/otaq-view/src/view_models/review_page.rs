@@ -434,8 +434,22 @@ pub struct HookChangesView {
     pub reviewed: String,
     pub landed: String,
     pub files: Vec<String>,
+    /// A several-repo merge (tuq 136): each file's own commits, its repo's; `files` are then named across repos
+    /// (`frontend/src/Header.tsx`) and `reviewed`/`landed` are empty. Empty for one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ranges: Option<Vec<HookFileRange>>,
     /// "Close".
     pub close: String,
+}
+
+/// One file of a several-repo merge's hook changes and the commits its lines are read between.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(rename = "HookFileRange")]
+pub struct HookFileRange {
+    pub path: String,
+    pub reviewed: String,
+    pub landed: String,
 }
 
 /// The view of a hook's changes to what landed.
@@ -448,6 +462,20 @@ pub fn hook_changes_view(changes: &HookChanges) -> HookChangesView {
         reviewed: changes.reviewed.clone(),
         landed: changes.landed.clone(),
         files: changes.files.clone(),
+        ranges: (!changes.repos.is_empty()).then(|| {
+            changes
+                .files
+                .iter()
+                .map(|path| {
+                    let (reviewed, landed) = changes.range_of(path);
+                    HookFileRange {
+                        path: path.clone(),
+                        reviewed: reviewed.to_owned(),
+                        landed: landed.to_owned(),
+                    }
+                })
+                .collect()
+        }),
         close: "Close".to_owned(),
     }
 }
@@ -1493,6 +1521,7 @@ mod tests {
             files: vec!["calc.js".into(), "util.js".into()],
             reviewed: "aaa".into(),
             landed: "9f3e2c1abc".into(),
+            repos: Vec::new(),
         };
         let merged = LocalMergeOutcome::Merged {
             ticket: Box::new(t.clone()),
@@ -1952,5 +1981,71 @@ mod tests {
             form.title,
             "git doesn\u{2019}t know your name and email in frontend yet"
         );
+    }
+
+    /// Several repos' hook changes: Show changes lists every repo's files across repos, each read between its own
+    /// repo's commits; one repo's has no ranges, as before.
+    #[test]
+    fn show_changes_across_repos_reads_each_file_in_its_repo() {
+        let one = |files: &[&str], reviewed: &str, landed: &str| HookChanges {
+            hook: Some("pre-commit".into()),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            reviewed: reviewed.into(),
+            landed: landed.into(),
+            repos: Vec::new(),
+        };
+        let backend = one(&["avatar.rs"], "b1", "b2");
+        assert_eq!(hook_changes_view(&backend).ranges, None, "one repo");
+        let all = HookChanges::across(vec![
+            ("backend".into(), backend),
+            (
+                "frontend".into(),
+                one(&["Header.tsx", "App.tsx"], "f1", "f2"),
+            ),
+        ])
+        .unwrap();
+        let view = hook_changes_view(&all);
+        assert_eq!(view.title, "Your pre-commit hook changed 3 files");
+        assert_eq!(
+            view.files,
+            [
+                "backend/avatar.rs",
+                "frontend/Header.tsx",
+                "frontend/App.tsx"
+            ]
+        );
+        assert_eq!(
+            view.ranges.unwrap(),
+            [
+                HookFileRange {
+                    path: "backend/avatar.rs".into(),
+                    reviewed: "b1".into(),
+                    landed: "b2".into()
+                },
+                HookFileRange {
+                    path: "frontend/Header.tsx".into(),
+                    reviewed: "f1".into(),
+                    landed: "f2".into()
+                },
+                HookFileRange {
+                    path: "frontend/App.tsx".into(),
+                    reviewed: "f1".into(),
+                    landed: "f2".into()
+                },
+            ]
+        );
+        // Different hooks in the repos: no one hook is named.
+        let mixed = HookChanges::across(vec![
+            ("backend".into(), one(&["a.rs"], "b1", "b2")),
+            (
+                "frontend".into(),
+                HookChanges {
+                    hook: Some("post-commit".into()),
+                    ..one(&["b.ts"], "f1", "f2")
+                },
+            ),
+        ])
+        .unwrap();
+        assert_eq!(mixed.sentence(), "A hook changed 2 files");
     }
 }

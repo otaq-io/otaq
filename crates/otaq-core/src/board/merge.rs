@@ -120,6 +120,17 @@ pub struct LandedRepo {
     pub post_merge: Option<crate::git::merge::PostMergeHook>,
 }
 
+/// Every landed repo's hook changes as one (tuq 136): files named across repos (`frontend/src/Header.tsx`), each with
+/// its repo's commits ([`crate::git::merge::HookChanges::across`]). `None` when no hook changed anything.
+pub(crate) fn hooks_across(landed: &[LandedRepo]) -> Option<crate::git::merge::HookChanges> {
+    crate::git::merge::HookChanges::across(
+        landed
+            .iter()
+            .filter_map(|l| Some((l.repo.clone(), l.hook_changed.clone()?)))
+            .collect(),
+    )
+}
+
 /// Where a ticket's Local merge goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeTarget {
@@ -501,7 +512,7 @@ impl Board {
                 .map(|l| json!({ "repo": l.repo, "target": l.target, "commit": l.commit }))
                 .collect::<Vec<_>>(),
         });
-        if let Some(changes) = landed.iter().find_map(|l| l.hook_changed.as_ref()) {
+        if let Some(changes) = hooks_across(landed) {
             payload["hook_changed"] = json!(changes);
         }
         record_event(&mut tx, &ticket.id, EventKind::Merged, actor, payload).await?;
@@ -543,7 +554,7 @@ impl Board {
             if repeated {
                 payload["again"] = json!(true);
             }
-            if let Some(changes) = &l.hook_changed {
+            if let Some(changes) = hooks_across(std::slice::from_ref(l)) {
                 payload["hook_changed"] = json!(changes);
             }
             record_event(

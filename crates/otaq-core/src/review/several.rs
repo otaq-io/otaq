@@ -294,7 +294,7 @@ impl Review {
                     commit: String::new(),
                     repos: merged_repos(&landed.repos),
                     started: Vec::new(),
-                    hook_changed: landed.repos.iter().find_map(|l| l.hook_changed.clone()),
+                    hook_changed: crate::board::merge::hooks_across(&landed.repos),
                 }
                 .into())
             }
@@ -609,7 +609,7 @@ impl Review {
             commit: String::new(),
             repos: merged_repos(&landed),
             started,
-            hook_changed: landed.iter().find_map(|l| l.hook_changed.clone()),
+            hook_changed: crate::board::merge::hooks_across(&landed),
         }
         .into())
     }

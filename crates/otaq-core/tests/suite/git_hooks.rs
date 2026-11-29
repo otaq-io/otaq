@@ -489,6 +489,7 @@ fn a_hooks_changes_are_said_in_one_sentence() {
         files: (0..n).map(|i| format!("f{i}.js")).collect(),
         reviewed: "a".into(),
         landed: "b".into(),
+        repos: Vec::new(),
     };
     assert_eq!(
         changes(Some("pre-commit"), 1).sentence(),

@@ -13,14 +13,17 @@ import { NewCommitFile } from "./Dialogs";
 
 /** Each changed file's lines, from what was reviewed to what landed; a file that can't be read is left out. */
 export function loadHookChanges(ticket: string, changes: HookChangesView): Promise<DiffFileView[]> {
+  // Several repos: each file is named across repos (`frontend/src/Header.tsx`) and read between its repo's commits.
+  const range = (path: string) =>
+    changes.ranges?.find((r) => r.path === path) ?? { reviewed: changes.reviewed, landed: changes.landed };
   return Promise.all(
     changes.files.map((path) =>
       (
         request("files.diff", {
           key: ticket,
           path,
-          since: changes.reviewed,
-          until: changes.landed,
+          since: range(path).reviewed,
+          until: range(path).landed,
         }) as Promise<DiffFileView>
       ).catch(() => null),
     ),

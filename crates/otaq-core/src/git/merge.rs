@@ -121,9 +121,72 @@ pub struct HookChanges {
     pub reviewed: String,
     /// The commit that landed. Show changes is the difference from `reviewed` to it.
     pub landed: String,
+    /// A ticket with several repos (tuq 136): each repo whose hook changed what landed, with its own commits. `files`
+    /// then names every repo's files across repos (`frontend/src/Header.tsx`), and `reviewed` and `landed` are empty:
+    /// each file's lines are its repo's. Empty for one repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoHookChanges>,
+}
+
+/// One repo's [`HookChanges`] in a several-repo merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoHookChanges {
+    /// The repo's name: `frontend`.
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
+    /// Its files, named across repos: `frontend/src/Header.tsx`.
+    pub files: Vec<String>,
+    pub reviewed: String,
+    pub landed: String,
 }
 
 impl HookChanges {
+    /// Every repo's hook changes of a several-repo merge as one (tuq 136): `each` is the repo's name and what its hook
+    /// changed there. The hook is named when every repo's was the same. `None` when no hook changed anything.
+    pub fn across(each: Vec<(String, HookChanges)>) -> Option<HookChanges> {
+        if each.is_empty() {
+            return None;
+        }
+        let repos: Vec<RepoHookChanges> = each
+            .into_iter()
+            .map(|(repo, changes)| RepoHookChanges {
+                files: changes
+                    .files
+                    .iter()
+                    .map(|f| format!("{repo}/{f}"))
+                    .collect(),
+                repo,
+                hook: changes.hook,
+                reviewed: changes.reviewed,
+                landed: changes.landed,
+            })
+            .collect();
+        let hook = repos[0]
+            .hook
+            .clone()
+            .filter(|h| repos.iter().all(|r| r.hook.as_deref() == Some(h.as_str())));
+        Some(HookChanges {
+            hook,
+            files: repos.iter().flat_map(|r| r.files.clone()).collect(),
+            reviewed: String::new(),
+            landed: String::new(),
+            repos,
+        })
+    }
+
+    /// The commits a file's lines are read between: its repo's with several repos, else `reviewed` and `landed`.
+    pub fn range_of(&self, file: &str) -> (&str, &str) {
+        match self
+            .repos
+            .iter()
+            .find(|r| r.files.iter().any(|f| f == file))
+        {
+            Some(r) => (&r.reviewed, &r.landed),
+            None => (&self.reviewed, &self.landed),
+        }
+    }
+
     /// "Your pre-commit hook changed 2 files"; "A hook changed 1 file" when git didn't say which.
     pub fn sentence(&self) -> String {
         let files = match self.files.len() {
@@ -414,6 +477,7 @@ impl Git {
             files: changed.into_iter().map(|f| f.path).collect(),
             reviewed: squashed.clone(),
             landed: commit.clone(),
+            repos: Vec::new(),
         });
 
         let mut prepared = PreparedMerge {
