@@ -647,7 +647,20 @@ pub fn show_text(
         text.push_str(&format!("Waiting on:  {signal}\n"));
     }
     text.push_str(&format!("Priority:    {}\n", ticket.priority));
-    text.push_str(&format!("Base:        {}\n", ticket.base().branch()));
+    // Several repos: each repo's own ("main in backend, develop in frontend"), or the one they share.
+    let per_repo = |value: &dyn Fn(&otaq_core::board::tickets::TicketRepoInfo) -> Option<&str>| {
+        let pairs: Vec<(&str, &str)> = ticket
+            .repos
+            .iter()
+            .filter_map(|r| Some((r.name.as_str(), value(r)?)))
+            .collect();
+        (!pairs.is_empty()).then(|| otaq_core::board::merge::targets_line(&pairs))
+    };
+    let base = match ticket.repos.len() {
+        0 | 1 => ticket.base().branch().to_owned(),
+        _ => per_repo(&|r| Some(r.base.branch())).unwrap_or_default(),
+    };
+    text.push_str(&format!("Base:        {base}\n"));
     if !ticket.depends_on.is_empty() {
         let parents: Vec<String> = ticket
             .depends_on
@@ -656,7 +669,11 @@ pub fn show_text(
             .collect();
         text.push_str(&format!("Depends on:  {}\n", parents.join(", ")));
     }
-    if let Some(branch) = ticket.branch() {
+    let branch = match ticket.repos.len() {
+        0 | 1 => ticket.branch().map(str::to_owned),
+        _ => per_repo(&|r| r.branch.as_deref()),
+    };
+    if let Some(branch) = branch {
         text.push_str(&format!("Branch:      {branch}\n"));
     }
     let origin = if ticket.created_by.is_agent() {
