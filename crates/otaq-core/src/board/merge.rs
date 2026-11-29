@@ -1113,13 +1113,8 @@ impl Board {
             false => Status::ToDeliver,
         };
         let place = Place::stage_of(&last.id);
-        // The last check's head is the reviewed head, as when it entered the check (REV-06).
-        let head: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT head_sha FROM validations WHERE ticket_id = ? ORDER BY started_at DESC, id DESC LIMIT 1",
-        )
-        .bind(&ticket.id)
-        .fetch_optional(self.store.pool())
-        .await?;
+        // The last check's heads are the reviewed heads, as when it entered the check (REV-06), in every repo (tuq 129).
+        let heads = self.last_round_heads(&ticket.id).await?;
         let now = now_ms();
         let mut tx = self.store.begin_write().await?;
         sqlx::query(concat!(
@@ -1140,12 +1135,12 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
-        if let Some(head) = head.flatten() {
-            crate::repos::tickets::set_one(
-                &mut *tx,
+        if let Some(heads) = &heads {
+            crate::repos::tickets::set_heads(
+                &mut tx,
                 &ticket.id,
                 crate::repos::tickets::Field::ReviewHead,
-                Some(&head),
+                heads,
             )
             .await?;
         }

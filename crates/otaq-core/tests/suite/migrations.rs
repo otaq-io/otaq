@@ -4067,13 +4067,13 @@ async fn migration_0131_keeps_every_repo_its_projects() {
     store.close().await;
 }
 
-/// Migration 0134 (several-repos; tuq 122, 129): every round's head, all of tickets with one repo row, becomes that
+/// Migration 0135 (several-repos; tuq 122, 129): every round's head, all of tickets with one repo row, becomes that
 /// repo's entry in `heads_json`; `head_sha` stays. A round with no head keeps none.
 #[tokio::test]
-async fn migration_0134_records_each_rounds_head_in_its_one_repo() {
+async fn migration_0135_records_each_rounds_head_in_its_one_repo() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("otaq.db");
-    let pool = database_at(&path, 133).await;
+    let pool = database_at(&path, 134).await;
     exec(
         &pool,
         "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",
@@ -4126,13 +4126,13 @@ async fn migration_0134_records_each_rounds_head_in_its_one_repo() {
     store.close().await;
 }
 
-/// Migration 0135 (several-repos; tuq 122, 136): a merge into another ticket's squash commit, its host with one repo
+/// Migration 0136 (several-repos; tuq 122, 136): a merge into another ticket's squash commit, its host with one repo
 /// row, becomes that repo's entry in `commits_json`; `commit_sha` stays, and the rebuilt table still reads by host.
 #[tokio::test]
-async fn migration_0135_records_each_merges_squash_in_its_one_repo() {
+async fn migration_0136_records_each_merges_squash_in_its_one_repo() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("otaq.db");
-    let pool = database_at(&path, 134).await;
+    let pool = database_at(&path, 135).await;
     exec(
         &pool,
         "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",

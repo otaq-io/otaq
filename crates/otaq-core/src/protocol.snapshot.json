@@ -633,6 +633,14 @@
             }
           }
         },
+        "changed_in": {
+          "fields": {
+            "repos": {
+              "ty": "Vec<RepoChanged>",
+              "required": true
+            }
+          }
+        },
         "unchanged": {}
       }
     },
@@ -649,6 +657,14 @@
         },
         "files": {
           "ty": "Vec<String>",
+          "omittable": true
+        },
+        "folder": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "repo": {
+          "ty": "Option<String>",
           "omittable": true
         },
         "sha": {
@@ -5215,10 +5231,38 @@
             }
           }
         },
+        "conflict_in_repos": {
+          "fields": {
+            "into": {
+              "ty": "TicketKey",
+              "required": true
+            },
+            "repos": {
+              "ty": "Vec<RepoConflict>",
+              "required": true
+            }
+          }
+        },
         "merged": {
           "fields": {
             "commit": {
               "ty": "String",
+              "required": true
+            },
+            "into": {
+              "ty": "Ticket",
+              "required": true
+            },
+            "ticket": {
+              "ty": "Ticket",
+              "required": true
+            }
+          }
+        },
+        "merged_in_repos": {
+          "fields": {
+            "commits": {
+              "ty": "Vec<RepoSquash>",
               "required": true
             },
             "into": {
@@ -8512,6 +8556,35 @@
         }
       }
     },
+    "RepoChanged": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<ChangedFile>",
+          "required": true
+        },
+        "head": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "new_commits": {
+          "ty": "Vec<NewCommit>",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "reviewed": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoChanges": {
       "kind": "struct",
       "fields": {
@@ -8549,6 +8622,19 @@
           "required": true
         },
         "target": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoConflict": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<String>",
+          "required": true
+        },
+        "repo": {
           "ty": "String",
           "required": true
         }
@@ -8774,6 +8860,23 @@
           "required": true
         },
         "name": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoSquash": {
+      "kind": "struct",
+      "fields": {
+        "commit": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
           "ty": "String",
           "required": true
         }
@@ -12704,6 +12807,10 @@
       "fields": {
         "approved": {
           "ty": "Option<ApprovedEarlier>",
+          "omittable": true
+        },
+        "approved_in": {
+          "ty": "Vec<ApprovedEarlier>",
           "omittable": true
         },
         "children": {

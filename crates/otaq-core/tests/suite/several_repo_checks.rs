@@ -467,3 +467,56 @@ async fn changed_since_review_names_the_second_repo() {
     );
     w.stop().await;
 }
+
+/// REV-06 with tuq 129: a stopped Delivery moved back to where it is offered reviews from what the last check judged,
+/// in every repo, not the first repo only.
+#[tokio::test(flavor = "multi_thread")]
+async fn back_to_the_delivery_reviews_from_each_repos_checked_head() {
+    let w = world().await;
+    shop(&w).await;
+    let (t, back, front) = started(&w, "Avatar").await;
+    commit(&back, "avatar.rs", "fn avatar() {}\n");
+    commit(&front, "Header.tsx", "<Avatar />\n");
+    let checked = [Some(head(&back)), Some(head(&front))];
+    submit_to_check(&w, &t).await.unwrap();
+    let session = w
+        .sessions
+        .running_of(&t.id, SessionKind::Validator)
+        .expect("a checker runs")
+        .id;
+    w.validation
+        .verdict(
+            &t.key.to_string(),
+            true,
+            said(&w.board, &t.key.to_string(), "Both sides agree.")
+                .await
+                .as_ref(),
+            &session,
+        )
+        .await
+        .unwrap();
+    // The review heads wander off (as after a Delivery that moved the branches), then the Delivery stops.
+    sqlx::query("UPDATE ticket_repos SET review_head_sha = NULL WHERE ticket_id = ?")
+        .bind(&t.id)
+        .execute(w.board.store().pool())
+        .await
+        .unwrap();
+    w.force_status(&t, Status::DeliveryStopped).await;
+
+    w.validation
+        .user_action(
+            &t.key.to_string(),
+            otaq_core::domain::ValidationAction::MoveToReview,
+            "",
+            &me(),
+        )
+        .await
+        .unwrap();
+    let reviewed: Vec<Option<String>> = heads(&w, &t)
+        .await
+        .into_iter()
+        .map(|(_, reviewed, _)| reviewed)
+        .collect();
+    assert_eq!(reviewed, checked);
+    w.stop().await;
+}
