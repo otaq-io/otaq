@@ -942,7 +942,8 @@ fn choice_icon(choice: ApproveChoice) -> IconName {
 }
 
 /// `commits`: the commits on the branch beyond its base, `None` when unknown; `delivers`: what the flow's delivery
-/// allows ([`approve::options`]).
+/// allows ([`approve::options`]). `target` is where the options say the merge goes: one repo's target, or with several
+/// repos the bases of the repos it lands, each once ([`approve::menu_target`]: "main and develop").
 pub fn approve_menu(
     ticket: &Ticket,
     target: &str,
@@ -952,16 +953,6 @@ pub fn approve_menu(
     flow: &otaq_core::flow::Flow,
 ) -> ApproveMenu {
     let delivers = flow.delivery.delivers;
-    // With several repos the options name the bases of the repos it changed, as the board read them ("Approve & merge
-    // into main and develop"); one repo names the merge's target.
-    let several_targets = crate::view_models::ticket_repos::several(ticket).then(|| {
-        let read = tickets
-            .iter()
-            .find(|t| t.id == ticket.id && t.repos.iter().any(|r| r.changed))
-            .unwrap_or(ticket);
-        crate::view_models::ticket_repos::targets_short(read)
-    });
-    let target = several_targets.as_deref().unwrap_or(target);
     let items: Vec<ApproveItem> = approve::options(ticket, target, tickets, pr, commits, flow)
         .into_iter()
         .zip(1..)

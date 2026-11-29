@@ -4,6 +4,7 @@
 //! main", "Approve & open PR"; both when the flow delivers either), then the other ways to finish the ticket. Nothing
 //! here pushes, and no state offers to stash or discard.
 
+use otaq_core::board::merge::RepoCommits;
 use otaq_core::board::merge_into::{can_be_merged_in, can_take};
 use otaq_core::board::review::{ApproveCheck, changed_message, changed_message_in};
 use otaq_core::board::tickets::Ticket;
@@ -105,6 +106,94 @@ pub fn not_merged_in_repos(
         "{key}\u{2019}s commits won\u{2019}t be merged: {}; its branches are kept",
         each.join(", ")
     )
+}
+
+/// What a ticket's Local merge lands, as the service read it from git (`MergeProposal.repos`, each with `lands`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing<'a> {
+    /// A one-repo ticket: its one target, as today.
+    OneRepo,
+    /// The repos it lands, in the room's order; none: nothing to merge.
+    Repos(&'a [RepoCommits]),
+    /// Git couldn't say which repos the ticket changed.
+    Unread,
+}
+
+impl<'a> Landing<'a> {
+    /// A several-repo proposal's `repos` read: one repo (none listed), the repos the merge lands, or unread when any
+    /// repo's reading is missing.
+    pub fn of(repos: &'a [RepoCommits]) -> Self {
+        if repos.is_empty() {
+            Self::OneRepo
+        } else if repos.iter().any(|r| r.lands.is_none()) {
+            Self::Unread
+        } else {
+            Self::Repos(repos)
+        }
+    }
+
+    /// The repos that land (empty for one repo or unread).
+    pub fn repos(&self) -> Vec<&'a RepoCommits> {
+        match self {
+            Self::Repos(all) => all.iter().filter(|r| r.lands == Some(true)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Nothing lands in any repo: the merge would end as Done · nothing to merge.
+    pub fn nothing(&self) -> bool {
+        matches!(self, Self::Repos(_)) && self.repos().is_empty()
+    }
+}
+
+/// Where the Approve menu says a several-repo ticket's merge goes, each base once ("main and develop"): the bases of
+/// the repos it lands; with none, every repo's (what "Done, nothing to merge" says the work is already in); unread,
+/// "each repo's base". A one-repo ticket's is the proposal's `target`.
+pub fn menu_target(target: &str, repos: &[RepoCommits]) -> String {
+    let bases = |repos: &[&RepoCommits]| {
+        let mut out: Vec<&str> = Vec::new();
+        for r in repos {
+            if !out.contains(&r.target.as_str()) {
+                out.push(&r.target);
+            }
+        }
+        crate::view_models::agent_tools_page::and_list(&out)
+    };
+    let landing = Landing::of(repos);
+    match landing {
+        Landing::OneRepo => target.to_owned(),
+        Landing::Unread => EACH_REPOS_BASE.to_owned(),
+        Landing::Repos(all) if landing.nothing() => bases(&all.iter().collect::<Vec<_>>()),
+        Landing::Repos(_) => bases(&landing.repos()),
+    }
+}
+
+/// The commits the Approve menu counts: the proposal's, except none when a several-repo merge lands nothing, so the
+/// menu leads with "Done, nothing to merge", as the merge itself would end.
+pub fn menu_commits(commits: u32, repos: &[RepoCommits]) -> u32 {
+    match Landing::of(repos).nothing() {
+        true => 0,
+        false => commits,
+    }
+}
+
+/// Where a several-repo merge goes while git couldn't say which repos it lands.
+pub const EACH_REPOS_BASE: &str = "each repo\u{2019}s base";
+
+/// The merge dialog's lead when git couldn't say which repos the ticket changed: "Otaq couldn’t read which repos
+/// SHOP-18 changed. Merge reads them again and squashes each changed repo into its own base."
+pub fn cant_read_landing(key: &TicketKey) -> String {
+    format!(
+        "{} couldn\u{2019}t read which repos {key} changed. Merge reads them again and squashes each changed repo \
+         into its own base.",
+        otaq_core::naming::PRODUCT_NAME
+    )
+}
+
+/// The merge dialog's lead when no repo would land: "No repo changed, so nothing lands: Merge ends SHOP-18 as done ·
+/// nothing to merge."
+pub fn nothing_lands(key: &TicketKey) -> String {
+    format!("No repo changed, so nothing lands: Merge ends {key} as done \u{b7} nothing to merge.")
 }
 
 /// The confirmation "Done, don't merge" opens.

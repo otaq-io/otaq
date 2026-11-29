@@ -211,13 +211,15 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
         repo: &repo,
         project_base: &project_base,
         repos: &repos,
+        // Each repo marked whether the merge lands it, read from git by the service as the merge reads it.
+        landing: &proposal.repos,
         check: &check,
         menu: board_page::approve_menu(
             &ticket,
-            &proposal.target,
+            &approve::menu_target(&proposal.target, &proposal.repos),
             &all,
             provider.as_ref(),
-            Some(proposal.commits),
+            Some(approve::menu_commits(proposal.commits, &proposal.repos)),
             &super::board::flow(app, &project).await,
         ),
         merge_check: merge_check.as_deref(),
@@ -255,10 +257,10 @@ pub(super) async fn approve_menu_of(app: &App, ticket: &Ticket) -> Option<board_
     };
     Some(board_page::approve_menu(
         ticket,
-        &proposal.target,
+        &approve::menu_target(&proposal.target, &proposal.repos),
         &all.unwrap_or_default(),
         provider.as_ref(),
-        Some(proposal.commits),
+        Some(approve::menu_commits(proposal.commits, &proposal.repos)),
         &flow,
     ))
 }

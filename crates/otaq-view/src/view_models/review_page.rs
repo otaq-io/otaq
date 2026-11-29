@@ -244,6 +244,9 @@ pub struct ApproveFacts<'a> {
     /// With several repos (137): each of the project's repos, with its own base in the project and its own Merge
     /// check, which the lock and the Merge check's line read repo by repo. Empty for one repo (or unread).
     pub repos: &'a [ApproveRepo<'a>],
+    /// With several repos: each repo's commits and whether the merge lands it, as the service read them from git
+    /// (`MergeProposal.repos`, [`otaq_core::board::Board::landing`]), the merge's own reading. Empty for one repo.
+    pub landing: &'a [otaq_core::board::merge::RepoCommits],
     pub check: &'a ApproveCheck,
     pub menu: ApproveMenu,
     /// The project's Merge check command (d0120), `None` when it has none.
@@ -325,46 +328,21 @@ pub fn wants_to_run(agent: &str) -> String {
     )
 }
 
-/// The merge's lead: "Squashed into one commit on main. Your folder fast-forwards if main is checked out and clean.";
-/// for a several-repo ticket, one commit in each repo it changed, each named with its branch, and no order or count
-/// (tuq 136): "Squashed into one commit in each repo: backend into main, frontend into develop. Each repo's folder
-/// fast-forwards if that branch is checked out and clean."
-/// The ticket with the repos it changed, as the board read them from git; the ticket itself when unread.
-fn as_read<'a>(f: &ApproveFacts<'a>) -> &'a Ticket {
-    f.tickets
-        .iter()
-        .find(|t| t.id == f.ticket.id)
-        .filter(|t| t.repos.iter().any(|r| r.changed))
-        .unwrap_or(f.ticket)
-}
-
-/// Where the merge goes, as the dialog names it: the merge's target, which with several repos is its targets line
-/// (`MergeProposal.target`, [`otaq_core::board::merge::targets_line`]): "main", or "main in backend, develop in
-/// frontend" for the repos it changed. Unread, the repos the board read as changed (else every repo not landed).
-fn shown_targets(f: &ApproveFacts) -> String {
-    if f.ticket.repos.len() < 2 || !f.target.is_empty() {
-        return f.target.to_owned();
+/// What the merge lands ([`ap::Landing`]): one repo, the repos the service read, or unread.
+fn landing<'a>(f: &ApproveFacts<'a>) -> ap::Landing<'a> {
+    if f.ticket.repos.len() < 2 {
+        return ap::Landing::OneRepo;
     }
-    let read = as_read(f);
-    let changed = read.repos.iter().any(|r| r.changed);
-    let pairs: Vec<(&str, &str)> = read
-        .repos
-        .iter()
-        .filter(|r| if changed { r.changed } else { !r.landed })
-        .map(|r| (r.name.as_str(), r.base.branch()))
-        .collect();
-    otaq_core::board::merge::targets_line(&pairs)
+    match ap::Landing::of(f.landing) {
+        // A several-repo ticket with no reading at all is unread, never one repo.
+        ap::Landing::OneRepo => ap::Landing::Unread,
+        read => read,
+    }
 }
 
-/// The repos a several-repo ticket's merge goes to: the ones it changed, as the board read them, else every repo not
-/// landed.
-fn merged_repos<'a>(f: &ApproveFacts<'a>) -> Vec<&'a otaq_core::board::tickets::TicketRepoInfo> {
-    let read = as_read(f);
-    let changed = read.repos.iter().any(|r| r.changed);
-    read.repos
-        .iter()
-        .filter(|r| if changed { r.changed } else { !r.landed })
-        .collect()
+/// The repos a several-repo ticket's merge lands, as the service read them; none when unread.
+fn merged_repos<'a>(f: &ApproveFacts<'a>) -> Vec<&'a otaq_core::board::merge::RepoCommits> {
+    landing(f).repos()
 }
 
 /// Whether a several-repo ticket merges off its project's bases: a repo it merges into a branch other than that repo's
@@ -372,13 +350,13 @@ fn merged_repos<'a>(f: &ApproveFacts<'a>) -> Vec<&'a otaq_core::board::tickets::
 /// the project's repos share, if any.
 fn several_off_base(f: &ApproveFacts, target: &str) -> bool {
     if f.repos.is_empty() {
-        return !f.project_base.is_empty() && target != f.project_base;
+        return !f.project_base.is_empty() && !target.is_empty() && target != f.project_base;
     }
     merged_repos(f).iter().any(|r| {
         f.repos
             .iter()
-            .find(|p| p.id == r.repo)
-            .is_some_and(|p| r.base.branch() != p.base)
+            .find(|p| p.id == r.repo_id)
+            .is_some_and(|p| r.target != p.base)
     })
 }
 
@@ -394,9 +372,9 @@ fn merge_check_note(f: &ApproveFacts) -> MergeCheckNote {
             let check = f
                 .repos
                 .iter()
-                .find(|p| p.id == r.repo)
+                .find(|p| p.id == r.repo_id)
                 .and_then(|p| p.merge_check);
-            (r.name.as_str(), check)
+            (r.repo.as_str(), check)
         })
         .collect();
     MergeCheckNote::of_repos(&project, &checks)
@@ -410,39 +388,55 @@ fn runs_merge_check(f: &ApproveFacts) -> bool {
     merged_repos(f).iter().any(|r| {
         f.repos
             .iter()
-            .find(|p| p.id == r.repo)
+            .find(|p| p.id == r.repo_id)
             .and_then(|p| p.merge_check)
             .is_some_and(|c| !c.trim().is_empty())
     })
 }
 
+/// The merge's lead: "Squashed into one commit on main. Your folder fast-forwards if main is checked out and clean.";
+/// for a several-repo ticket, one commit in each repo it lands, each named with its branch, and no order or count
+/// (tuq 136): "Squashed into one commit in each repo: backend into main, frontend into develop. Each repo's folder
+/// fast-forwards if that branch is checked out and clean." Nothing to land reads as the merge's "nothing to merge";
+/// git unread says so, never guessing.
 fn merge_lead(f: &ApproveFacts) -> String {
     let ticket = f.ticket;
-    if ticket.repos.len() < 2 {
-        return format!(
+    let landing = landing(f);
+    match landing {
+        ap::Landing::OneRepo => format!(
             "Squashed into one commit on {t}. Your folder fast-forwards if {t} is checked out and clean.",
             t = f.target
-        );
+        ),
+        ap::Landing::Unread => ap::cant_read_landing(&ticket.key),
+        _ if landing.nothing() => ap::nothing_lands(&ticket.key),
+        _ => {
+            let repos: Vec<String> = landing
+                .repos()
+                .iter()
+                .map(|r| format!("{} into {}", r.repo, r.target))
+                .collect();
+            format!(
+                "Squashed into one commit in each repo: {}. Each repo\u{2019}s folder fast-forwards if that branch is \
+                 checked out and clean.",
+                repos.join(", ")
+            )
+        }
     }
-    let read = as_read(f);
-    let changed = read.repos.iter().any(|r| r.changed);
-    let repos: Vec<String> = read
-        .repos
-        .iter()
-        .filter(|r| if changed { r.changed } else { !r.landed })
-        .map(|r| format!("{} into {}", r.name, r.base.branch()))
-        .collect();
-    format!(
-        "Squashed into one commit in each repo: {}. Each repo\u{2019}s folder fast-forwards if that branch is checked \
-         out and clean.",
-        repos.join(", ")
-    )
+}
+
+/// The merge's target in a sentence: "each repo's base" when no repo is named (git unread, or nothing to land).
+fn named(target: &str) -> &str {
+    match target.is_empty() {
+        true => ap::EACH_REPOS_BASE,
+        false => target,
+    }
 }
 
 pub fn approve_view(f: ApproveFacts) -> ApproveView {
     let ticket = f.ticket;
-    // With several repos, the bases of the repos it changed (a one-repo ticket: the target).
-    let target = shown_targets(&f);
+    // Where the merge goes, as the merge names it (`MergeProposal.target`): with several repos its targets line of the
+    // repos it lands, "main in backend, develop in frontend"; empty when it lands none or git couldn't say which.
+    let target = f.target.to_owned();
     let other_base = if ticket.repos.len() < 2 {
         f.target != f.project_base
     } else {
@@ -457,7 +451,10 @@ pub fn approve_view(f: ApproveFacts) -> ApproveView {
         menu: f.menu,
         push_to_pr: ticket.flags.pr_number.is_some(),
         confirm: ConfirmView {
-            title: format!("Merge {} into {target}", ticket.key),
+            title: match target.is_empty() {
+                true => format!("Merge {}", ticket.key),
+                false => format!("Merge {} into {target}", ticket.key),
+            },
             lead,
             prepared: f.prepared_by.map(|agent| {
                 format!(
@@ -485,7 +482,7 @@ pub fn approve_view(f: ApproveFacts) -> ApproveView {
             message: f.edited.unwrap_or(f.message).to_owned(),
             proposed: f.message.to_owned(),
             use_proposed: ap::USE_THE_PROPOSED_MESSAGE,
-            note: ap::confirm_note(ticket, &target, f.tickets),
+            note: ap::confirm_note(ticket, named(&target), f.tickets),
             conflict: ticket.flags.conflicts_with.as_ref().map(|with| {
                 format!(
                     "Conflicts with {t}. {} merges the latest {t} into the branch first; if it still conflicts, its \
@@ -521,7 +518,7 @@ fn merging_view(f: &ApproveFacts) -> MergingView {
     MergingView {
         title: ap::confirm_title(ticket),
         steps: ap::merging_steps_in(
-            f.target,
+            named(f.target),
             check,
             crate::view_models::ticket_repos::several(ticket),
         ),
@@ -1192,10 +1189,8 @@ mod tests {
     /// even when the repos' bases differ (no shared base), and the Merge check's line names each repo's own check.
     #[test]
     fn several_repos_lock_and_merge_check_are_per_repo() {
-        let mut t = crate::view_models::card_fixtures::in_two_repos(review_ticket());
-        for r in &mut t.repos {
-            r.changed = true;
-        }
+        let t = crate::view_models::card_fixtures::in_two_repos(review_ticket());
+        let both = landing_of(&t, &["backend", "frontend"]);
         let all = vec![t.clone()];
         let project = [
             ApproveRepo {
@@ -1215,6 +1210,7 @@ mod tests {
         let on_own = approve_view(ApproveFacts {
             project_base: "",
             repos: &project,
+            landing: &both,
             ..facts(&t, &all, target, &ApproveCheck::Unchanged)
         });
         assert!(!on_own.confirm.locked, "each repo on its own base");
@@ -1242,9 +1238,11 @@ mod tests {
         let mut hotfix = t.clone();
         hotfix.repos[1].base = otaq_core::board::tickets::Base::Branch("release/2.3".into());
         let all = vec![hotfix.clone()];
+        let hotfix_both = landing_of(&hotfix, &["backend", "frontend"]);
         let locked = approve_view(ApproveFacts {
             project_base: "",
             repos: &project,
+            landing: &hotfix_both,
             ..facts(
                 &hotfix,
                 &all,
@@ -1259,7 +1257,7 @@ mod tests {
         );
 
         // Both with a check; none at all reads as today's one line.
-        let both = [
+        let checks = [
             ApproveRepo {
                 merge_check: Some("npm test"),
                 ..project[1]
@@ -1269,7 +1267,8 @@ mod tests {
         let all = vec![t.clone()];
         assert_eq!(
             approve_view(ApproveFacts {
-                repos: &both,
+                repos: &checks,
+                landing: &both,
                 ..facts(&t, &all, target, &ApproveCheck::Unchanged)
             })
             .confirm
@@ -1287,6 +1286,7 @@ mod tests {
         assert_eq!(
             approve_view(ApproveFacts {
                 repos: &none,
+                landing: &both,
                 ..facts(&t, &all, target, &ApproveCheck::Unchanged)
             })
             .confirm
@@ -1360,6 +1360,7 @@ mod tests {
             repo: "/nowhere/code/shop-web",
             project_base: "main",
             repos: &[],
+            landing: &[],
             check,
             menu: approve_menu(
                 t,
@@ -2106,10 +2107,51 @@ mod tests {
         );
     }
 
-    /// Several repos: one commit in each repo it changed, named with its branch, no order or count, and no one
+    /// `MergeProposal.repos` as the service reads them: each of `t`'s repos into its base, landing (with one commit)
+    /// when it is named in `lands`.
+    fn landing_of(t: &Ticket, lands: &[&str]) -> Vec<otaq_core::board::merge::RepoCommits> {
+        t.repos
+            .iter()
+            .map(|r| {
+                let lands = lands.contains(&r.name.as_str());
+                otaq_core::board::merge::RepoCommits {
+                    repo_id: r.repo.clone(),
+                    repo: r.name.clone(),
+                    target: r.base.branch().to_owned(),
+                    commits: u32::from(lands),
+                    lands: Some(lands),
+                }
+            })
+            .collect()
+    }
+
+    /// The Approve dialog as `review.approve` builds it from the merge proposal: its target line and repos, and the
+    /// menu from the same proposal ([`ap::menu_target`], [`ap::menu_commits`]).
+    fn approve_of(
+        t: &Ticket,
+        target: &str,
+        commits: u32,
+        landing: &[otaq_core::board::merge::RepoCommits],
+    ) -> ApproveView {
+        let all = vec![t.clone()];
+        approve_view(ApproveFacts {
+            landing,
+            menu: approve_menu(
+                t,
+                &ap::menu_target(target, landing),
+                &all,
+                None,
+                Some(ap::menu_commits(commits, landing)),
+                &crate::view_models::approve::test_flow(otaq_core::flow::Delivers::Either),
+            ),
+            ..facts(t, &all, target, &ApproveCheck::Unchanged)
+        })
+    }
+
+    /// Several repos: one commit in each repo it lands, named with its branch, no order or count, and no one
     /// repo's folder beside the target.
-    /// Two repos on different bases: the dialog's title, its "Into" and the menu name every target, never the first
-    /// repo's alone; one changed repo names its own.
+    /// Two repos on different bases: the dialog's title, its "Into", the Merging steps and the menu name every repo it
+    /// lands, never the first repo's alone; one landing repo names its own.
     #[test]
     fn the_approve_dialog_names_each_repos_target() {
         let t = two_repo_ticket();
@@ -2117,7 +2159,7 @@ mod tests {
         let line =
             otaq_core::board::merge::targets_line(&[("backend", "main"), ("frontend", "develop")]);
         assert_eq!(line, "main in backend, develop in frontend");
-        let v = approve_view(facts(&t, &[], &line, &ApproveCheck::Unchanged));
+        let v = approve_of(&t, &line, 2, &landing_of(&t, &["backend", "frontend"]));
         assert_eq!(
             v.confirm.title,
             "Merge SHOP-18 into main in backend, develop in frontend"
@@ -2132,40 +2174,40 @@ mod tests {
             ]
         );
         assert_eq!(v.confirm.target, line);
-        // Unread by the service: the same line from the repos.
-        let v = approve_view(facts(&t, &[], "", &ApproveCheck::Unchanged));
-        assert_eq!(v.confirm.target, line);
-        assert!(
-            v.menu
-                .items
-                .iter()
-                .any(|i| i.title == "Approve & merge into main and develop"),
-            "{:?}",
-            v.menu.items
+        assert_eq!(
+            v.menu.items[0].title,
+            "Approve & merge into main and develop"
         );
-        let mut read = t.clone();
-        read.repos[1].changed = true;
-        let all = vec![read];
-        let v = approve_view(facts(&t, &all, "develop", &ApproveCheck::Unchanged));
+        // Only frontend lands: its own target everywhere, backend's nowhere.
+        let v = approve_of(&t, "develop", 1, &landing_of(&t, &["frontend"]));
         assert_eq!(v.confirm.title, "Merge SHOP-18 into develop");
         assert_eq!(v.confirm.target, "develop");
+        assert_eq!(v.menu.items[0].title, "Approve & merge into develop");
+        assert!(
+            v.merging.steps.iter().all(|s| !s.contains("main")),
+            "{:?}",
+            v.merging.steps
+        );
     }
 
+    /// The lead names exactly the repos the merge lands, from the service's reading (`MergeProposal.repos`), never
+    /// the board's `changed` (which the dialog's ticket list never sets).
     #[test]
     fn the_merge_lead_names_each_repo_it_changed() {
         let t = two_repo_ticket();
-        let mut read = t.clone();
-        read.repos[1].changed = true;
-        let all = vec![read];
-        let v = approve_view(facts(&t, &all, "develop", &ApproveCheck::Unchanged));
+        let v = approve_of(&t, "develop", 1, &landing_of(&t, &["frontend"]));
         assert_eq!(
             v.confirm.lead,
             "Squashed into one commit in each repo: frontend into develop. Each repo\u{2019}s folder fast-forwards \
              if that branch is checked out and clean."
         );
         assert_eq!(v.confirm.repo, "");
-        // Unread by the board: every repo not landed.
-        let v = approve_view(facts(&t, &[], "main", &ApproveCheck::Unchanged));
+        let v = approve_of(
+            &t,
+            "main in backend, develop in frontend",
+            2,
+            &landing_of(&t, &["backend", "frontend"]),
+        );
         assert!(
             v.confirm
                 .lead
@@ -2173,6 +2215,66 @@ mod tests {
             "{}",
             v.confirm.lead
         );
+    }
+
+    /// Git couldn't say which repos the ticket changed: the dialog says so in plain words and names no repo, never
+    /// every repo; Merge stays (the merge reads git itself).
+    #[test]
+    fn unread_git_says_so_and_names_no_repo() {
+        let t = two_repo_ticket();
+        let mut unread = landing_of(&t, &["backend"]);
+        unread[1].lands = None;
+        let v = approve_of(&t, "", 1, &unread);
+        assert_eq!(
+            v.confirm.lead,
+            format!(
+                "{} couldn\u{2019}t read which repos SHOP-18 changed. Merge reads them again and squashes each \
+                 changed repo into its own base.",
+                otaq_core::naming::PRODUCT_NAME
+            )
+        );
+        assert_eq!(v.confirm.title, "Merge SHOP-18");
+        assert_eq!(v.confirm.merge, "Merge");
+        assert!(!v.confirm.locked);
+        assert_eq!(
+            v.merging.steps[0],
+            "Fetch each repo\u{2019}s base and bring each up to date"
+        );
+        assert_eq!(
+            v.menu.items[0].title,
+            "Approve & merge into each repo\u{2019}s base"
+        );
+        assert!(v.menu.items[0].enabled);
+        // No reading at all reads the same.
+        let v = approve_of(&t, "", 1, &[]);
+        assert!(
+            v.confirm.lead.contains("couldn\u{2019}t read"),
+            "{}",
+            v.confirm.lead
+        );
+    }
+
+    /// No repo lands: the dialog and the menu read as the merge's own "nothing to merge", never an empty list.
+    #[test]
+    fn nothing_to_land_reads_as_nothing_to_merge() {
+        let t = two_repo_ticket();
+        let v = approve_of(&t, "", 0, &landing_of(&t, &[]));
+        assert_eq!(
+            v.confirm.lead,
+            "No repo changed, so nothing lands: Merge ends SHOP-18 as done \u{b7} nothing to merge."
+        );
+        assert_eq!(v.confirm.title, "Merge SHOP-18");
+        assert_eq!(v.menu.items[0].choice, ap::ApproveChoice::Done);
+        assert!(v.menu.items[0].enabled);
+        assert_eq!(
+            v.menu.items[0].detail,
+            "The work needed no change, or it\u{2019}s already in main and develop."
+        );
+        // A landed repo with commits left over still leads with Done: the merge lands nothing.
+        let mut landed = landing_of(&t, &[]);
+        landed[0].commits = 2;
+        let v = approve_of(&t, "", 2, &landed);
+        assert_eq!(v.menu.items[0].choice, ap::ApproveChoice::Done);
     }
 
     /// Several repos landed: the toast names every repo's target and squash commit, and each repo whose fetch failed
