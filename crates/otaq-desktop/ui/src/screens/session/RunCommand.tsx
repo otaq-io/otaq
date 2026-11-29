@@ -1,11 +1,12 @@
 // The run-command dialog (RUN-02; *13 · Run & Shell → 1 · Empty, 2 · Claude thinking, 3 · Suggestion, 4 · Editing,
 // 5 · Saved*): a project's first Run asks for the command that starts it, with an optional Open URL. Ask the agent is
 // a click (P1) that asks the project's Project agent (d0086); its progress arrives as `run_suggestion` events, which go back to Rust for the dialog's state. Save
-// stores both in the project's settings (never the repo) and starts the ticket's Run.
+// stores both in the project's settings (never the repo) and starts the ticket's Run. With several repos (tuq 143) a
+// new app's form asks which repo it belongs to, and Save waits for the pick; an existing app shows its repo, locked.
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { OverlayProps } from "../../app/registry";
-import { Button, Dialog, TextInput, Tooltip } from "../../components";
+import { Button, Dialog, Field, Select, TextInput, Tooltip } from "../../components";
 import type { RunCommandOpened } from "../../generated/RunCommandOpened";
 import type { RunCommandView } from "../../generated/RunCommandView";
 import { pageEvents } from "../../service";
@@ -22,6 +23,7 @@ export function RunCommandBody({
   onCommand,
   onOpenUrl,
   onAsk,
+  onRepo = ignore,
 }: {
   view: RunCommandView;
   command: string;
@@ -29,11 +31,28 @@ export function RunCommandBody({
   onCommand: (value: string) => void;
   onOpenUrl: (value: string) => void;
   onAsk: () => void;
+  /** With several repos (tuq 143): the user picked the repo a new app belongs to. */
+  onRepo?: (repo: string) => void;
 }) {
   const saved = view.saved !== null;
+  const repo = view.repo;
   return (
     <div className="run-command-body">
       {!saved && <p className="run-message">{view.intro}</p>}
+      {repo !== null && (
+        <Field label={repo.label} hint={saved ? null : repo.hint}>
+          {(id) => (
+            <Select
+              id={id}
+              value={repo.value}
+              items={repo.items}
+              disabled={!repo.editable}
+              {...(repo.editable ? {} : { trailing: "lock" as const })}
+              onChange={onRepo}
+            />
+          )}
+        </Field>
+      )}
       <div className="run-field" data-locked={saved || undefined}>
         <span className="run-prefix">$</span>
         <TextInput
@@ -160,6 +179,12 @@ export function RunCommandDialog({ params, close }: OverlayProps<"run_command">)
   const dismiss = () => {
     request("run.command_cancel", { project, command: typed.current }).then(close, close);
   };
+  const pickRepo = (repo: string) => {
+    (request("run.command_repo", { project, command: typed.current, repo }) as Promise<RunCommandView>).then(
+      show,
+      ignore,
+    );
+  };
   const save = () => {
     if (busy || !view?.can_save) return;
     setBusy(true);
@@ -169,6 +194,8 @@ export function RunCommandDialog({ params, close }: OverlayProps<"run_command">)
         command,
         open_url: openUrl,
         app: params.app ?? null,
+        // With several repos, the repo the app belongs to (tuq 143); a one-repo project's request is as before.
+        ...(view.repo === null ? {} : { repo: view.repo.picked }),
       }) as Promise<RunCommandView>
     )
       .then(show, ignore)
@@ -209,6 +236,7 @@ export function RunCommandDialog({ params, close }: OverlayProps<"run_command">)
         }}
         onOpenUrl={setOpenUrl}
         onAsk={ask}
+        onRepo={pickRepo}
       />
     </Dialog>
   );

@@ -392,13 +392,34 @@ pub struct FillView {
     pub open_url: String,
 }
 
+/// The Repo choice of a project with several repos (143): which repo the app belongs to. A new app's is a dropdown
+/// with nothing picked until the user picks (unless one repo alone can take it); an existing app's shows its repo,
+/// locked, since editing never moves it.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(rename = "RunCommandRepo")]
+pub struct RepoPickView {
+    /// "Repo"
+    pub label: &'static str,
+    /// The picked repo's name, else "Choose a repo…".
+    pub value: String,
+    pub picked: Option<String>,
+    /// The project's repos, the picked one checked; one the ticket has no copy of is disabled, saying why.
+    pub items: Vec<MenuItem>,
+    /// `false` for an existing app: it stays in its repo.
+    pub editable: bool,
+    /// Under the choice: why Save waits ("Pick the repo this app belongs to."), or that an app stays in its repo.
+    pub hint: Option<&'static str>,
+}
+
 /// The run-command dialog (RUN-02; *13 → 1 · Empty … 5 · Saved*).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(rename = "RunCommandView")]
 pub struct CommandView {
     pub project: String,
     pub title: String,
     pub intro: &'static str,
+    /// With several repos (143): the repo the app belongs to; `None` for a one-repo project.
+    pub repo: Option<RepoPickView>,
     pub command_placeholder: &'static str,
     pub url_label: &'static str,
     pub optional: &'static str,
@@ -419,12 +440,57 @@ pub struct CommandView {
     pub fill: Option<FillView>,
 }
 
+/// The Repo choice (143), with several repos only.
+fn repo_pick_view(model: &RunCommandModel) -> Option<RepoPickView> {
+    if !model.several_repos() {
+        return None;
+    }
+    let ticket = model.ticket.as_ref().map(|(k, _)| k.to_string());
+    let items = model
+        .repos
+        .iter()
+        .map(|r| {
+            let item = MenuItem::new(r.id.as_str(), r.name.as_str())
+                .checked(model.repo.as_deref() == Some(r.id.as_str()));
+            match (&ticket, r.not_in_ticket) {
+                (Some(key), true) => item
+                    .disabled(true)
+                    .hint(format!("Not in {key}: added after it started")),
+                _ => item,
+            }
+        })
+        .collect();
+    let hint = if !model.asks_repo {
+        Some("An app stays in its repo.")
+    } else if model.needs_repo() {
+        Some("Pick the repo this app belongs to.")
+    } else {
+        None
+    };
+    Some(RepoPickView {
+        label: "Repo",
+        value: model
+            .repo_name()
+            .map_or_else(|| "Choose a repo\u{2026}".to_owned(), str::to_owned),
+        picked: model.repo.clone(),
+        items,
+        editable: model.asks_repo && !matches!(model.phase, Phase::Saved { .. }),
+        hint,
+    })
+}
+
 pub fn command_view(model: &RunCommandModel, command: &str, fill: Option<FillView>) -> CommandView {
     CommandView {
         project: model.project.clone(),
         title: model.title(),
-        intro: "Runs in the ticket\u{2019}s worktree when you press Run. Use $PORT if it listens on a port. Saved in \
-                project settings \u{2014} nothing is written to the repo.",
+        intro: if model.several_repos() {
+            "Runs in the repo\u{2019}s folder, in the ticket\u{2019}s copy of it, when you press Run. Use $PORT if it \
+             listens on a port. Saved in project settings, under that repo \u{2014} nothing is written to the repo."
+        } else {
+            "Runs in the ticket\u{2019}s worktree when you press Run. Use $PORT if it listens on a port. Saved in \
+             project settings \u{2014} nothing is written to the repo."
+        },
+        repo: repo_pick_view(model),
         command_placeholder: "e.g. pnpm dev \u{b7} dotnet run \u{b7} cargo run -- serve \u{b7} python -m app",
         url_label: "Open URL",
         optional: "optional",
@@ -833,6 +899,73 @@ mod tests {
             )
         );
         assert!(!v.can_save);
+        assert_eq!(v.repo, None, "one repo: no Repo choice (143)");
+    }
+
+    /// tuq 143: the Repo choice of a project with several repos, from a ticket that started before frontend was added
+    /// and from the project; an existing app's repo shows locked.
+    #[test]
+    fn the_run_command_dialog_asks_which_repo_with_several() {
+        use crate::view_models::run_command::RepoChoice;
+        let repos = |frontend_missing: bool| {
+            vec![
+                RepoChoice {
+                    id: "r-be".into(),
+                    name: "backend".into(),
+                    not_in_ticket: false,
+                },
+                RepoChoice {
+                    id: "r-fe".into(),
+                    name: "frontend".into(),
+                    not_in_ticket: frontend_missing,
+                },
+            ]
+        };
+        let mut m =
+            RunCommandModel::new("SHOP", "shop", "Strong", None, "").with_repos(repos(false), None);
+        let v = command_view(&m, "pnpm dev", None);
+        assert!(
+            v.intro
+                .starts_with("Runs in the repo\u{2019}s folder, in the ticket\u{2019}s copy of it")
+        );
+        let repo = v.repo.unwrap();
+        assert_eq!(repo.label, "Repo");
+        assert_eq!(repo.value, "Choose a repo\u{2026}");
+        assert_eq!(repo.picked, None);
+        assert!(repo.editable);
+        assert_eq!(repo.hint, Some("Pick the repo this app belongs to."));
+        assert_eq!(
+            repo.items
+                .iter()
+                .map(|i| (i.label.as_str(), i.checked, i.disabled))
+                .collect::<Vec<_>>(),
+            [("backend", false, false), ("frontend", false, false)]
+        );
+        assert!(!v.can_save, "Save waits for the pick");
+        m.pick_repo("r-fe");
+        let v = command_view(&m, "pnpm dev", None);
+        let repo = v.repo.unwrap();
+        assert_eq!((repo.value.as_str(), repo.hint), ("frontend", None));
+        assert!(repo.items[1].checked);
+        assert!(v.can_save);
+
+        let r = run(RunState::NotStarted);
+        let m = RunCommandModel::new("SHOP", "shop", "Strong", Some(&r), "")
+            .with_repos(repos(true), None);
+        let repo = command_view(&m, "", None).repo.unwrap();
+        assert_eq!(repo.value, "backend", "the one repo that can take it");
+        assert!(repo.items[1].disabled);
+        assert_eq!(
+            repo.items[1].hint.as_deref(),
+            Some("Not in SHOP-19: added after it started")
+        );
+
+        let m = RunCommandModel::new("SHOP", "shop", "Strong", None, "cargo run")
+            .with_repos(repos(false), Some("r-be"));
+        let repo = command_view(&m, "cargo run", None).repo.unwrap();
+        assert_eq!(repo.value, "backend");
+        assert!(!repo.editable, "an existing app keeps its repo");
+        assert_eq!(repo.hint, Some("An app stays in its repo."));
     }
 
     #[test]

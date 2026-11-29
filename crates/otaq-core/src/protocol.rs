@@ -1023,9 +1023,10 @@ pub enum Request {
     #[serde(rename = "run.list")]
     RunList,
     /// Ask the agent for the project's run command (RUN-02): answers at once; progress and the outcome arrive as
-    /// `run_suggestion` events. Only on the user's click.
+    /// `run_suggestion` events. Only on the user's click. With several repos, `repo` is the one the app belongs to
+    /// (143): the agent looks in its checkout.
     #[serde(rename = "run.suggest")]
-    RunSuggest(ProjectParams),
+    RunSuggest(RunSuggestParams),
     /// Stops a running Ask the agent.
     #[serde(rename = "run.suggest_cancel")]
     RunSuggestCancel(ProjectParams),
@@ -2033,6 +2034,16 @@ pub struct OsDarkParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectParams {
     pub project: String,
+}
+
+/// `run.suggest`: `{"project": "SHOP"}`, or `{"project": "SHOP", "repo": "…"}` in a project with several repos
+/// (143): the repo the app belongs to (`ProjectInfo.repos` id), whose checkout the agent looks at; left out, the
+/// project's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSuggestParams {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"project": "SHOP"}`, or `{"project": "SHOP", "repo": "…"}` for one repo of a project with several

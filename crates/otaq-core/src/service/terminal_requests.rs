@@ -93,7 +93,7 @@ pub(super) async fn handle(
         Request::RunList => Ok(Reply::Runs(runs.running().await)),
         Request::RunSuggest(p) => shared
             .suggester
-            .start(&p.project)
+            .start_in(&p.project, p.repo.as_deref())
             .await
             .map(|()| Reply::Ok)
             .map_err(|e| error_body(&e)),

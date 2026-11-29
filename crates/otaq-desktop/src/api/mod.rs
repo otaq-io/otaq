@@ -115,8 +115,8 @@ pub use review::{
 pub use run::{
     CommandOpenParams as RunCommandOpenParams, CommandOpened as RunCommandOpened,
     CommandParams as RunCommandParams, OpenParams as RunOpenParams, Params as RunParams,
-    SaveParams as RunCommandSaveParams, ShellTabParams, Started as RunStarted,
-    SuggestionParams as RunCommandSuggestionParams,
+    RepoParams as RunCommandRepoParams, SaveParams as RunCommandSaveParams, ShellTabParams,
+    Started as RunStarted, SuggestionParams as RunCommandSuggestionParams,
 };
 #[cfg(test)]
 pub use sections::NoteRequest as CreateFromNoteParams;

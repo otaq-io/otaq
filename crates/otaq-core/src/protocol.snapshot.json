@@ -9395,7 +9395,7 @@
           "newtype": "RunParams"
         },
         "run.suggest": {
-          "newtype": "ProjectParams"
+          "newtype": "RunSuggestParams"
         },
         "run.suggest_cancel": {
           "newtype": "ProjectParams"
@@ -10124,6 +10124,19 @@
         "starting": {},
         "stopped": {},
         "stopped_by_restart": {}
+      }
+    },
+    "RunSuggestParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        }
       }
     },
     "RunUndoParams": {

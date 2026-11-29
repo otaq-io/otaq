@@ -91,7 +91,25 @@ impl Suggester {
 
     /// Starts a suggestion for the project (the user's click). One already running is replaced.
     pub async fn start(&self, project: &str) -> Result<(), BoardError> {
+        self.start_in(project, None).await
+    }
+
+    /// [`Suggester::start`] for one repo of a project with several (143): the agent looks in that repo's checkout, the
+    /// app's own folder. `None`, or a one-repo project: the project's folder.
+    pub async fn start_in(&self, project: &str, repo: Option<&str>) -> Result<(), BoardError> {
         let project = self.inner.board.project(project).await?;
+        let folder = match repo.filter(|_| project.repos.len() > 1) {
+            Some(id) => match project.repos.iter().find(|r| r.id == id) {
+                Some(r) => std::path::PathBuf::from(&r.path),
+                None => {
+                    return Err(BoardError::refused(
+                        Refusal::NotAllowed,
+                        format!("{} has no repo {id}", project.name),
+                    ));
+                }
+            },
+            None => project.folder(),
+        };
         // "Noyan starts on", as a new Noyan conversation would start (AGM-05, UX-70).
         let store = self.inner.board.store();
         let who = resolve::noyan_who(store).await?;
@@ -99,8 +117,9 @@ impl Suggester {
         let adapter = self.inner.adapters.of_session(runs_on.tool);
         let question = adapter
             .one_off(&OneOffRequest {
-                // From the project's folder: a one-repo project's checkout; with several, its home or the folder they share.
-                cwd: project.folder(),
+                // From the project's folder: a one-repo project's checkout; with several, the app's repo's checkout,
+                // else its home or the folder they share.
+                cwd: folder.clone(),
                 prompt: PROMPT.to_owned(),
                 model: runs_on.model,
             })
@@ -153,7 +172,7 @@ impl Suggester {
         tokio::spawn(self.clone().follow(
             runs_on.tool,
             project.key.clone(),
-            project.folder().display().to_string(),
+            folder.display().to_string(),
             number,
             child,
             cancelled,

@@ -234,3 +234,63 @@ async fn the_question_runs_on_the_project_agent_roles_agent() {
     assert_eq!(ran_with(&args_file).await, args(Some("opus")));
     w.stop().await;
 }
+
+/// tuq 143: with several repos, Ask the agent for a new app looks in the checkout of the repo it belongs to; a repo
+/// the project doesn't have is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_several_repos_the_agent_looks_in_the_apps_repo() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let cwd_file = dir.path().join("cwd");
+    let script = format!("pwd > '{0}'; echo --end-- >> '{0}'", cwd_file.display());
+    let w = TestService::start_with(with_program(vec![
+        "sh".into(),
+        "-c".into(),
+        script,
+        "stand-in".into(),
+    ]))
+    .await;
+    let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    w.board
+        .add_project(&otaq_core::board::projects::AddProject {
+            path: backend.display().to_string(),
+            key: Some("SHOP".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let project = w.board.project("SHOP").await.unwrap();
+    otaq_core::repos::add(
+        w.board.store(),
+        &otaq_core::git::Git::find().unwrap(),
+        &project.id,
+        &frontend,
+    )
+    .await
+    .unwrap();
+    let project = w.board.project("SHOP").await.unwrap();
+    let frontend_id = project
+        .repos
+        .iter()
+        .find(|r| r.name == "frontend")
+        .map(|r| r.id.clone())
+        .unwrap();
+
+    w.suggester
+        .start_in("SHOP", Some(&frontend_id))
+        .await
+        .unwrap();
+    let ran = ran_with(&cwd_file).await;
+    assert!(
+        ran[0].trim_end_matches('/').ends_with("/frontend"),
+        "in frontend's checkout: {ran:?}"
+    );
+
+    let err = w
+        .suggester
+        .start_in("SHOP", Some("no-such-repo"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.refusal(), Some(Refusal::NotAllowed), "{err}");
+    w.stop().await;
+}

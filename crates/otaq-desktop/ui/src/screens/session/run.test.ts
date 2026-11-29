@@ -65,6 +65,7 @@ const COMMAND: RunCommandView = {
   project: "SHOP",
   title: "What command runs shop-web?",
   intro: "Runs in the ticket’s worktree when you press Run.",
+  repo: null,
   command_placeholder: "e.g. pnpm dev",
   url_label: "Open URL",
   optional: "optional",
