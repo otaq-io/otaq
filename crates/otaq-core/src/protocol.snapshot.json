@@ -1,5 +1,5 @@
 {
-  "protocol_version": 16,
+  "protocol_version": 17,
   "root": "crate::protocol::Message",
   "types": {
     "ActiveLimit": {
@@ -4400,6 +4400,10 @@
           "ty": "String",
           "required": true
         },
+        "repos": {
+          "ty": "Vec<RepoHookChanges>",
+          "omittable": true
+        },
         "reviewed": {
           "ty": "String",
           "required": true
@@ -8567,6 +8571,31 @@
         }
       }
     },
+    "RepoHookChanges": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<String>",
+          "required": true
+        },
+        "hook": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "landed": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "reviewed": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "RepoInfo": {
       "kind": "struct",
       "fields": {
@@ -12412,7 +12441,24 @@
           "ty": "bool",
           "required": true
         },
-        "repo_path": {
+        "repos": {
+          "ty": "Vec<UninstallProjectRepo>",
+          "required": true
+        }
+      }
+    },
+    "UninstallProjectRepo": {
+      "kind": "struct",
+      "fields": {
+        "exists": {
+          "ty": "bool",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "path": {
           "ty": "String",
           "required": true
         }

@@ -121,9 +121,10 @@ pub fn remove_leftovers(root: &Path) -> io::Result<Vec<String>> {
 /// ticket's) and every merge worktree under `scratch/`.
 async fn folders(board: &Board) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = match board.projects().await {
+        // Every repo's checkout of every project (tuq 121), not only a project's first.
         Ok(projects) => projects
             .into_iter()
-            .map(|p| PathBuf::from(p.one_repo().path.clone()))
+            .flat_map(|p| p.repos.into_iter().map(|r| PathBuf::from(r.path)))
             .collect(),
         Err(e) => {
             tracing::warn!(error = %e, "can't list the projects to remove the skill copies left in their checkouts");

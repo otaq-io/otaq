@@ -284,9 +284,21 @@ pub struct MergeWorktree {
 pub struct UninstallProject {
     pub key: String,
     pub name: String,
-    pub repo_path: String,
-    /// The repository folder is still there (moved or deleted otherwise).
+    /// Every repo of the project (tuq 121), in the project's order: one for a one-repo project.
+    pub repos: Vec<UninstallProjectRepo>,
+    /// Every repo's folder is still there (one moved or deleted otherwise).
     pub repo_exists: bool,
+}
+
+/// One repo of an [`UninstallProject`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallProjectRepo {
+    /// The repo's name: `frontend`.
+    pub name: String,
+    /// The user's checkout.
+    pub path: String,
+    /// The folder is still there (moved or deleted otherwise).
+    pub exists: bool,
 }
 
 /// The sessions that end when the service stops (UNI-04).
@@ -481,11 +493,14 @@ impl Uninstall {
 
         // The skill copies an older Otaq left, as the service's start removes them: in each checkout, and in each
         // worktree and merge worktree still there (left for the data folder, not confirmed, or git's removal failed).
-        let checkouts = scan
-            .projects
-            .iter()
-            .filter(|p| p.repo_exists)
-            .map(|p| (PathBuf::from(&p.repo_path), Some(p.key.clone()), None));
+        // Every repo's checkout of every project (tuq 121), not only a project's first.
+        let mut every_checkout: Vec<(PathBuf, Option<String>, Option<TicketKey>)> = Vec::new();
+        for p in &scan.projects {
+            for r in p.repos.iter().filter(|r| r.exists) {
+                every_checkout.push((PathBuf::from(&r.path), Some(p.key.clone()), None));
+            }
+        }
+        let checkouts = every_checkout.into_iter();
         let worktrees = scan
             .worktrees
             .iter()
@@ -611,7 +626,11 @@ impl Uninstall {
                 path: folder.display().to_string(),
                 repo,
                 project: project.map(|p| p.key.clone()),
-                repo_path: project.map(|p| p.one_repo().path.clone()),
+                // The repo git lists it in (a home's worktree is the home's), else the project's only one.
+                repo_path: in_repo
+                    .get(&normalized(&folder.display().to_string()))
+                    .map(|r| r.path.clone())
+                    .or_else(|| project.map(|p| p.one_repo().path.clone())),
                 ticket,
                 owner: match owner {
                     WorktreeOwner::Ticket(_) => WorktreeOwnerKind::Ticket,
@@ -645,7 +664,10 @@ impl Uninstall {
                 path: folder.display().to_string(),
                 repo,
                 project: project.map(|p| p.key.clone()),
-                repo_path: project.map(|p| p.one_repo().path.clone()),
+                repo_path: in_repo
+                    .get(&normalized(&folder.display().to_string()))
+                    .map(|r| r.path.clone())
+                    .or_else(|| project.map(|p| p.one_repo().path.clone())),
                 registered: known.is_some(),
                 dirty: dirty(git, &folder).await,
                 size_bytes: size(folder.clone()).await,
@@ -762,11 +784,22 @@ impl Uninstall {
             merge_worktrees,
             projects: projects
                 .iter()
-                .map(|p| UninstallProject {
-                    key: p.key.clone(),
-                    name: p.name.clone(),
-                    repo_path: p.one_repo().path.clone(),
-                    repo_exists: Path::new(&p.one_repo().path).is_dir(),
+                .map(|p| {
+                    let repos: Vec<UninstallProjectRepo> = p
+                        .repos
+                        .iter()
+                        .map(|r| UninstallProjectRepo {
+                            name: r.name.clone(),
+                            path: r.path.clone(),
+                            exists: Path::new(&r.path).is_dir(),
+                        })
+                        .collect();
+                    UninstallProject {
+                        key: p.key.clone(),
+                        name: p.name.clone(),
+                        repo_exists: repos.iter().all(|r| r.exists),
+                        repos,
+                    }
                 })
                 .collect(),
             tickets: tickets.len() as u64,
