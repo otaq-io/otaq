@@ -155,6 +155,26 @@ pub struct RepoMergeTarget {
     pub target: String,
 }
 
+/// One repo of a ticket with its branch, and whether the ticket's Local merge lands it ([`Board::landing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoLanding {
+    pub target: RepoMergeTarget,
+    /// The merge lands this repo: the ticket changed it (commits beyond where it left the base, or uncommitted files)
+    /// and it hasn't landed yet, or it landed and lands again (`again`). `Err` with git's reason when git couldn't say
+    /// whether the ticket changed it.
+    pub lands: Result<bool, String>,
+    /// It landed already, was asked for again, and its branch moved past what landed: its new commits land too (a
+    /// home without a remote reworked after Push to PR, tuq 134).
+    pub again: bool,
+}
+
+impl RepoLanding {
+    /// The merge lands it, as far as git could say.
+    pub fn lands(&self) -> bool {
+        self.lands == Ok(true)
+    }
+}
+
 /// The commits one repo of a several-repo ticket has beyond its base ([`MergeProposal::repos`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoCommits {
@@ -164,6 +184,26 @@ pub struct RepoCommits {
     /// The branch it merges into: `develop`.
     pub target: String,
     pub commits: u32,
+    /// Whether the ticket's Local merge lands this repo ([`Board::landing`]): it changed it and it hasn't landed yet.
+    /// `None` when git couldn't say: the dialog says so rather than guess.
+    #[serde(default)]
+    pub lands: Option<bool>,
+}
+
+/// A landed repo's ticket branch moved past what landed ([`crate::repos::TicketRepo::landed_head`]): new commits that
+/// haven't landed. A repo landed with no head recorded (before Otaq kept one) never counts as moved.
+async fn moved_since_landed(
+    git: &crate::git::Git,
+    row: &crate::repos::TicketRepo,
+) -> Result<bool, crate::git::GitError> {
+    let (Some(landed), Some(branch)) = (row.landed_head.as_deref(), row.branch_name.as_deref())
+    else {
+        return Ok(false);
+    };
+    let head = git
+        .resolve(Path::new(&row.path), &format!("refs/heads/{branch}"))
+        .await?;
+    Ok(head.is_some_and(|h| h != landed))
 }
 
 /// Where a several-repo ticket goes, said once: "main" when every repo goes into the same branch, else each repo's,
@@ -228,11 +268,12 @@ pub struct MergeProposal {
 }
 
 impl Board {
-    /// Where the ticket merges: into its base branch. A several-repo ticket's every repo's, said once
-    /// ([`targets_line`]); [`Self::merge_targets`] has each repo's.
+    /// Where the ticket merges: into its base branch. A several-repo ticket's every repo the merge lands
+    /// ([`Self::merge_targets`]), said once ([`targets_line`]); empty when none lands (nothing to merge) or git couldn't
+    /// say which do.
     pub async fn merge_target(&self, ticket: &Ticket) -> Result<MergeTarget, BoardError> {
         if ticket.repos.len() > 1 {
-            let all = self.merge_targets(ticket).await?;
+            let all = self.landing(ticket, None).await?;
             let Some(first) = all.first() else {
                 return Err(BoardError::refused(
                     Refusal::NoBranch,
@@ -241,10 +282,11 @@ impl Board {
             };
             let pairs: Vec<(&str, &str)> = all
                 .iter()
-                .map(|t| (t.repo.as_str(), t.target.as_str()))
+                .filter(|l| l.lands())
+                .map(|l| (l.target.repo.as_str(), l.target.target.as_str()))
                 .collect();
             return Ok(MergeTarget {
-                branch: first.branch.clone(),
+                branch: first.target.branch.clone(),
                 target: targets_line(&pairs),
             });
         }
@@ -260,9 +302,20 @@ impl Board {
         })
     }
 
-    /// Where the ticket merges in each of its repos that has its branch, in the room's order: each repo's own base
-    /// (the ticket's there, else the repo's).
+    /// Where the ticket merges in each repo its Local merge lands ([`Self::landing`]), in the room's order: each repo's
+    /// own base (the ticket's there, else the repo's). A repo git couldn't read isn't among them.
     pub async fn merge_targets(&self, ticket: &Ticket) -> Result<Vec<RepoMergeTarget>, BoardError> {
+        Ok(self
+            .landing(ticket, None)
+            .await?
+            .into_iter()
+            .filter(RepoLanding::lands)
+            .map(|l| l.target)
+            .collect())
+    }
+
+    /// Every repo of the ticket that has its branch, in the room's order, with where it merges there, changed or not.
+    async fn branch_targets(&self, ticket: &Ticket) -> Result<Vec<RepoMergeTarget>, BoardError> {
         let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
         let project = self.project(ticket.key.project.as_str()).await?;
         Ok(rows
@@ -292,6 +345,68 @@ impl Board {
             .collect())
     }
 
+    /// **The repos a ticket's Local merge lands** (tuq 136), read from git each time, never stored (123): every repo
+    /// with its branch, in the room's order, each marked whether it lands. A repo lands when the ticket changed it
+    /// (commits beyond where it left the base, or uncommitted files in its worktree) and it hasn't landed yet. A repo
+    /// landed already lands again only when `only` asks for it and its branch moved past what landed (the Retry of a
+    /// home without a remote reworked after Push to PR, 134). With `only`, a repo not in it never lands.
+    ///
+    /// The merge itself ([`crate::review::Review::local_merge`]) and everything that names where it goes read this
+    /// one function: the dialog's title and lead, the Approve menu, the Merging steps and the message writer's prompt
+    /// ([`Self::merge_target`], [`Self::merge_targets`], [`MergeProposal::repos`]), so they can't disagree.
+    pub async fn landing(
+        &self,
+        ticket: &Ticket,
+        only: Option<&[String]>,
+    ) -> Result<Vec<RepoLanding>, BoardError> {
+        let targets = self.branch_targets(ticket).await?;
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let git = match self.project_git(ticket.key.project.as_str()).await {
+            Ok(git) => Ok(git),
+            Err(e) => {
+                tracing::warn!(ticket = %ticket.key, error = %e, "can't read which repos the ticket changed");
+                Err(e.to_string())
+            }
+        };
+        let mut out = Vec::new();
+        for target in targets {
+            let Some(row) = rows.iter().find(|r| r.repo_id == target.repo_id) else {
+                continue;
+            };
+            let asked = only.is_none_or(|only| only.contains(&row.repo_id));
+            let (lands, again) = match &git {
+                Err(why) => (Err(why.clone()), false),
+                Ok(git) => {
+                    let again = match row.landed && only.is_some() && asked {
+                        true => moved_since_landed(git, row).await,
+                        false => Ok(false),
+                    };
+                    let nested = crate::repos::tickets::nested_in(row, &rows);
+                    let (changed, again) = match again {
+                        Ok(again) => (
+                            crate::repos::tickets::row_changed_read(git, row, &nested).await,
+                            again,
+                        ),
+                        Err(e) => (Err(e), false),
+                    };
+                    match changed {
+                        Ok(changed) => (Ok(changed && asked && (!row.landed || again)), again),
+                        Err(e) => {
+                            tracing::warn!(ticket = %ticket.key, repo = %row.name, error = %e, "can't read whether the ticket changed the repo");
+                            (Err(e.to_string()), again)
+                        }
+                    }
+                }
+            };
+            out.push(RepoLanding {
+                target,
+                lands,
+                again,
+            });
+        }
+        Ok(out)
+    }
+
     /// The proposed squash message: "SHOP-18: Checkout API", then the agent's summary.
     pub async fn merge_proposal(&self, key: &str) -> Result<MergeProposal, BoardError> {
         let ticket = self.ticket(key).await?;
@@ -313,7 +428,19 @@ impl Board {
         };
         let repos = match ticket.repos.len() {
             0 | 1 => Vec::new(),
-            _ => self.commits_per_repo(&ticket).await?,
+            _ => {
+                // Each repo marked whether the merge lands it, from the merge's own reading.
+                let landing = self.landing(&ticket, None).await?;
+                let mut repos = self.commits_per_repo(&ticket).await?;
+                for r in &mut repos {
+                    r.lands = match landing.iter().find(|l| l.target.repo_id == r.repo_id) {
+                        Some(l) => l.lands.clone().ok(),
+                        // No branch there: nothing of the ticket's to land.
+                        None => Some(false),
+                    };
+                }
+                repos
+            }
         };
         let commits = match repos.is_empty() {
             true => self.commits_beyond_base(&ticket).await?,
@@ -350,7 +477,7 @@ impl Board {
     /// neither, or not started, has none.
     pub async fn commits_per_repo(&self, ticket: &Ticket) -> Result<Vec<RepoCommits>, BoardError> {
         let git = self.git()?;
-        let targets = self.merge_targets(ticket).await?;
+        let targets = self.branch_targets(ticket).await?;
         let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
         let mut out = Vec::new();
         for work in &ticket.repos {
@@ -386,6 +513,7 @@ impl Board {
                 repo: work.name.clone(),
                 target,
                 commits,
+                lands: None,
             });
         }
         Ok(out)

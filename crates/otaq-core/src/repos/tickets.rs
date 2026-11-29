@@ -469,10 +469,21 @@ pub(crate) fn nested_in(row: &TicketRepo, rows: &[TicketRepo]) -> Vec<String> {
 }
 
 /// Whether one repo of a ticket changed: commits beyond its base, or uncommitted files outside `nested` (the other
-/// repos' worktrees inside this one, [`nested_in`]).
+/// repos' worktrees inside this one, [`nested_in`]). Git that can't be read reads as unchanged; [`row_changed_read`]
+/// tells it apart.
 pub(crate) async fn row_changed(git: &Git, row: &TicketRepo, nested: &[String]) -> bool {
+    row_changed_read(git, row, nested).await.unwrap_or(false)
+}
+
+/// [`row_changed`], with git's error when it couldn't say: what the merge and its dialog read
+/// ([`crate::board::Board::landing`]), so neither guesses.
+pub(crate) async fn row_changed_read(
+    git: &Git,
+    row: &TicketRepo,
+    nested: &[String],
+) -> Result<bool, crate::git::GitError> {
     let Some(base) = row.base_sha.as_deref() else {
-        return false;
+        return Ok(false);
     };
     if let Some(worktree) = row.worktree_path.as_deref().map(Path::new)
         && worktree.is_dir()
@@ -480,7 +491,7 @@ pub(crate) async fn row_changed(git: &Git, row: &TicketRepo, nested: &[String]) 
         let ahead = git
             .run(worktree, &["rev-list", "--count", &format!("{base}..HEAD")])
             .await
-            .is_ok_and(|n| n.trim() != "0");
+            .map(|n| n.trim() != "0");
         let excluded: Vec<String> = nested.iter().map(|n| format!(":(exclude){n}")).collect();
         let mut args = vec!["status", "--porcelain"];
         if !excluded.is_empty() {
@@ -488,23 +499,27 @@ pub(crate) async fn row_changed(git: &Git, row: &TicketRepo, nested: &[String]) 
             args.push(".");
             args.extend(excluded.iter().map(String::as_str));
         }
-        let dirty = git
-            .run(worktree, &args)
-            .await
-            .is_ok_and(|s| !s.trim().is_empty());
-        return ahead || dirty;
+        let dirty = git.run(worktree, &args).await.map(|s| !s.trim().is_empty());
+        // Either one changed is enough; git's error only when neither could say yes.
+        return match (ahead, dirty) {
+            (Ok(true), _) | (_, Ok(true)) => Ok(true),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+            _ => Ok(false),
+        };
     }
     let Some(branch) = row.branch_name.as_deref() else {
-        return false;
+        return Ok(false);
     };
-    git.run(
-        Path::new(&row.path),
-        &[
-            "rev-list",
-            "--count",
-            &format!("{base}..refs/heads/{branch}"),
-        ],
-    )
-    .await
-    .is_ok_and(|n| n.trim() != "0")
+    Ok(git
+        .run(
+            Path::new(&row.path),
+            &[
+                "rev-list",
+                "--count",
+                &format!("{base}..refs/heads/{branch}"),
+            ],
+        )
+        .await?
+        .trim()
+        != "0")
 }

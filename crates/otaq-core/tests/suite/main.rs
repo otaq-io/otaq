@@ -159,6 +159,7 @@ mod service;
 mod sessions;
 mod settings;
 mod several_repo_checks;
+mod several_repo_landing;
 mod several_repo_merge;
 mod several_repo_merge_into;
 mod several_repo_prs;
