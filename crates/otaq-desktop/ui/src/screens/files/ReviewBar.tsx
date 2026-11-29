@@ -3,10 +3,11 @@
 // Approve named by what it does ("Approve & merge into main") on the right, with the other ways to finish in the menu
 // beside it. With line comments, "1 line comment, 1 being written · they go to Dev with Send back" with Send back with
 // comments. Its buttons open today's dialogs (`send_back`, the Approve choice's `local_merge` at that choice), or in
-// another flow Approve is the human check's Pass (`review.pass`, d0093). What it says is Rust's (`files.bar`).
+// another flow Approve is the human check's Pass (`review.pass`, d0093). What it says is Rust's (`files.bar`). While
+// the dialog Approve opened is still being asked for (it shows once its view is in), Approve shows the loader.
 import { useCallback, useRef, useState } from "react";
 
-import { openOverlay } from "../../app/overlays";
+import { type OpenOverlay, openOverlay, useOpenOverlays } from "../../app/overlays";
 import { useStore } from "../../app/store";
 import { AnchoredMenu, Button, Kbd } from "../../components";
 import type { ApproveChoice } from "../../generated/ApproveChoice";
@@ -42,13 +43,29 @@ export function pressBar(ticket: string, button: FilesBarButton): void {
   }
 }
 
+/**
+ * Whether the ticket's Approve dialog is open (`local_merge`, or `open_pr` it hands over to): each draws nothing until
+ * its view is in, so Approve shows the loader meanwhile, and a second press waits for the first.
+ */
+export function approving(open: readonly OpenOverlay[], ticket: string): boolean {
+  return open.some((o) => (o.id === "local_merge" || o.id === "open_pr") && o.params.ticket === ticket);
+}
+
 /** Approve or a row of its menu: that choice's dialog, straight away. */
 export function pressChoice(ticket: string, choice: ApproveChoice): void {
   openOverlay("local_merge", { ticket, choice });
 }
 
 /** Approve named by its action, and the button beside it that opens the other ways to finish. */
-function ApproveButton({ ticket, approve }: { ticket: string; approve: FilesApproveSplit }) {
+function ApproveButton({
+  ticket,
+  approve,
+  loading,
+}: {
+  ticket: string;
+  approve: FilesApproveSplit;
+  loading: boolean;
+}) {
   const more = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   return (
@@ -57,6 +74,7 @@ function ApproveButton({ ticket, approve }: { ticket: string; approve: FilesAppr
         compact
         icon={approve.choice === "open_pr" ? "git-pull-request" : "check"}
         label={approve.label}
+        loading={loading}
         onClick={() => {
           pressChoice(ticket, approve.choice);
         }}
@@ -96,8 +114,16 @@ function ApproveButton({ ticket, approve }: { ticket: string; approve: FilesAppr
   );
 }
 
-/** The bar for a loaded view (also what the markup tests render). */
-export function ReviewBarBody({ ticket, bar }: { ticket: string; bar: FilesReviewBar }) {
+/** The bar for a loaded view (also what the markup tests render); `loading` while its Approve dialog is being opened. */
+export function ReviewBarBody({
+  ticket,
+  bar,
+  loading = false,
+}: {
+  ticket: string;
+  bar: FilesReviewBar;
+  loading?: boolean;
+}) {
   const approve = bar.approve;
   return (
     <div
@@ -120,6 +146,7 @@ export function ReviewBarBody({ ticket, bar }: { ticket: string; bar: FilesRevie
             variant={button.primary ? "primary" : "secondary"}
             icon={button.action === "send_back" ? "corner-up-left" : "check"}
             label={button.label}
+            loading={loading && button.action === "approve"}
             onClick={() => {
               pressBar(ticket, button);
             }}
@@ -130,7 +157,7 @@ export function ReviewBarBody({ ticket, bar }: { ticket: string; bar: FilesRevie
       {bar.send_back_note !== undefined && <span className="files-bar-line">{bar.send_back_note}</span>}
       {bar.title === "" && <span className="files-spacer" />}
       {bar.changes !== undefined && <span className="files-bar-line">{bar.changes}</span>}
-      {approve !== undefined && <ApproveButton ticket={ticket} approve={approve} />}
+      {approve !== undefined && <ApproveButton ticket={ticket} approve={approve} loading={loading} />}
     </div>
   );
 }
@@ -146,6 +173,7 @@ export function ReviewBar({ ticket, tab }: { ticket: string; tab?: SheetTab }) {
     [ticket, writes, tab],
   );
   const { view: bar } = useServiceView(load, FILES_EVENTS);
+  const loading = approving(useOpenOverlays(), ticket);
   if (!bar) return null;
-  return <ReviewBarBody ticket={ticket} bar={bar} />;
+  return <ReviewBarBody ticket={ticket} bar={bar} loading={loading} />;
 }

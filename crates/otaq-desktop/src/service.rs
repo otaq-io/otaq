@@ -221,10 +221,11 @@ impl ServiceLink {
         self.shared.clients.subscribe()
     }
 
-    /// Sends a request. Fails at once while there is no connection. A click that can start a Local merge goes on a
-    /// connection of its own ([`Self::send_alone`], [`may_merge`]).
+    /// Sends a request. Fails at once while there is no connection. A click that can start a Local merge, and the
+    /// Files tab's reads of git, go on a connection of their own ([`Self::send_alone`], [`may_merge`],
+    /// [`reads_git`]).
     pub async fn send(&self, request: Request) -> Result<Reply, RequestError> {
-        if may_merge(&request) {
+        if may_merge(&request) || reads_git(&request) {
             return self.send_alone(request).await;
         }
         let client = self.shared.lock().client.clone();
@@ -439,6 +440,26 @@ pub fn may_merge(request: &Request) -> bool {
             | Request::TicketSubmitByUser(_)
             | Request::TicketValidationAction(_)
             | Request::FlowApplyNow(_)
+    )
+}
+
+/// The Files tab's and the project's Files reads, which ask git: a big change or several repos take seconds, more on
+/// Windows. They go on a connection of their own, so a click sent while the Changes tab loads (Approve & open PR, the
+/// review's Approve) is answered at once instead of waiting behind them.
+pub fn reads_git(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::FilesTree(_)
+            | Request::FilesSearch(_)
+            | Request::FilesDiff(_)
+            | Request::FilesChanges(_)
+            | Request::FilesRepos(_)
+            | Request::FilesStages(_)
+            | Request::FilesProjectTree(_)
+            | Request::FilesProjectSearch(_)
+            | Request::FilesProjectDiff(_)
+            | Request::FilesProjectChanges(_)
+            | Request::FilesProjectRepoChanges(_)
     )
 }
 

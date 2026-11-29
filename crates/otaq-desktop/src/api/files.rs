@@ -915,4 +915,94 @@ mod tests {
         assert_eq!(changes["side_by_side"], true);
         h.service.stop_all().await;
     }
+
+    /// Windows repro (several-repos, TWO-5): the first clicks on Approve & open PR did nothing until the Changes tab
+    /// had loaded. The app's shared connection is answered one request at a time, and the Changes tab's reads of git
+    /// went on it, so the Approve dialog's requests waited behind them. The Files reads now have a connection of their
+    /// own: while a diff is held in git, Approve still answers at once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approve_answers_while_the_changes_tab_reads_git() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+
+        use otaq_core::domain::Status;
+        use otaq_core::git::testing::commit;
+        use otaq_core::service::testing::TestService;
+
+        use crate::service::testing::app_on;
+
+        // A `git` first on PATH that holds every command naming `card.ts` while `hold` exists.
+        let marks = tempfile::tempdir().unwrap();
+        let bin = marks.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let real = otaq_core::git::Git::find().unwrap().program().to_path_buf();
+        let (started, hold) = (marks.path().join("started"), marks.path().join("hold"));
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *card.ts) if [ -e '{hold}' ]; then \
+                 touch '{started}'; while [ -e '{hold}' ]; do sleep 0.05; done; fi;; esac; done\n\
+                 exec '{real}' \"$@\"\n",
+                hold = hold.display(),
+                started = started.display(),
+                real = real.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        // SAFETY: set before the service starts; each test runs in its own process.
+        unsafe { std::env::set_var("PATH", &path) };
+
+        let w = TestService::start().await;
+        w.add_project("shop-web").await;
+        let t = w.create("SHOP", "Card").await;
+        let wt = w.start_worktree(&t).await;
+        commit(&wt, "card.ts", "card\n");
+        w.force_status(&t, Status::WaitingForYou).await;
+        let app = app_on(w.data.clone());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !connected(&app.service.connection()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the app connects");
+
+        std::fs::write(&hold, "").unwrap();
+        let diff = table(&app, "files.diff", json!({ "key": "SHOP-1", "path": "card.ts" }));
+        let approve = async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the diff reached git");
+            let approve = tokio::time::timeout(
+                Duration::from_secs(5),
+                table(&app, "review.approve", json!({ "key": "SHOP-1" })),
+            )
+            .await
+            .expect("Approve waited behind the Changes tab's git")
+            .unwrap();
+            assert!(hold.exists(), "the diff is still held");
+            std::fs::remove_file(&hold).unwrap();
+            approve
+        };
+        let (diff, approve) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(diff, approve)
+        })
+        .await
+        .expect("the diff ends once released");
+        assert!(approve["confirm"].is_object(), "{approve}");
+        assert!(diff.is_ok(), "{diff:?}");
+        w.stop().await;
+    }
 }
