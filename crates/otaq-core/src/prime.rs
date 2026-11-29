@@ -1991,6 +1991,119 @@ pub fn render(ctx: &PrimeContext) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::tickets::{Base, TicketRepoInfo};
+    use crate::domain::{Actor, Flags, Place};
+
+    /// A started ticket in `repos` (name, base, its branch there).
+    fn started_in(repos: &[(&str, &str, &str)]) -> Ticket {
+        Ticket {
+            id: "t1".into(),
+            key: "SHOP-40".parse().expect("key"),
+            title: "Show the avatar".into(),
+            body: String::new(),
+            plan: String::new(),
+            plan_by: None,
+            plan_at: None,
+            priority: Default::default(),
+            place: Place::of(Status::Working, None, None),
+            status: Status::Working,
+            repos: repos
+                .iter()
+                .map(|(name, base, branch)| TicketRepoInfo {
+                    repo: format!("id-{name}"),
+                    name: (*name).into(),
+                    base: Base::Branch((*base).into()),
+                    branch: Some((*branch).into()),
+                    ..Default::default()
+                })
+                .collect(),
+            base_locked: true,
+            depends_on: Vec::new(),
+            flags: Flags::default(),
+            created_by: Actor::User("me".into()),
+            updated_by: None,
+            started_at: None,
+            created_at: 0,
+            updated_at: 0,
+            status_since: None,
+            queued_at: None,
+            ready_since: None,
+            wait_kind: Default::default(),
+            validation_round: 0,
+            auto_merge_conflicts: 0,
+            auto_merge_stop: None,
+            work: None,
+            start_problem: None,
+            interrupted_from: None,
+            signal: None,
+            question: None,
+            pushed_differs: None,
+        }
+    }
+
+    fn context(ticket: Ticket) -> PrimeContext {
+        PrimeContext {
+            ticket,
+            parents: Vec::new(),
+            pending_questions: Vec::new(),
+            decisions: Vec::new(),
+            commit_skill: String::new(),
+            restack_skill: "restack".into(),
+            conflict: None,
+            instructions: None,
+            repos: None,
+            stage: None,
+            flow: Vec::new(),
+            earlier: Vec::new(),
+            comments: Vec::new(),
+            user_answers: Vec::new(),
+            manual_checks: Vec::new(),
+            pull_request: None,
+            created_not_started: Vec::new(),
+            long_text_file: None,
+        }
+    }
+
+    /// The prime's first line (tuq 122, 130): a ticket in two repos on different bases, whose branch got another name
+    /// in one of them, names each repo's base and the other repo's branch; a one-repo ticket's line is as always.
+    #[test]
+    fn the_first_line_names_each_repos_base_and_branch() {
+        let two = render(&context(started_in(&[
+            ("backend", "main", "otaq/SHOP-40"),
+            ("frontend", "develop", "otaq/SHOP-40-2"),
+        ])));
+        let first = two.lines().nth(2).expect("the first line");
+        assert_eq!(
+            first,
+            format!(
+                "You are the agent for {} ticket SHOP-40, working in its own worktree on branch `otaq/SHOP-40` \
+                 (frontend: `otaq/SHOP-40-2`). It merges backend into `main`, frontend into `develop` once the user \
+                 approves it.",
+                naming::PRODUCT_NAME
+            )
+        );
+        let same = render(&context(started_in(&[
+            ("backend", "main", "otaq/SHOP-40"),
+            ("frontend", "main", "otaq/SHOP-40"),
+        ])));
+        assert!(
+            same.contains(
+                "on branch `otaq/SHOP-40`. It merges into `main` once the user approves it."
+            ),
+            "{same}"
+        );
+        let one = render(&context(started_in(&[(
+            "shop-web",
+            "main",
+            "otaq/SHOP-40",
+        )])));
+        assert!(
+            one.contains(
+                "on branch `otaq/SHOP-40`. It merges into `main` once the user approves it."
+            ),
+            "{one}"
+        );
+    }
 
     /// fixes-before-0-3, piece 1: a Codex session's file is its own, in the temporary folder, named safely.
     #[test]
