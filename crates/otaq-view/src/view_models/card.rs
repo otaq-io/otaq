@@ -82,6 +82,9 @@ pub fn approve_and_merge_into(base: &str) -> String {
 pub struct CardExtras {
     /// The project's base branch; a ticket on another base says so ("on release/2.3").
     pub project_base: Option<String>,
+    /// With several repos (137): each repo's own base in the project, by repo id. A repo of the ticket on another base
+    /// than its own says so, whether or not the repos share one. Empty for one repo, which reads `project_base`.
+    pub project_bases: Vec<(String, String)>,
     /// Queued: what it waits for ("waits for SHOP-20 to merge", T-0077, T-0083).
     pub waits_for: Option<String>,
     /// A parent only waits for the user's merge (Review, PR open).
@@ -2486,15 +2489,23 @@ fn fact_parts(ticket: &Ticket, x: &CardExtras) -> Vec<Part> {
     }
     let delivered = matches!(ticket.status, Status::Merged | Status::ClosedNotMerged);
     if crate::view_models::ticket_repos::several(ticket) {
-        // Several repos: those off the base the project's repos share ("frontend on release/2.3"). Repos whose own
-        // bases differ leave `project_base` unset.
-        if let Some(project) = &x.project_base
-            && !delivered
-        {
+        // Several repos: those off their own repo's base in the project ("frontend on release/2.3"), each against its
+        // own, so it shows when the repos' bases differ too; unread, against the base the repos share, if any.
+        let own_base = |repo: &str| -> Option<&str> {
+            match x.project_bases.is_empty() {
+                false => x
+                    .project_bases
+                    .iter()
+                    .find(|(id, _)| id == repo)
+                    .map(|(_, base)| base.as_str()),
+                true => x.project_base.as_deref(),
+            }
+        };
+        if !delivered {
             let off: Vec<(&str, &str)> = ticket
                 .repos
                 .iter()
-                .filter(|r| r.base.branch() != project)
+                .filter(|r| own_base(&r.repo).is_some_and(|base| r.base.branch() != base))
                 .map(|r| (r.name.as_str(), r.base.branch()))
                 .collect();
             if !off.is_empty() {
@@ -3182,11 +3193,20 @@ pub fn asked_meta(flags: &otaq_core::domain::Flags) -> Option<String> {
     })
 }
 
-/// "GitHub" / "Azure DevOps" for a ticket with a PR, from the PR's URL (no setting, REV-11).
+/// "GitHub" / "Azure DevOps" for a ticket with a PR, from the PR's URL (no setting, REV-11). With PRs in several repos
+/// (tuq 136), each repo's PR's provider once ("GitHub", or "GitHub and Azure DevOps"); a repo without a PR (a home
+/// merged locally) has no say.
 pub fn pr_provider_label(ticket: &Ticket) -> Option<String> {
     ticket.flags.pr_number?;
-    let url = ticket.pr_url()?;
-    otaq_core::pr::provider::Provider::detect(url).map(|p| p.name().to_owned())
+    let mut names: Vec<&str> = Vec::new();
+    for url in ticket.repos.iter().filter_map(|r| r.pr_url.as_deref()) {
+        if let Some(name) = otaq_core::pr::provider::Provider::detect(url).map(|p| p.name())
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| crate::view_models::agent_tools_page::and_list(&names))
 }
 
 /// Parents: the first `shown` keys, then "+N" ("SHOP-17, SHOP-18 +1").
@@ -3252,6 +3272,57 @@ mod tests {
         assert!(text(&card(&moved)).contains("frontend on release/2.3"));
         let differing = CardViewModel::from(&moved, &CardExtras::default(), NOW);
         assert!(!text(&differing).contains(" on release/2.3"));
+    }
+
+    /// 137: when the project's repos have bases of their own (backend `main`, frontend `develop`), each of the ticket's
+    /// repos is compared with its own: frontend on `release/2.3` says so, a ticket on each repo's own base says
+    /// nothing.
+    #[test]
+    fn a_two_repo_card_compares_each_repo_with_its_own_project_base() {
+        let text = |vm: &CardViewModel| format!("{vm:?}");
+        let x = CardExtras {
+            project_bases: crate::view_models::ticket_repos::repo_bases(&card_fixtures::two_repos()),
+            ..CardExtras::default()
+        };
+        let on_own = card_fixtures::in_two_repos(ticket("SHOP-40", "Profile", Status::Backlog));
+        let shown = text(&CardViewModel::from(&on_own, &x, NOW));
+        assert!(
+            !shown.contains(" on develop") && !shown.contains(" on main"),
+            "{shown}"
+        );
+        let mut moved = on_own.clone();
+        moved.repos[1].base = Base::Branch("release/2.3".into());
+        let shown = text(&CardViewModel::from(&moved, &x, NOW));
+        assert!(shown.contains("frontend on release/2.3"), "{shown}");
+        assert!(!shown.contains("backend on"), "{shown}");
+    }
+
+    /// Several repos' PRs (tuq 136): the provider label names each repo's PR's provider once, and the success toast
+    /// names the repos rather than one PR's number.
+    #[test]
+    fn a_two_repo_prs_provider_and_toast_name_every_repo() {
+        let mut t = card_fixtures::in_two_repos(ticket("SHOP-40", "Profile", Status::PrOpen));
+        t.flags.pr_number = Some(12);
+        t.repos[0].pr_url = Some("https://github.com/shop/backend/pull/12".into());
+        t.repos[1].pr_url =
+            Some("https://dev.azure.com/shop/web/_git/frontend/pullrequest/31".into());
+        assert_eq!(
+            pr_provider_label(&t).as_deref(),
+            Some("GitHub and Azure DevOps")
+        );
+        let toast = crate::view_models::pr_page::success_toast(
+            &t,
+            otaq_core::pr::flow::FlowKind::Open,
+            "main and develop",
+        )
+        .unwrap();
+        assert_eq!(
+            toast.title,
+            "PRs opened on GitHub and Azure DevOps in backend and frontend"
+        );
+        // A home merged locally has no PR: the label is the other repo's.
+        t.repos[0].pr_url = None;
+        assert_eq!(pr_provider_label(&t).as_deref(), Some("Azure DevOps"));
     }
 
     /// Frame D2-C (tuq 122): in your check, a several-repo ticket that changed more than one repo counts them on its

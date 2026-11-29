@@ -434,6 +434,8 @@ pub struct ProjectFacts<'a> {
     pub name: &'a str,
     pub repo_path: &'a str,
     pub base_branch: &'a str,
+    /// With several repos: each repo's own base, by repo id (137; [`board::BoardInput::repo_bases`]).
+    pub repo_bases: &'a [(String, String)],
     /// Its Project agents by id and name (cards name the one that created them).
     pub agent_names: &'a [(String, String)],
     /// Interrupted tickets that were validating when the service restarted (T-0244).
@@ -612,6 +614,7 @@ pub fn page(
         tickets,
         visible: visible.as_deref(),
         project_base: (!project.base_branch.is_empty()).then_some(project.base_branch),
+        repo_bases: project.repo_bases,
         now_ms,
         dev_budget: (!prefs.dev_unfolded).then(|| board::dev_budget(params.height)),
         folded: &prefs.folded_columns,
@@ -1284,6 +1287,7 @@ pub fn gallery() -> Gallery {
         name: "shop-web",
         repo_path: "/Users/me/code/shop-web",
         base_branch: "main",
+        repo_bases: &[],
         agent_names: &[],
         was_validating: &[],
         agent_filter: None,
@@ -1404,6 +1408,7 @@ fn gallery_rails(flow: &Flow) -> Vec<GalleryColumn> {
         name: "shop-web",
         repo_path: "/Users/me/code/shop-web",
         base_branch: "main",
+        repo_bases: &[],
         agent_names: &[],
         was_validating: &[],
         agent_filter: None,
@@ -1700,6 +1705,7 @@ mod tests {
             name: "shop-web",
             repo_path: "/tmp/shop-web",
             base_branch: "main",
+            repo_bases: &[],
             agent_names: &[],
             was_validating: &[],
             agent_filter: None,

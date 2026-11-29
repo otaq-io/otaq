@@ -123,7 +123,8 @@ pub struct DialogView {
     pub provider: Option<String>,
     /// "gh: logged in"
     pub login: Option<String>,
-    pub branch_label: &'static str,
+    /// "Branch", or with PRs in several repos "Branch in backend and frontend": one name for the branch in each.
+    pub branch_label: String,
     pub branch: String,
     pub branch_locked: bool,
     pub branch_hint: HintView,
@@ -283,7 +284,7 @@ pub fn dialog_view(d: &PrDialog) -> DialogView {
         },
         provider: d.provider.clone(),
         login: d.login.clone(),
-        branch_label: "Branch",
+        branch_label: d.branch_label(),
         branch: d.branch.clone(),
         branch_locked: d.branch_locked,
         branch_hint: HintView { text: hint, error },
@@ -396,10 +397,31 @@ pub fn push_intro(ticket: &Ticket, flow: &PrFlowView) -> Option<PushIntro> {
 /// github.com/acme/shop-web/pull/482".
 pub fn success_toast(ticket: &Ticket, kind: FlowKind, target: &str) -> Option<ToastText> {
     let n = ticket.flags.pr_number?;
-    let url = ticket.pr_url().map(str::to_owned);
     let on = pr_provider_label(ticket)
         .map(|p| format!(" on {p}"))
         .unwrap_or_default();
+    // PRs in several repos (tuq 136): each repo is named, not the first PR's number alone.
+    let with_pr: Vec<&str> = ticket
+        .repos
+        .iter()
+        .filter(|r| r.pr_url.is_some())
+        .map(|r| r.name.as_str())
+        .collect();
+    if with_pr.len() > 1 {
+        let repos = crate::view_models::agent_tools_page::and_list(&with_pr);
+        return Some(ToastText {
+            title: match kind {
+                FlowKind::Open => format!("PRs opened{on} in {repos}"),
+                FlowKind::Push => format!("Pushed to the PRs in {repos}"),
+            },
+            text: Some(format!("{} \u{2192} {target}", ticket.key)),
+        });
+    }
+    let url = ticket
+        .repos
+        .iter()
+        .find_map(|r| r.pr_url.clone())
+        .or_else(|| ticket.pr_url().map(str::to_owned));
     let title = match kind {
         FlowKind::Open => format!("PR #{n} opened{on}"),
         FlowKind::Push => format!("Pushed to PR #{n}"),
@@ -551,6 +573,7 @@ mod tests {
             target: "main".into(),
             branch: otaq_core::naming::branch("SHOP-18"),
             branch_locked: pr.is_some(),
+            branch_repos: Vec::new(),
             commits: vec![
                 FlowCommit {
                     sha: "a1".into(),

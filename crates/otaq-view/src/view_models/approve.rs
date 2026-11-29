@@ -458,6 +458,20 @@ pub fn confirm_note(ticket: &Ticket, target: &str, tickets: &[Ticket]) -> String
 pub const NO_MERGE_CHECK: &str = "No merge check";
 pub const SET_ONE_IN_PROJECT_SETTINGS: &str = "set one in project settings";
 
+/// The line of a several-repo ticket's merge whose repos have their own Merge checks (137): "Runs `npm test` in
+/// backend and `cargo test` in frontend first when a target has moved." (the check is due once any repo's target
+/// moved).
+pub fn merge_checks_run_first(checks: &[(&str, &str)]) -> String {
+    let each: Vec<String> = checks
+        .iter()
+        .map(|(repo, command)| format!("`{command}` in {repo}"))
+        .collect();
+    format!(
+        "Runs {} first when a target has moved.",
+        crate::view_models::agent_tools_page::and_list(&each)
+    )
+}
+
 /// The dialog's line with a Merge check (d0120): "Runs `npm test` first when main has moved."
 pub fn merge_check_runs_first(command: &str, target: &str) -> String {
     format!("Runs `{command}` first when {target} has moved.")

@@ -91,6 +91,9 @@ pub struct PrDialog {
     pub branch_was: String,
     pub branch: String,
     pub branch_locked: bool,
+    /// With PRs in several repos (tuq 136): the repos the one branch name goes to (`PrFlowView::branch_repos`); Push &
+    /// open PR renames the ticket's branch to it in each. Empty for one repo.
+    pub branch_repos: Vec<String>,
     pub check: NameCheck,
     pub commits: Vec<CommitField>,
     /// The commit message the project's commit-msg hook refused at the last confirm, kept on the ticket: its field is
@@ -171,6 +174,7 @@ impl PrDialog {
             branch_was: branch.clone(),
             branch,
             branch_locked: ticket.work.as_ref().is_some_and(|w| w.branch_locked),
+            branch_repos: Vec::new(),
             check: NameCheck::Pending,
             commits: Vec::new(),
             refused_message: ticket
@@ -205,6 +209,7 @@ impl PrDialog {
     pub fn update(&mut self, view: &PrFlowView) {
         self.target = view.target.clone();
         self.branch_locked = view.branch_locked;
+        self.branch_repos = view.branch_repos.clone();
         self.pr_number = view.pr_number;
         self.asks_in = view.asks_in.clone();
         self.waits = view.waits.clone();
@@ -435,6 +440,18 @@ impl PrDialog {
         }
     }
 
+    /// The branch field's label: "Branch", or with PRs in several repos the repos its one name goes to, "Branch in
+    /// backend and frontend" (Push & open PR names the ticket's branch so in each, tuq 136).
+    pub fn branch_label(&self) -> String {
+        match self.branch_repos.as_slice() {
+            [] | [_] => "Branch".to_owned(),
+            repos => format!(
+                "Branch in {}",
+                crate::view_models::agent_tools_page::and_list(repos)
+            ),
+        }
+    }
+
     /// "Into main · SHOP-18’s base branch".
     pub fn target_line(&self) -> String {
         format!(
@@ -540,6 +557,20 @@ mod tests {
         t
     }
 
+    /// tuq 136: with PRs in several repos the branch field says the one name goes to each of them.
+    #[test]
+    fn the_branch_label_names_every_repo_its_one_name_goes_to() {
+        let t = shop18();
+        let mut d = PrDialog::opening(&t, "/otaq:open-pr", None);
+        assert_eq!(d.branch_label(), "Branch");
+        let mut several = view(FlowState::Proposed, false);
+        several.branch_repos = vec!["backend".into(), "frontend".into()];
+        d.update(&several);
+        assert_eq!(d.branch_label(), "Branch in backend and frontend");
+        d.update(&view(FlowState::Proposed, false));
+        assert_eq!(d.branch_label(), "Branch");
+    }
+
     fn view(state: FlowState, branch_locked: bool) -> PrFlowView {
         PrFlowView {
             key: "SHOP-18".parse().unwrap(),
@@ -573,6 +604,7 @@ mod tests {
             target: "main".into(),
             branch: otaq_core::naming::branch("SHOP-18"),
             branch_locked,
+            branch_repos: Vec::new(),
             commits: vec![FlowCommit {
                 sha: "a1b2c3d4".into(),
                 message: "x".into(),

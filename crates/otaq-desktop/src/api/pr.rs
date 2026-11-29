@@ -12,7 +12,7 @@ use otaq_core::pr::flow::PrFlowView;
 use otaq_core::pr::provider::PrProvider;
 use otaq_core::pr::service::PrOutcome;
 use otaq_core::protocol::{
-    BranchRenameParams, KeepMessageParams, KeyParams, OpenPrParams, PrConfirmParams, ProjectParams,
+    BranchRenameParams, KeepMessageParams, KeyParams, OpenPrParams, PrConfirmParams,
     Reply, Request,
 };
 use otaq_core::review::LocalMergeOutcome;
@@ -72,11 +72,13 @@ async fn ticket(app: &App, key: &str) -> Result<Ticket, RequestError> {
     }
 }
 
+/// The provider the ticket's PRs go through: its repo's, or with several repos the one that holds Open PR up first
+/// (`ticket.pr_provider`).
 async fn provider(app: &App, ticket: &Ticket) -> Option<PrProvider> {
     match app
         .service
-        .send(Request::ProjectPrProvider(ProjectParams {
-            project: ticket.key.project.to_string(),
+        .send(Request::TicketPrProvider(KeyParams {
+            key: ticket.key.to_string(),
         }))
         .await
     {

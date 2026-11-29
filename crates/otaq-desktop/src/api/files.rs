@@ -146,17 +146,40 @@ pub(super) async fn planning_facts(app: &App, ticket: &Ticket) -> Option<Plannin
     let key = ticket.key.to_string();
     let (agents, files) = tokio::join!(
         super::editor::agent_facts(app, super::editor::of_ticket(&key)),
-        app.service.send(Request::FilesStages(otaq_core::protocol::KeyRepoParams { repo: None, key: key.clone() })),
+        stage_files(app, ticket),
     );
     Some(Planning {
         flow,
         check,
         runs: agents.map(|a| a.runs).unwrap_or_default(),
-        files: match files {
+        files,
+    })
+}
+
+/// What each stage run committed (`files.stages`): the one repo's; with several repos (tuq 122) every repo's, named
+/// from the room's root ([`repos_vm::stage_files_across`]). Unread, none.
+async fn stage_files(app: &App, ticket: &Ticket) -> StageFiles {
+    let key = ticket.key.to_string();
+    let ask = |repo: Option<String>| {
+        app.service
+            .send(Request::FilesStages(otaq_core::protocol::KeyRepoParams {
+                repo,
+                key: key.clone(),
+            }))
+    };
+    if !repos_vm::several(ticket) {
+        return match ask(None).await {
             Ok(Reply::StageFiles(files)) => *files,
             _ => StageFiles::default(),
-        },
-    })
+        };
+    }
+    let mut each = Vec::new();
+    for repo in &ticket.repos {
+        if let Ok(Reply::StageFiles(files)) = ask(Some(repo.repo.clone())).await {
+            each.push((repo.name.clone(), *files));
+        }
+    }
+    repos_vm::stage_files_across(each)
 }
 
 /// The open ticket.

@@ -25,7 +25,11 @@ provider: string | null,
 /**
  * "gh: logged in"
  */
-login: string | null, branch_label: string, branch: string, branch_locked: boolean, branch_hint: PrBranchHint, 
+login: string | null, 
+/**
+ * "Branch", or with PRs in several repos "Branch in backend and frontend": one name for the branch in each.
+ */
+branch_label: string, branch: string, branch_locked: boolean, branch_hint: PrBranchHint, 
 /**
  * The name check the page asks for after the debounce names this edit.
  */

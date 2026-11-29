@@ -467,7 +467,12 @@ pub async fn picked(app: &App, params: PickedParams) -> Result<PickedLoad, Reque
             })),
     );
     let tab = tab?;
+    // Several repos: the back link names every repo's base ("main and develop"), never only the first repo's.
+    let repos = project_repos(app, &params.project).await.unwrap_or_default();
     let base_branch = match base {
+        Ok(Reply::ProjectTree(_)) if repos_vm::several_in_project(&repos) => {
+            repos_vm::project_bases_short(&repos)
+        }
         Ok(Reply::ProjectTree(tree)) => tree.source.base_branch,
         Ok(other) => return Err(unexpected("files.project_tree", &other)),
         Err(e) => {
@@ -515,6 +520,7 @@ async fn owner_facts(
         tickets: &tickets,
         visible: None,
         project_base: None,
+        repo_bases: &[],
         now_ms: otaq_core::store::now_ms(),
         dev_budget: None,
         folded: &[],

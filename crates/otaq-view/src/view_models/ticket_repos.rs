@@ -464,6 +464,38 @@ pub fn card_count(ticket: &Ticket) -> Option<String> {
 
 // ---- Paths across repos ----
 
+/// What each stage run committed in every repo of a several-repo ticket (`files.stages` per repo, tuq 122), as one list:
+/// a run's files from every repo it committed in, each named from the room's root (`backend/docs/spec.md`), runs in
+/// the order they started. `each` is each repo's name and its stage files.
+pub fn stage_files_across(
+    each: Vec<(String, otaq_core::board::stage_files::StageFiles)>,
+) -> otaq_core::board::stage_files::StageFiles {
+    let mut runs: Vec<otaq_core::board::stage_files::RunFiles> = Vec::new();
+    for (name, files) in each {
+        for run in files.runs {
+            let named = run
+                .files
+                .into_iter()
+                .map(|f| otaq_core::board::stage_files::StageFile {
+                    path: in_repo(&name, &f.path),
+                    ..f
+                });
+            match runs
+                .iter_mut()
+                .find(|r| r.stage == run.stage && r.started_at == run.started_at)
+            {
+                Some(same) => same.files.extend(named),
+                None => runs.push(otaq_core::board::stage_files::RunFiles {
+                    files: named.collect(),
+                    ..run
+                }),
+            }
+        }
+    }
+    runs.sort_by_key(|r| r.started_at);
+    otaq_core::board::stage_files::StageFiles { runs }
+}
+
 /// `backend/src/users.ts`: a file of repo `name` as a several-repo ticket's Changes tab names it; `backend` for the
 /// repo's top.
 pub fn in_repo(name: &str, path: &str) -> String {
@@ -1006,6 +1038,18 @@ pub fn project_bases_short(repos: &[RepoInfo]) -> String {
     )
 }
 
+/// Each repo's own base in a several-repo project, by repo id (137): what the cards compare each ticket repo's base
+/// with ([`crate::view_models::card::CardExtras::project_bases`]). Empty for one repo.
+pub fn repo_bases(repos: &[RepoInfo]) -> Vec<(String, String)> {
+    match repos.len() {
+        0 | 1 => Vec::new(),
+        _ => repos
+            .iter()
+            .map(|r| (r.id.clone(), r.base_branch.clone()))
+            .collect(),
+    }
+}
+
 /// The base a project's repos share, if they do (always for one repo).
 pub fn project_one_base(repos: &[RepoInfo]) -> Option<&str> {
     match by_base(
@@ -1077,6 +1121,58 @@ mod tests {
 
     use super::*;
     use crate::view_models::card_fixtures::ticket;
+
+    /// tuq 122: a planning check reads what each stage committed in every repo, named from the room's root, one run
+    /// once however many repos it committed in.
+    #[test]
+    fn stage_files_of_every_repo_make_one_list() {
+        use otaq_core::board::stage_files::{RunFiles, StageFile, StageFiles};
+        let run = |stage: &str, at: i64, paths: &[&str]| RunFiles {
+            stage: stage.into(),
+            started_at: at,
+            files: paths
+                .iter()
+                .map(|p| StageFile {
+                    path: (*p).into(),
+                    status: FileStatus::Added,
+                })
+                .collect(),
+        };
+        let all = stage_files_across(vec![
+            (
+                "backend".into(),
+                StageFiles {
+                    runs: vec![
+                        run("spec", 10, &["docs/spec.md"]),
+                        run("dev", 30, &["api.rs"]),
+                    ],
+                },
+            ),
+            (
+                "frontend".into(),
+                StageFiles {
+                    runs: vec![run("spec", 10, &["docs/ui.md"])],
+                },
+            ),
+        ]);
+        let shown: Vec<(&str, Vec<&str>)> = all
+            .runs
+            .iter()
+            .map(|r| {
+                (
+                    r.stage.as_str(),
+                    r.files.iter().map(|f| f.path.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("spec", vec!["backend/docs/spec.md", "frontend/docs/ui.md"]),
+                ("dev", vec!["backend/api.rs"]),
+            ]
+        );
+    }
 
     fn info(id: &str, name: &str, base: &str, worktree: &str) -> TicketRepoInfo {
         TicketRepoInfo {

@@ -85,6 +85,39 @@ pub struct MergeCheckNote {
 }
 
 impl MergeCheckNote {
+    /// A several-repo ticket's line (137: each repo has its own Merge check): `checks` are the repos the merge goes to,
+    /// each with its command. "Runs `npm test` in backend and `cargo test` in frontend first when a target has moved."
+    /// A repo without one is named after it, with the link: "… No merge check in docs · set one in project settings".
+    /// None at all reads as one repo without one.
+    pub fn of_repos(project: &str, checks: &[(&str, Option<&str>)]) -> Self {
+        let set: Vec<(&str, &str)> = checks
+            .iter()
+            .filter_map(|(repo, c)| Some((*repo, c.map(str::trim).filter(|c| !c.is_empty())?)))
+            .collect();
+        if set.is_empty() {
+            return Self::of(project, None, "");
+        }
+        let without: Vec<&str> = checks
+            .iter()
+            .map(|(repo, _)| *repo)
+            .filter(|repo| !set.iter().any(|(r, _)| r == repo))
+            .collect();
+        let mut text = ap::merge_checks_run_first(&set);
+        let link = (!without.is_empty()).then(|| {
+            text.push_str(&format!(
+                " {} in {} \u{b7} ",
+                ap::NO_MERGE_CHECK,
+                crate::view_models::agent_tools_page::and_list(&without)
+            ));
+            ap::SET_ONE_IN_PROJECT_SETTINGS.to_owned()
+        });
+        Self {
+            text,
+            link,
+            project: project.to_owned(),
+        }
+    }
+
     pub fn of(project: &str, command: Option<&str>, target: &str) -> Self {
         match command.map(str::trim).filter(|c| !c.is_empty()) {
             Some(command) => Self {
@@ -208,6 +241,9 @@ pub struct ApproveFacts<'a> {
     pub repo: &'a str,
     /// The project's own base branch (a ticket on another one shows it locked).
     pub project_base: &'a str,
+    /// With several repos (137): each of the project's repos, with its own base in the project and its own Merge
+    /// check, which the lock and the Merge check's line read repo by repo. Empty for one repo (or unread).
+    pub repos: &'a [ApproveRepo<'a>],
     pub check: &'a ApproveCheck,
     pub menu: ApproveMenu,
     /// The project's Merge check command (d0120), `None` when it has none.
@@ -222,6 +258,18 @@ pub struct ApproveFacts<'a> {
     pub asks_in: Option<&'a str>,
     /// Now, for how long a running hook has run.
     pub now_ms: i64,
+}
+
+/// One of a several-repo project's repos, as the Approve dialog reads it ([`ApproveFacts::repos`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApproveRepo<'a> {
+    /// The repo's id (`ProjectInfo.repos`, `Ticket.repos`).
+    pub id: &'a str,
+    pub name: &'a str,
+    /// Its base branch in the project.
+    pub base: &'a str,
+    /// Its own Merge check (`settings_in_repo(..).merge_check()`), `None` when it has none.
+    pub merge_check: Option<&'a str>,
 }
 
 /// The message's writer waits for permission (its tool asks before a command): the dialog says so and offers its
@@ -308,6 +356,66 @@ fn shown_targets(f: &ApproveFacts) -> String {
     otaq_core::board::merge::targets_line(&pairs)
 }
 
+/// The repos a several-repo ticket's merge goes to: the ones it changed, as the board read them, else every repo not
+/// landed.
+fn merged_repos<'a>(f: &ApproveFacts<'a>) -> Vec<&'a otaq_core::board::tickets::TicketRepoInfo> {
+    let read = as_read(f);
+    let changed = read.repos.iter().any(|r| r.changed);
+    read.repos
+        .iter()
+        .filter(|r| if changed { r.changed } else { !r.landed })
+        .collect()
+}
+
+/// Whether a several-repo ticket merges off its project's bases: a repo it merges into a branch other than that repo's
+/// own base in the project ("frontend on release/2.3"), each repo against its own. Unread repos fall back to the base
+/// the project's repos share, if any.
+fn several_off_base(f: &ApproveFacts, target: &str) -> bool {
+    if f.repos.is_empty() {
+        return !f.project_base.is_empty() && target != f.project_base;
+    }
+    merged_repos(f).iter().any(|r| {
+        f.repos
+            .iter()
+            .find(|p| p.id == r.repo)
+            .is_some_and(|p| r.base.branch() != p.base)
+    })
+}
+
+/// The Merge check's line: one repo's command, or each repo the merge goes to with its own (137).
+fn merge_check_note(f: &ApproveFacts) -> MergeCheckNote {
+    let project = f.ticket.key.project.to_string();
+    if f.ticket.repos.len() < 2 || f.repos.is_empty() {
+        return MergeCheckNote::of(&project, f.merge_check, f.target);
+    }
+    let checks: Vec<(&str, Option<&str>)> = merged_repos(f)
+        .iter()
+        .map(|r| {
+            let check = f
+                .repos
+                .iter()
+                .find(|p| p.id == r.repo)
+                .and_then(|p| p.merge_check);
+            (r.name.as_str(), check)
+        })
+        .collect();
+    MergeCheckNote::of_repos(&project, &checks)
+}
+
+/// Whether the merge runs a Merge check: one repo's, or any repo's the merge goes to.
+fn runs_merge_check(f: &ApproveFacts) -> bool {
+    if f.ticket.repos.len() < 2 || f.repos.is_empty() {
+        return f.merge_check.is_some_and(|c| !c.trim().is_empty());
+    }
+    merged_repos(f).iter().any(|r| {
+        f.repos
+            .iter()
+            .find(|p| p.id == r.repo)
+            .and_then(|p| p.merge_check)
+            .is_some_and(|c| !c.trim().is_empty())
+    })
+}
+
 fn merge_lead(f: &ApproveFacts) -> String {
     let ticket = f.ticket;
     if ticket.repos.len() < 2 {
@@ -338,11 +446,12 @@ pub fn approve_view(f: ApproveFacts) -> ApproveView {
     let other_base = if ticket.repos.len() < 2 {
         f.target != f.project_base
     } else {
-        // Several repos: against the base the project's repos share; none when theirs differ.
-        !f.project_base.is_empty() && target != f.project_base
+        // Several repos: each repo it merges into against that repo's own base in the project.
+        several_off_base(&f, &target)
     };
     let merging = merging_view(&f);
     let lead = merge_lead(&f);
+    let merge_check = merge_check_note(&f);
     ApproveView {
         key: ticket.key.to_string(),
         menu: f.menu,
@@ -385,11 +494,7 @@ pub fn approve_view(f: ApproveFacts) -> ApproveView {
                     t = if ticket.repos.len() < 2 { f.target } else { with }
                 )
             }),
-            merge_check: MergeCheckNote::of(
-                &ticket.key.project.to_string(),
-                f.merge_check,
-                f.target,
-            ),
+            merge_check,
             manual_checks: crate::view_models::manual_checks::not_ticked(f.manual_unticked),
             merge: if other_base {
                 format!("Merge into {target}")
@@ -407,7 +512,7 @@ pub fn approve_view(f: ApproveFacts) -> ApproveView {
 /// *Local merge · merging*: its steps, the one git is really on and the hook that runs.
 fn merging_view(f: &ApproveFacts) -> MergingView {
     let ticket = f.ticket;
-    let check = f.merge_check.is_some_and(|c| !c.trim().is_empty());
+    let check = runs_merge_check(f);
     let progress = ticket
         .flags
         .git
@@ -1083,6 +1188,117 @@ mod tests {
         ticket("SHOP-18", "Checkout API", Status::WaitingForYou)
     }
 
+    /// 137: with several repos the lock compares each repo the merge goes to with that repo's own base in the project,
+    /// even when the repos' bases differ (no shared base), and the Merge check's line names each repo's own check.
+    #[test]
+    fn several_repos_lock_and_merge_check_are_per_repo() {
+        let mut t = crate::view_models::card_fixtures::in_two_repos(review_ticket());
+        for r in &mut t.repos {
+            r.changed = true;
+        }
+        let all = vec![t.clone()];
+        let project = [
+            ApproveRepo {
+                id: "r1",
+                name: "backend",
+                base: "main",
+                merge_check: Some("cargo test"),
+            },
+            ApproveRepo {
+                id: "r2",
+                name: "frontend",
+                base: "develop",
+                merge_check: None,
+            },
+        ];
+        let target = "main in backend, develop in frontend";
+        let on_own = approve_view(ApproveFacts {
+            project_base: "",
+            repos: &project,
+            ..facts(&t, &all, target, &ApproveCheck::Unchanged)
+        });
+        assert!(!on_own.confirm.locked, "each repo on its own base");
+        assert_eq!(on_own.confirm.merge, "Merge");
+        assert_eq!(
+            on_own.confirm.merge_check,
+            MergeCheckNote {
+                text: "Runs `cargo test` in backend first when a target has moved. No merge check in frontend \u{b7} "
+                    .into(),
+                link: Some("set one in project settings".into()),
+                project: "SHOP".into(),
+            }
+        );
+        assert!(
+            on_own
+                .merging
+                .steps
+                .iter()
+                .any(|s| s == "Run the merge check"),
+            "{:?}",
+            on_own.merging.steps
+        );
+
+        // frontend on release/2.3: locked though the project's repos share no base.
+        let mut hotfix = t.clone();
+        hotfix.repos[1].base = otaq_core::board::tickets::Base::Branch("release/2.3".into());
+        let all = vec![hotfix.clone()];
+        let locked = approve_view(ApproveFacts {
+            project_base: "",
+            repos: &project,
+            ..facts(
+                &hotfix,
+                &all,
+                "main in backend, release/2.3 in frontend",
+                &ApproveCheck::Unchanged,
+            )
+        });
+        assert!(locked.confirm.locked);
+        assert_eq!(
+            locked.confirm.merge,
+            "Merge into main in backend, release/2.3 in frontend"
+        );
+
+        // Both with a check; none at all reads as today's one line.
+        let both = [
+            ApproveRepo {
+                merge_check: Some("npm test"),
+                ..project[1]
+            },
+            project[0],
+        ];
+        let all = vec![t.clone()];
+        assert_eq!(
+            approve_view(ApproveFacts {
+                repos: &both,
+                ..facts(&t, &all, target, &ApproveCheck::Unchanged)
+            })
+            .confirm
+            .merge_check
+            .text,
+            "Runs `cargo test` in backend and `npm test` in frontend first when a target has moved."
+        );
+        let none = [
+            ApproveRepo {
+                merge_check: None,
+                ..project[0]
+            },
+            project[1],
+        ];
+        assert_eq!(
+            approve_view(ApproveFacts {
+                repos: &none,
+                ..facts(&t, &all, target, &ApproveCheck::Unchanged)
+            })
+            .confirm
+            .merge_check,
+            MergeCheckNote {
+                text: "No merge check \u{b7} ".into(),
+                link: Some("set one in project settings".into()),
+                project: "SHOP".into(),
+            }
+        );
+    }
+
     #[test]
     fn a_failed_git_step_reads_as_its_step_and_gits_last_word() {
         let raw = "git commit --quiet --allow-empty -F /var/folders/63/h8cy/T/.tmpW7HFC2 failed (exit 128): Author \
@@ -1143,6 +1359,7 @@ mod tests {
             edited: None,
             repo: "/nowhere/code/shop-web",
             project_base: "main",
+            repos: &[],
             check,
             menu: approve_menu(
                 t,

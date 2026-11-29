@@ -141,9 +141,7 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
         tickets(app, &project),
         app.service.send(Request::TicketMergeProposal(k())),
         app.service.send(Request::TicketApproveCheck(k())),
-        app.service.send(Request::ProjectPrProvider(ProjectParams {
-            project: project.clone(),
-        })),
+        app.service.send(Request::TicketPrProvider(k())),
         app.service.send(Request::ProjectList),
         app.service.send(Request::ProjectSettingsGet(ProjectParams {
             project: project.clone(),
@@ -177,11 +175,33 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
                 .to_owned(),
         ),
     });
-    // The Merge check the merge would run (d0120); unread, the dialog says there is none.
-    let merge_check = match settings {
-        Ok(Reply::ProjectSettings(reply)) => reply.settings.merge_check().map(str::to_owned),
-        _ => None,
+    // The Merge check the merge would run (d0120); unread, the dialog says there is none. With several repos each
+    // repo's own (137), beside its base in the project, which the lock compares the ticket's base there with.
+    let (merge_check, repo_checks) = match settings {
+        Ok(Reply::ProjectSettings(reply)) => (
+            reply.settings.merge_check().map(str::to_owned),
+            reply
+                .repos
+                .iter()
+                .map(|r| {
+                    (
+                        r.repo.clone(),
+                        r.settings.merge_check().map(str::to_owned),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ),
+        _ => (None, Vec::new()),
     };
+    let repos: Vec<page::ApproveRepo> = repo_checks
+        .iter()
+        .map(|(repo, check)| page::ApproveRepo {
+            id: &repo.id,
+            name: &repo.name,
+            base: &repo.base_branch,
+            merge_check: check.as_deref(),
+        })
+        .collect();
     Ok(page::approve_view(ApproveFacts {
         ticket: &ticket,
         tickets: &all,
@@ -190,6 +210,7 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
         edited: proposal.edited.as_deref(),
         repo: &repo,
         project_base: &project_base,
+        repos: &repos,
         check: &check,
         menu: board_page::approve_menu(
             &ticket,
@@ -221,10 +242,8 @@ pub(super) async fn approve_menu_of(app: &App, ticket: &Ticket) -> Option<board_
     };
     let (all, proposal, provider, flow) = tokio::join!(
         tickets(app, &project),
-        app.service.send(Request::TicketMergeProposal(k)),
-        app.service.send(Request::ProjectPrProvider(ProjectParams {
-            project: project.clone(),
-        })),
+        app.service.send(Request::TicketMergeProposal(k.clone())),
+        app.service.send(Request::TicketPrProvider(k)),
         super::board::flow(app, &project),
     );
     let Ok(Reply::MergeProposal(proposal)) = proposal else {
