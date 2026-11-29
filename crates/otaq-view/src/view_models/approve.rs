@@ -5,12 +5,12 @@
 //! here pushes, and no state offers to stash or discard.
 
 use otaq_core::board::merge_into::{can_be_merged_in, can_take};
-use otaq_core::board::review::{ApproveCheck, changed_message};
+use otaq_core::board::review::{ApproveCheck, changed_message, changed_message_in};
 use otaq_core::board::tickets::Ticket;
 use otaq_core::domain::{GitOperation, GitProgress, Status, TicketKey};
 use otaq_core::flow::{Delivers, Flow};
 use otaq_core::pr::provider::PrProvider;
-use otaq_core::review::merge_into::{MergeIntoOutcome, conflict_message};
+use otaq_core::review::merge_into::{MergeIntoOutcome, conflict_message, conflict_message_in};
 use otaq_core::review::{LocalMergeOutcome, MergedRepo};
 
 /// One choice in the Approve menu ("1 Local merge", "2 Open PR on GitHub").
@@ -383,12 +383,17 @@ pub enum MergeIntoView {
 
 pub fn merge_into_view(key: &TicketKey, outcome: &MergeIntoOutcome) -> MergeIntoView {
     match outcome {
-        MergeIntoOutcome::Merged { into, .. } => MergeIntoView::Merged {
-            title: format!("{key} merged into {}", into.key),
-            text: format!("{} is back in review with the combined diff", into.key),
-        },
+        MergeIntoOutcome::Merged { into, .. } | MergeIntoOutcome::MergedInRepos { into, .. } => {
+            MergeIntoView::Merged {
+                title: format!("{key} merged into {}", into.key),
+                text: format!("{} is back in review with the combined diff", into.key),
+            }
+        }
         MergeIntoOutcome::Conflict { into, files } => MergeIntoView::Refused {
             message: conflict_message(key, into, files),
+        },
+        MergeIntoOutcome::ConflictInRepos { into, repos } => MergeIntoView::Refused {
+            message: conflict_message_in(key, into, repos),
         },
         MergeIntoOutcome::RefusedUncommitted { message, .. } => MergeIntoView::Refused {
             message: format!("{message}: nothing was merged"),
@@ -548,6 +553,9 @@ pub enum MergeView {
         files: Vec<String>,
         /// The reviewed head: the new commits' diff starts there.
         reviewed: String,
+        /// With several repos (tuq 122): each changed repo's name and reviewed head, its files named from the repo
+        /// (`frontend/Header.tsx`); [`Self::Changed::reviewed`] is empty then.
+        reviewed_in: Vec<(String, String)>,
     },
 }
 
@@ -717,6 +725,7 @@ pub fn changed_view(key: &TicketKey, check: &ApproveCheck) -> MergeView {
             commits: Vec::new(),
             files: Vec::new(),
             reviewed: String::new(),
+            reviewed_in: Vec::new(),
         },
         ApproveCheck::Changed {
             new_commits,
@@ -731,6 +740,29 @@ pub fn changed_view(key: &TicketKey, check: &ApproveCheck) -> MergeView {
                 .map(|c| (short(&c.sha), c.subject.clone()))
                 .collect(),
             files: files.iter().map(|f| f.path.clone()).collect(),
+            reviewed_in: Vec::new(),
+        },
+        // Each repo's commits and files, named by their repo (tuq 122): "frontend · Header avatar",
+        // `frontend/Header.tsx`.
+        ApproveCheck::ChangedIn { repos } => MergeView::Changed {
+            title: changed_message_in(&key.to_string(), repos),
+            commits: repos
+                .iter()
+                .flat_map(|r| {
+                    r.new_commits
+                        .iter()
+                        .map(|c| (short(&c.sha), format!("{} \u{b7} {}", r.name, c.subject)))
+                })
+                .collect(),
+            files: repos
+                .iter()
+                .flat_map(|r| r.files.iter().map(|f| format!("{}/{}", r.name, f.path)))
+                .collect(),
+            reviewed: String::new(),
+            reviewed_in: repos
+                .iter()
+                .map(|r| (r.name.clone(), r.reviewed.clone()))
+                .collect(),
         },
     }
 }
@@ -955,6 +987,72 @@ mod tests {
             merge_into_view(&shop20.key, &conflict),
             MergeIntoView::Refused {
                 message: "SHOP-20 conflicts with SHOP-18 in lib.ts: nothing was merged. SHOP-20 stays where it was."
+                    .into()
+            }
+        );
+    }
+
+    /// Several repos (tuq 122): the change since review names the repos that changed, each commit and file under its
+    /// repo, with each repo's reviewed head for its files' lines; a merge into another ticket's conflict names each
+    /// repo's files.
+    #[test]
+    fn a_several_repo_change_and_conflict_name_their_repos() {
+        use otaq_core::board::review::{NewCommit, RepoChanged};
+        use otaq_core::git::diff::{ChangedFile, FileStatus};
+        let key: TicketKey = "SHOP-40".parse().unwrap();
+        let file = ChangedFile {
+            status: FileStatus::Modified,
+            path: "Header.tsx".into(),
+            old_path: None,
+            added: 1,
+            removed: 1,
+            binary: false,
+            size: None,
+            old_size: None,
+            similarity: None,
+        };
+        let check = ApproveCheck::ChangedIn {
+            repos: vec![RepoChanged {
+                repo: "r2".into(),
+                name: "frontend".into(),
+                new_commits: vec![NewCommit {
+                    sha: "4fa97d6aa".into(),
+                    subject: "Smaller avatar".into(),
+                }],
+                files: vec![file],
+                reviewed: "1234567".into(),
+                head: "4fa97d6aa".into(),
+            }],
+        };
+        assert_eq!(
+            changed_view(&key, &check),
+            MergeView::Changed {
+                title: "SHOP-40 changed since you reviewed it \u{b7} 1 new commit in frontend"
+                    .into(),
+                commits: vec![("4fa97d6".into(), "frontend \u{b7} Smaller avatar".into())],
+                files: vec!["frontend/Header.tsx".into()],
+                reviewed: String::new(),
+                reviewed_in: vec![("frontend".into(), "1234567".into())],
+            }
+        );
+        let conflict = MergeIntoOutcome::ConflictInRepos {
+            into: "SHOP-41".parse().unwrap(),
+            repos: vec![
+                otaq_core::review::merge_into::RepoConflict {
+                    repo: "backend".into(),
+                    files: vec!["lib.rs".into()],
+                },
+                otaq_core::review::merge_into::RepoConflict {
+                    repo: "frontend".into(),
+                    files: vec!["a.ts".into(), "b.ts".into()],
+                },
+            ],
+        };
+        assert_eq!(
+            merge_into_view(&key, &conflict),
+            MergeIntoView::Refused {
+                message: "SHOP-40 conflicts with SHOP-41 in backend (lib.rs) and frontend (a.ts, b.ts): nothing was \
+                          merged. SHOP-40 stays where it was."
                     .into()
             }
         );

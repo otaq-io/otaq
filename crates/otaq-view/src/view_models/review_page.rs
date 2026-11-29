@@ -138,9 +138,20 @@ pub struct ChangedView {
     /// The files the new commits changed; their lines come from `diff.file` with `since: reviewed`.
     pub files: Vec<String>,
     pub reviewed: String,
+    /// A ticket with several repos (tuq 122): each changed repo's reviewed head, its files named from it
+    /// (`frontend/Header.tsx`), for `diff.file`'s `since` in that repo; empty for one repo.
+    pub reviewed_in: Vec<RepoReviewed>,
     pub note: &'static str,
     pub anyway: &'static str,
     pub send_back: &'static str,
+}
+
+/// One repo's reviewed head in [`ChangedView::reviewed_in`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "ReviewRepoReviewed")]
+pub struct RepoReviewed {
+    pub repo: String,
+    pub reviewed: String,
 }
 
 pub fn changed_view(key: &TicketKey, check: &ApproveCheck) -> Option<ChangedView> {
@@ -150,6 +161,7 @@ pub fn changed_view(key: &TicketKey, check: &ApproveCheck) -> Option<ChangedView
             commits,
             files,
             reviewed,
+            reviewed_in,
         } if !title.is_empty() => Some(ChangedView {
             title,
             commits: commits
@@ -158,6 +170,10 @@ pub fn changed_view(key: &TicketKey, check: &ApproveCheck) -> Option<ChangedView
                 .collect(),
             files,
             reviewed,
+            reviewed_in: reviewed_in
+                .into_iter()
+                .map(|(repo, reviewed)| RepoReviewed { repo, reviewed })
+                .collect(),
             note: "Only the new commits are shown. Approve anyway merges them too.",
             anyway: "Approve anyway",
             send_back: crate::view_models::sheet_actions::SEND_BACK,
