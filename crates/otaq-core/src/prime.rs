@@ -2068,41 +2068,30 @@ mod tests {
     /// in one of them, names each repo's base and the other repo's branch; a one-repo ticket's line is as always.
     #[test]
     fn the_first_line_names_each_repos_base_and_branch() {
+        let b40 = naming::branch("SHOP-40");
+        let b40_2 = format!("{b40}-2");
         let two = render(&context(started_in(&[
-            ("backend", "main", "otaq/SHOP-40"),
-            ("frontend", "develop", "otaq/SHOP-40-2"),
+            ("backend", "main", b40.as_str()),
+            ("frontend", "develop", b40_2.as_str()),
         ])));
         let first = two.lines().nth(2).expect("the first line");
         assert_eq!(
             first,
             format!(
-                "You are the agent for {} ticket SHOP-40, working in its own worktree on branch `otaq/SHOP-40` \
-                 (frontend: `otaq/SHOP-40-2`). It merges backend into `main`, frontend into `develop` once the user \
-                 approves it.",
+                "You are the agent for {} ticket SHOP-40, working in its own worktree on branch `{b40}` (frontend: \
+                 `{b40_2}`). It merges backend into `main`, frontend into `develop` once the user approves it.",
                 naming::PRODUCT_NAME
             )
         );
+        let same_line =
+            format!("on branch `{b40}`. It merges into `main` once the user approves it.");
         let same = render(&context(started_in(&[
-            ("backend", "main", "otaq/SHOP-40"),
-            ("frontend", "main", "otaq/SHOP-40"),
+            ("backend", "main", b40.as_str()),
+            ("frontend", "main", b40.as_str()),
         ])));
-        assert!(
-            same.contains(
-                "on branch `otaq/SHOP-40`. It merges into `main` once the user approves it."
-            ),
-            "{same}"
-        );
-        let one = render(&context(started_in(&[(
-            "shop-web",
-            "main",
-            "otaq/SHOP-40",
-        )])));
-        assert!(
-            one.contains(
-                "on branch `otaq/SHOP-40`. It merges into `main` once the user approves it."
-            ),
-            "{one}"
-        );
+        assert!(same.contains(&same_line), "{same}");
+        let one = render(&context(started_in(&[("shop-web", "main", b40.as_str())])));
+        assert!(one.contains(&same_line), "{one}");
     }
 
     /// fixes-before-0-3, piece 1: a Codex session's file is its own, in the temporary folder, named safely.

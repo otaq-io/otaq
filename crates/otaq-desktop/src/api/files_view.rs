@@ -225,8 +225,13 @@ async fn several_view(
             }))
             .await
             .and_then(|r| match r {
+                // The repos are the rows at the top; the header names every repo's base ("main and develop"), not the
+                // home's (else the first repo's) alone.
                 Reply::ProjectTree(t) => Ok(vm::page(
-                    &t.source,
+                    &otaq_core::board::project_files::ProjectSource {
+                        base_branch: repos_vm::project_bases_short(repos),
+                        ..t.source.clone()
+                    },
                     None,
                     Filter::All,
                     repos_vm::project_top_rows(repos),

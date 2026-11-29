@@ -2228,7 +2228,7 @@ mod tests {
         let mut t = ticket("SHOP-9", "Cache previews", Status::Backlog);
         t.priority = "P2".parse().unwrap();
         t.body = "More steps".into();
-        let update = |t: &Ticket, change: &WhatChanged| match undo_request(&t, change, None) {
+        let update = |t: &Ticket, change: &WhatChanged| match undo_request(t, change, None) {
             Some(Request::TicketUpdate(p)) => {
                 assert_eq!(p.key, "SHOP-9");
                 p.update

@@ -561,7 +561,7 @@ mod tests {
     #[test]
     fn the_branch_label_names_every_repo_its_one_name_goes_to() {
         let t = shop18();
-        let mut d = PrDialog::opening(&t, "/otaq:open-pr", None);
+        let mut d = PrDialog::opening(&t, otaq_core::own_skill!("open-pr"), None);
         assert_eq!(d.branch_label(), "Branch");
         let mut several = view(FlowState::Proposed, false);
         several.branch_repos = vec!["backend".into(), "frontend".into()];

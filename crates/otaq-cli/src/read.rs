@@ -854,6 +854,60 @@ mod tests {
         }
     }
 
+    /// Several repos (tuq 122, 137): `otaq ticket show` names each repo's base and branch where they differ, the one
+    /// they share otherwise; a one-repo ticket reads as always.
+    #[test]
+    fn show_names_each_repos_base_and_branch() {
+        use otaq_core::board::tickets::{Base, TicketRepoInfo};
+        let flow = otaq_core::flow::default_flow();
+        let b40 = otaq_core::naming::branch("SHOP-40");
+        let b40_2 = format!("{b40}-2");
+        let b41 = otaq_core::naming::branch("SHOP-41");
+        let line = |t: &Ticket, start: &str| {
+            show_text(t, &[], None, None, &flow)
+                .lines()
+                .find(|l| l.starts_with(start))
+                .map(str::to_owned)
+        };
+        let mut t = ticket(
+            "SHOP-40",
+            Status::Working,
+            Place::of(Status::Working, None, None),
+        );
+        let repo = |name: &str, base: &str, branch: &str| TicketRepoInfo {
+            repo: format!("id-{name}"),
+            name: name.into(),
+            base: Base::Branch(base.into()),
+            branch: Some(branch.into()),
+            ..Default::default()
+        };
+        t.repos = vec![
+            repo("backend", "main", &b40),
+            repo("frontend", "develop", &b40_2),
+        ];
+        assert_eq!(
+            line(&t, "Base:").as_deref(),
+            Some("Base:        main in backend, develop in frontend")
+        );
+        assert_eq!(
+            line(&t, "Branch:"),
+            Some(format!(
+                "Branch:      {b40} in backend, {b40_2} in frontend"
+            ))
+        );
+        t.repos[1] = repo("frontend", "main", &b40);
+        assert_eq!(line(&t, "Base:").as_deref(), Some("Base:        main"));
+        assert_eq!(line(&t, "Branch:"), Some(format!("Branch:      {b40}")));
+        let mut one = ticket(
+            "SHOP-41",
+            Status::Working,
+            Place::of(Status::Working, None, None),
+        );
+        one.repos[0].branch = Some(b41.clone());
+        assert_eq!(line(&one, "Base:").as_deref(), Some("Base:        main"));
+        assert_eq!(line(&one, "Branch:"), Some(format!("Branch:      {b41}")));
+    }
+
     fn filter(text: &str) -> StatusFilter {
         StatusFilter::parse(text, &otaq_core::flow::default_flow()).unwrap()
     }
