@@ -596,7 +596,7 @@ pub async fn undo(app: &App, params: UndoParams) -> Result<(), RequestError> {
                 params.ticket
             )));
         }
-        let request = vm::undo_request(&ticket.key, &change.change, choices.as_ref())
+        let request = vm::undo_request(&ticket, &change.change, choices.as_ref())
             .ok_or_else(|| RequestError::plain("There is nothing to put back"))?;
         app.service.send(request).await?;
         app.service

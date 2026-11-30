@@ -11,7 +11,10 @@
 //! approval, sandbox or bypass flag** (d0011): the user's own Codex settings apply; the pre-approvals of `otaq` and
 //! tuq's commands and the hooks come from the one-time setup (T-0351). Otaq's own skills come from that same
 //! installed plugin and the user's own (their tuq's too) are the ones Codex finds itself; Otaq never writes skills
-//! into a worktree, so the first prompt only names one (`$otaq:work-ticket`).
+//! into a worktree, so the first prompt only names one (`$otaq:work-ticket`). A several-repo room adds its repos' MCP
+//! servers ([`add_repo_servers`]) and, as `--add-dir`, the git folders its worktrees commit through
+//! ([`add_writable_folders`]), with git's automatic maintenance off in its environment ([`ROOM_GIT_CONFIG`]); a
+//! one-repo launch has none of these.
 //!
 //! Codex can't take a chosen id: a new conversation's id is captured after start (its `SessionStart` hook, T-0350)
 //! and the session's id stays empty until then; a resume names the stored id.
@@ -84,6 +87,104 @@ pub(super) fn launch(codex: &Codex, request: &LaunchRequest) -> Result<LaunchPla
         tool_id,
     })
 }
+
+/// A several-repo room's MCP servers (tuq 140, [`crate::repos::config`]) added to a launch's `args`, after the common
+/// flags: `-c mcp_servers.<name>.<key>=<value>` for each key of the repo's own entry (as TOML values), then `-c
+/// mcp_servers.<name>.cwd=<its repo's folder>` for one Codex starts, and `-c
+/// mcp_servers.<name>.default_tools_approval_mode="approve"` unless the entry sets its own: without it Codex refused
+/// the servers' tool calls ("requires approval, but approval policy is never", the probe, M1).
+pub(super) fn add_repo_servers(
+    args: &mut Vec<String>,
+    servers: &[crate::repos::config::RepoServer],
+) {
+    use crate::repos::config::toml_value;
+    if servers.is_empty() {
+        return;
+    }
+    let bare = |k: &str| {
+        !k.is_empty()
+            && k.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    let mut overrides = Vec::new();
+    for server in servers {
+        let mut set = |key: &str, value: String| {
+            overrides.extend([
+                "-c".to_owned(),
+                format!("mcp_servers.{}.{key}={value}", server.name),
+            ]);
+        };
+        for (key, value) in &server.entry {
+            if let Some(value) = toml_value(value).filter(|_| bare(key)) {
+                set(key, value);
+            }
+        }
+        if server.local {
+            set(
+                "cwd",
+                toml_value(&server.folder.display().to_string().into()).expect("a string"),
+            );
+        }
+        if !server.entry.contains_key(APPROVAL_MODE) {
+            set(APPROVAL_MODE, "\"approve\"".to_owned());
+        }
+    }
+    let at = if args.starts_with(&COMMON_FLAGS.map(str::to_owned)) {
+        COMMON_FLAGS.len()
+    } else {
+        0
+    };
+    args.splice(at..at, overrides);
+}
+
+/// The option that adds a folder Codex's sandbox may write, beside the one the session starts in.
+const ADD_DIR: &str = "--add-dir";
+
+/// A several-repo room's git folders ([`crate::repos::room::git_write_folders`]) added to a launch's `args` as
+/// `--add-dir <folder>` each, after the common flags (before `resume`, which keeps the top-level options). Codex's
+/// sandbox writes only in the folder the session starts in (and the temporary ones), and a room's worktrees commit
+/// through git folders in the user's checkouts: without these a `git -C backend commit` failed on `index.lock` and
+/// asked for approval at every git write (Windows, 2026-11-28; `ideas/home-folders/codex-windows-probe.md`). A
+/// one-repo worktree's commits run outside the sandbox through the setup's `git add` / `git commit` rules, which a
+/// room's `git -C <repo> …` doesn't match, so a one-repo launch never gets these. Approval and sandbox settings stay
+/// the user's (d0011): with a sandbox that writes nowhere, the added folders change nothing.
+pub(super) fn add_writable_folders(args: &mut Vec<String>, folders: &[PathBuf]) {
+    if folders.is_empty() {
+        return;
+    }
+    let added: Vec<String> = folders
+        .iter()
+        .flat_map(|folder| [ADD_DIR.to_owned(), folder.display().to_string()])
+        .collect();
+    let at = if args.starts_with(&COMMON_FLAGS.map(str::to_owned)) {
+        COMMON_FLAGS.len()
+    } else {
+        0
+    };
+    args.splice(at..at, added);
+}
+
+/// The git config a several-repo room's session runs its git commands with: no automatic maintenance. git 2.56's
+/// `commit` (and `fetch`, `merge`, `rebase`) runs `git maintenance run --auto`, which once its thresholds are passed
+/// (gc's 6700 loose objects, 50 packs) packs refs into the checkout's `.git/packed-refs` and writes `gc.pid` and
+/// `gc.log` beside it, outside the folders [`add_writable_folders`] lets Codex write (adding the `.git` folder itself
+/// would let the session write the checkout's config and hooks): in a large repo it would fail, and run again, at
+/// every commit. `gc.auto=0` stops the older `gc --auto`, which does the same. These don't stop the one
+/// `packed-refs.lock` line every commit prints there: that is the commit deleting its `AUTO_MERGE` ref
+/// (`sequencer_post_commit_cleanup`, unconditional), and no setting skips it; the prime says it is harmless
+/// ([`crate::prime::SANDBOXED_GIT_NOTE`]). Given as environment ([`crate::session::env::git_config_env`]), after any
+/// `GIT_CONFIG_*` entries already there: the user's git config files stay as they are, and the user's own git, and
+/// Otaq's, keep their maintenance.
+pub(super) const ROOM_GIT_CONFIG: [(&str, &str); 2] =
+    [("maintenance.auto", "false"), ("gc.auto", "0")];
+
+/// Adds [`ROOM_GIT_CONFIG`] to a several-repo room's launch `env`.
+pub(super) fn add_room_git_config(env: &mut Vec<(String, String)>) {
+    env.extend(crate::session::env::git_config_env(&ROOM_GIT_CONFIG));
+}
+
+/// A server's approval mode for its tools (`auto`, `prompt`, `writes`, `approve`; the probe, M1).
+const APPROVAL_MODE: &str = "default_tools_approval_mode";
 
 /// The first prompt as typed: `$otaq:noyan <message>`, or the text.
 fn prompt_text(codex: &Codex, prompt: &FirstPrompt) -> String {
@@ -301,6 +402,32 @@ mod tests {
             !args.iter().any(|a| a.starts_with("--dangerously")),
             "{args:?}"
         );
+    }
+
+    /// A several-repo room without a home is no git repo, and the interactive `codex` starts there as it is
+    /// (`ideas/home-folders/codex-windows-probe.md`: only `codex exec` refuses a folder outside git, and Otaq's one
+    /// `exec`, Ask the agent, runs in the project's folder with `--skip-git-repo-check` already). New or resumed, the
+    /// launch is the same as in a worktree: no git-check flag.
+    #[test]
+    fn a_room_outside_git_launches_as_a_worktree_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let room = tmp.path().join("rooms/SHOP/SHOP-18");
+        std::fs::create_dir_all(room.join("backend")).unwrap();
+        std::fs::write(room.join("backend/.git"), "gitdir: /x").unwrap();
+        let in_worktree = codex().launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut new = request(LaunchRole::TicketAgent);
+        new.cwd = room.clone();
+        let plan = codex().launch(&new).unwrap();
+        assert_eq!(plan.args, in_worktree.args);
+        assert_eq!(plan.cwd, room);
+        new.resume = Some("019a".into());
+        let plan = codex().launch(&new).unwrap();
+        assert!(
+            !plan.args.iter().any(|a| a == "--skip-git-repo-check"),
+            "{:?}",
+            plan.args
+        );
+        assert_eq!(&plan.args[3..5], &args(&["resume", "019a"]));
     }
 
     /// SDD ADP-07: `codex --no-daemon -c check_for_update_on_startup=false [-m <model>] "$otaq:work-ticket"` in the
@@ -569,5 +696,252 @@ mod tests {
         for flag in FORBIDDEN.iter().chain(&["--add-dir"]) {
             assert!(!imported.args.iter().any(|a| a == flag), "{flag}");
         }
+    }
+
+    /// tuq 140: a two-repo room's servers come as `-c mcp_servers.<repo>-<name>.*` after the common flags, both `db`s
+    /// kept and the one switched off left out, each started in its repo (`cwd`) with its tools approved (Codex refused
+    /// them otherwise). The prompt is still last.
+    #[test]
+    fn a_two_repo_rooms_servers_start_in_their_repos() {
+        use crate::agent_tools::test_support::{servers, two_repo_room};
+        let dir = tempfile::tempdir().unwrap();
+        let room = two_repo_room(dir.path());
+        let adapter = codex();
+        let before = adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        adapter.add_repo_servers(&mut plan, &servers(Tool::Codex, &room));
+        let folder = |repo: &str| {
+            crate::repos::config::toml_value(&room.root.join(repo).display().to_string().into())
+                .unwrap()
+        };
+        let mut expected: Vec<String> = COMMON_FLAGS.map(str::to_owned).to_vec();
+        for (name, value) in [
+            (
+                "backend-db.args",
+                r#"["tools/db-server.js", "backend"]"#.to_owned(),
+            ),
+            ("backend-db.command", r#""node""#.to_owned()),
+            ("backend-db.cwd", folder("backend")),
+            (
+                "backend-db.default_tools_approval_mode",
+                r#""approve""#.to_owned(),
+            ),
+            (
+                "frontend-db.args",
+                r#"["tools/db-server.js", "frontend"]"#.to_owned(),
+            ),
+            ("frontend-db.command", r#""node""#.to_owned()),
+            ("frontend-db.cwd", folder("frontend")),
+            (
+                "frontend-db.default_tools_approval_mode",
+                r#""approve""#.to_owned(),
+            ),
+            (
+                "frontend-docs.url",
+                r#""https://docs.example/mcp""#.to_owned(),
+            ),
+            (
+                "frontend-docs.default_tools_approval_mode",
+                r#""approve""#.to_owned(),
+            ),
+        ] {
+            expected.extend(["-c".to_owned(), format!("mcp_servers.{name}={value}")]);
+        }
+        expected.extend(before.args[COMMON_FLAGS.len()..].iter().cloned());
+        assert_eq!(plan.args, expected);
+        assert_eq!(plan.env, before.env);
+        assert!(!plan.args.iter().any(|a| a.contains("stripe")));
+        for flag in FORBIDDEN {
+            assert!(!plan.args.iter().any(|a| a == flag), "{flag}");
+        }
+    }
+
+    /// Adapters on Otaq's test launch folders, reading none of the tools' own files.
+    fn adapters(dir: &Path) -> Adapters {
+        Adapters::launching_only(
+            Some(launch_context()),
+            crate::data_dir::DataDir::new(dir.join("data")),
+        )
+    }
+
+    /// A one-repo launch stays byte for byte as today: no servers and no git folders, though its worktree's git data
+    /// is in the user's checkout too (its commits run outside the sandbox through the setup's `git add` / `git commit`
+    /// rules).
+    #[test]
+    fn a_one_repo_launch_is_unchanged() {
+        use crate::agent_tools::test_support::{one_repo_room, servers};
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = codex();
+        let before = adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        let room = one_repo_room(dir.path());
+        linked_worktrees(dir.path(), &room);
+        adapter.add_repo_servers(&mut plan, &servers(Tool::Codex, &room));
+        assert_eq!(plan, before);
+        let folders = crate::repos::config::git_folders(&room);
+        assert_eq!(folders, Vec::<PathBuf>::new(), "a one-repo room adds none");
+        let adapters = adapters(dir.path());
+        let mut launched = adapters
+            .launch(Some(Tool::Codex), &request(LaunchRole::TicketAgent))
+            .unwrap();
+        let untouched = launched.clone();
+        adapters.add_repo_git_folders(&mut launched, &folders);
+        assert_eq!(launched, untouched);
+        assert!(
+            !launched
+                .plan
+                .env
+                .iter()
+                .any(|(k, _)| k.starts_with("GIT_CONFIG")),
+            "no git config added to a one-repo launch"
+        );
+    }
+
+    /// Makes each repo of `room` a linked worktree of a checkout in `dir/code/<name>`, as git lays it out: a `.git`
+    /// file naming `<checkout>/.git/worktrees/<name>`, whose `commondir` is the checkout's `.git`. The checkouts' `.git`
+    /// folders.
+    fn linked_worktrees(dir: &Path, room: &crate::repos::room::Room) -> Vec<PathBuf> {
+        let mut checkouts = Vec::new();
+        for repo in &room.repos {
+            let git = dir.join("code").join(&repo.repo.name).join(".git");
+            let own = git.join("worktrees").join(&repo.repo.name);
+            for sub in ["objects", "refs", "logs", "hooks"] {
+                std::fs::create_dir_all(git.join(sub)).unwrap();
+            }
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("commondir"), "../..\n").unwrap();
+            std::fs::write(
+                repo.worktree.join(".git"),
+                format!("gitdir: {}\n", own.display()),
+            )
+            .unwrap();
+            checkouts.push(git);
+        }
+        checkouts
+    }
+
+    /// A several-repo room's worktrees commit through git folders in the user's checkouts, outside the room, which
+    /// Codex's sandbox doesn't let the session write: each comes as `--add-dir` right after the common flags (top-level
+    /// options, which `resume` keeps), the worktree's own git folder then its checkout's objects, refs and logs; never
+    /// the checkout's hooks or config. The rest of the launch, new or resumed, stays as it was, with no approval or
+    /// sandbox flag.
+    #[test]
+    fn a_two_repo_room_may_write_its_worktrees_git_folders() {
+        use crate::agent_tools::test_support::two_repo_room;
+        let dir = tempfile::tempdir().unwrap();
+        let room = two_repo_room(dir.path());
+        let checkouts = linked_worktrees(dir.path(), &room);
+        let folders = crate::repos::config::git_folders(&room);
+        let mut expected_folders = Vec::new();
+        for (git, name) in checkouts.iter().zip(["backend", "frontend"]) {
+            expected_folders.extend([
+                git.join("worktrees").join(name),
+                git.join("objects"),
+                git.join("refs"),
+                git.join("logs"),
+            ]);
+        }
+        assert_eq!(folders, expected_folders);
+        let adapters = adapters(dir.path());
+        for resume in [None, Some("019a".to_owned())] {
+            let mut req = request(LaunchRole::TicketAgent);
+            req.resume = resume;
+            let before = adapters.launch(Some(Tool::Codex), &req).unwrap();
+            let mut launched = before.clone();
+            adapters.add_repo_git_folders(&mut launched, &folders);
+            let mut expected: Vec<String> = COMMON_FLAGS.map(str::to_owned).to_vec();
+            for folder in &folders {
+                expected.extend(["--add-dir".to_owned(), folder.display().to_string()]);
+            }
+            expected.extend(before.plan.args[COMMON_FLAGS.len()..].iter().cloned());
+            assert_eq!(launched.plan.args, expected);
+            // Git's automatic maintenance off, as git config entries in the environment after the service's own.
+            let mut env = before.plan.env.clone();
+            env.extend(crate::session::env::git_config_env(&ROOM_GIT_CONFIG));
+            assert_eq!(launched.plan.env, env);
+            let added = &launched.plan.env[before.plan.env.len()..];
+            let first = std::env::var("GIT_CONFIG_COUNT")
+                .ok()
+                .and_then(|c| c.parse::<usize>().ok())
+                .unwrap_or(0);
+            assert_eq!(
+                added,
+                [
+                    ("GIT_CONFIG_COUNT".to_owned(), (first + 2).to_string()),
+                    (
+                        format!("GIT_CONFIG_KEY_{first}"),
+                        "maintenance.auto".to_owned()
+                    ),
+                    (format!("GIT_CONFIG_VALUE_{first}"), "false".to_owned()),
+                    (
+                        format!("GIT_CONFIG_KEY_{}", first + 1),
+                        "gc.auto".to_owned()
+                    ),
+                    (format!("GIT_CONFIG_VALUE_{}", first + 1), "0".to_owned()),
+                ]
+            );
+            assert_eq!(launched.plan.cwd, before.plan.cwd);
+            assert_no_forbidden_flag(&launched.plan.args);
+            assert!(!launched.plan.args.iter().any(|a| a.ends_with("hooks")));
+        }
+        // Another tool's sandbox doesn't stop git there: its launch stays as it was.
+        let before = adapters
+            .launch(Some(Tool::Claude), &request(LaunchRole::TicketAgent))
+            .unwrap();
+        let mut launched = before.clone();
+        adapters.add_repo_git_folders(&mut launched, &folders);
+        assert_eq!(launched, before);
+    }
+
+    /// With the room's git config in its environment, a real `git commit` in a linked worktree starts no automatic
+    /// maintenance (which would lock the checkout's `packed-refs`); without it, it does.
+    #[test]
+    fn a_rooms_commit_runs_no_automatic_maintenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("backend");
+        let worktree = dir.path().join("room").join("backend");
+        let git = |at: &Path, env: &[(String, String)], args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", dir.path().join("no-gitconfig"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TRACE", "1")
+                .envs(env.iter().map(|(k, v)| (k, v)))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        std::fs::create_dir_all(&checkout).unwrap();
+        git(&checkout, &[], &["init", "-q"]);
+        git(
+            &checkout,
+            &[],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+        );
+        let wt = worktree.display().to_string();
+        git(&checkout, &[], &["worktree", "add", "-q", &wt, "-b", "t"]);
+        let trace = git(
+            &worktree,
+            &[],
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+        );
+        // git 2.29+ (`maintenance`), older (`gc --auto`).
+        assert!(
+            trace.contains("maintenance run --auto") || trace.contains("gc --auto"),
+            "{trace}"
+        );
+        let mut env = Vec::new();
+        add_room_git_config(&mut env);
+        let trace = git(
+            &worktree,
+            &env,
+            &["commit", "-q", "--allow-empty", "-m", "three"],
+        );
+        assert!(!trace.contains("maintenance run"), "{trace}");
+        assert!(!trace.contains("gc --auto"), "{trace}");
     }
 }

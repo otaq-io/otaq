@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::clone::{CloneError, Cloner, remove_tree};
-use super::store::{Claim, TrackedTimes, WarmBuilds, record_file_name, repo_name, times_file_name};
+use super::store::{Claim, TrackedTimes, WarmBuilds, record_file_name, stock_key, times_file_name};
 use super::usage;
 use crate::board::Board;
 use crate::git::Git;
@@ -196,7 +196,7 @@ impl Seeder {
         worktree: &Path,
         own: bool,
     ) -> Option<Seeded> {
-        match self.warm.enabled(&project.key).await {
+        match self.warm.enabled(project).await {
             Ok(true) => {}
             Ok(false) => return None,
             Err(e) => {
@@ -204,7 +204,7 @@ impl Seeder {
                 return None;
             }
         }
-        let env_files = match board.project_settings(&project.key).await {
+        let env_files = match super::store::repo_settings(board, project).await {
             Ok(settings) => settings.env_files,
             Err(e) => {
                 tracing::warn!(ticket, error = %e, "can't read the project's settings; not seeding");
@@ -254,7 +254,7 @@ impl Seeder {
         {
             Some(found) => found,
             None => {
-                let repo = PathBuf::from(&project.repo_path);
+                let repo = PathBuf::from(&project.one_repo().path);
                 let head = self
                     .seed_from_folder(git, &repo, ticket, worktree, leave_out, Some(project))
                     .await?;
@@ -389,7 +389,7 @@ impl Seeder {
         from: Option<&Path>,
         scratch: &Path,
     ) -> Option<ScratchSeed> {
-        match self.warm.enabled(&project.key).await {
+        match self.warm.enabled(project).await {
             Ok(true) => {}
             Ok(false) => return None,
             Err(e) => {
@@ -404,7 +404,7 @@ impl Seeder {
             );
             return None;
         }
-        let leave_out: Vec<PathBuf> = match board.project_settings(&project.key).await {
+        let leave_out: Vec<PathBuf> = match super::store::repo_settings(board, project).await {
             Ok(settings) => settings
                 .env_files
                 .iter()
@@ -518,7 +518,7 @@ impl Seeder {
     async fn taken(&self, claim: Claim, project: &Project, ticket: &str) {
         self.warm.taken(claim, project);
         // One build fewer, and the ticket no longer waits: the limit may be lower now.
-        if let Err(e) = self.stock.enforce_limit(&repo_name(project)).await {
+        if let Err(e) = self.stock.enforce_limit(&stock_key(project)).await {
             tracing::warn!(ticket, error = %e, "can't apply the stock limit after a take");
         }
     }

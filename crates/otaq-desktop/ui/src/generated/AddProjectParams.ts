@@ -21,4 +21,12 @@ first_run: boolean,
 /**
  * The dialog's Flow choice; Otaq default when left out.
  */
-flow?: AddProjectFlowPick, };
+flow?: AddProjectFlowPick, 
+/**
+ * The picked folder is the project's home (121): the git repos found inside it are added too.
+ */
+home?: boolean, 
+/**
+ * The found repos the user unticked, by path.
+ */
+left_out?: Array<string>, };

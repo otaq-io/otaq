@@ -448,7 +448,14 @@ async fn an_automatic_deliverys_card_is_not_in_group_three() {
     file.flow.delivery.who.model = Some("claude".into());
     w.board.use_flow_for_tests("SHOP", &file).await;
     // GitHub's built-in Open PR skill: the automatic PR starts (nothing is pushed or called before the proposal).
-    let repo = w.board.project("SHOP").await.unwrap().repo_path;
+    let repo = w
+        .board
+        .project("SHOP")
+        .await
+        .unwrap()
+        .one_repo()
+        .path
+        .clone();
     otaq_core::git::testing::git(
         Path::new(&repo),
         &[

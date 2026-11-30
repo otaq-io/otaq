@@ -87,10 +87,9 @@ async fn working(w: &TestService, title: &str, file: &str) -> Ticket {
 /// What the delivery's agent does before `pr opened`: pushes the ticket's branch to `origin` (Otaq checks it is
 /// there).
 fn push_branch(t: &Ticket) {
-    let work = t.work.as_ref().unwrap();
     git(
-        std::path::Path::new(work.worktree.as_ref().unwrap()),
-        &["push", "--quiet", "origin", work.branch.as_ref().unwrap()],
+        std::path::Path::new(t.worktree().unwrap()),
+        &["push", "--quiet", "origin", t.branch().unwrap()],
     );
 }
 
@@ -129,7 +128,7 @@ async fn pass(w: &TestService, t: &Ticket) -> Ticket {
 async fn which_tickets_merge_by_themselves() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
 
     let off = working(&w, "Off", "off.ts").await;
     assert_eq!(pass(&w, &off).await.status, Status::WaitingForYou);
@@ -158,7 +157,7 @@ async fn which_tickets_merge_by_themselves() {
 async fn a_flow_with_no_check_delivers_without_checks() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     auto_merge(&w).await;
     w.board.edit_flow_for_tests("SHOP", without_validate).await;
     let t = working(&w, "Footer", "footer.ts").await;
@@ -243,7 +242,7 @@ async fn the_users_routes_past_a_check_deliver_as_the_flow_says() {
 async fn move_on_anyway_delivers_as_the_flow_says() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     auto_merge(&w).await;
     w.board.edit_flow_for_tests("SHOP", with_rounds(1)).await;
     // Move on anyway: the flow marks Validate skippable.
@@ -344,7 +343,7 @@ async fn a_merge_cleans_up_and_starts_the_waiting_tickets() {
         "{}",
         toast.1
     );
-    let worktree = parent.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = parent.worktree().unwrap().to_owned();
     assert!(
         !std::path::Path::new(&worktree).exists(),
         "worktree removed"
@@ -368,7 +367,7 @@ async fn a_merge_cleans_up_and_starts_the_waiting_tickets() {
 async fn an_automatic_merge_a_hook_changed_says_so() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     auto_merge(&w).await;
     let hook = repo.join(".git/hooks/pre-commit");
     std::fs::write(
@@ -417,7 +416,7 @@ async fn an_automatic_merge_a_hook_changed_says_so() {
 async fn conflicts_go_back_to_the_agent_until_the_third() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     auto_merge(&w).await;
     let t = working(&w, "Pricing", "lib.ts").await;
     let agent = w.agent_shell(&t).await;
@@ -468,7 +467,7 @@ async fn conflicts_go_back_to_the_agent_until_the_third() {
 async fn a_dirty_checkout_stops_it() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     auto_merge(&w).await;
     let t = working(&w, "Checkout API", "api.ts").await;
     std::fs::write(repo.join("file1.txt"), "my edit\n").unwrap();
@@ -507,7 +506,7 @@ async fn a_dirty_checkout_stops_it() {
 async fn a_click_merge_that_keeps_conflicting_stops_in_dev() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let t = working(&w, "Pricing", "lib.ts").await;
     let key = t.key.to_string();
     w.agent_shell(&t).await;
@@ -617,7 +616,7 @@ async fn an_unreachable_remote_still_merges_automatically() {
 async fn a_hook_refusing_the_automatic_delivery_is_on_the_ticket() {
     let w = world().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     auto_merge(&w).await;
     let t = working(&w, "Checkout API", "api.ts").await;
     let hook = repo.join(".git/hooks/pre-commit");
@@ -655,7 +654,7 @@ async fn a_conflict_handed_to_the_agent_gets_the_build_back() {
     w.board
         .edit_flow_for_tests("SHOP", automatic_local_delivery)
         .await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (t, wt) = freed::freed(&w, "Pricing", "lib.ts").await;
     let key = t.key.to_string();
     let agent = w.agent_shell(&t).await;
@@ -850,7 +849,7 @@ async fn an_automatic_pr_opens_with_no_dialog_and_pr_comments_push_to_the_same_p
     );
 
     // The fix walks Validate again; the Delivery pushes to the same PR, with no dialog.
-    let wt = PathBuf::from(back.work.as_ref().unwrap().worktree.clone().unwrap());
+    let wt = PathBuf::from(back.worktree().unwrap().to_owned());
     commit(&wt, "routes.ts", "old route\n");
     let delivering = pass(&w, &back).await;
     assert_eq!(delivering.status, Status::ToDeliver);
@@ -928,7 +927,7 @@ async fn another_agent_delivers_in_a_fresh_session() {
             .is_empty(),
         "Dev's session gets nothing"
     );
-    let worktree = t.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = t.worktree().unwrap().to_owned();
 
     push_branch(&t);
     let open = w

@@ -520,6 +520,10 @@ impl Shared {
             let deliveries = self.deliveries.clone();
             let validation = self.validation.clone();
             let review = self.review.clone();
+            let prs = self.prs.clone();
+            // A turn that really ended, with no prompt open: a delivery session's work may be done (tuq 010).
+            let done = matches!(signal, Signal::TurnEnded | Signal::Idle { .. })
+                && self.signals.open_prompt(session).is_none();
             let (session, ticket_id) = (session.clone(), ticket_id.clone());
             tokio::spawn(async move {
                 if let Err(e) = validation.agent_turn_ended(&ticket_id).await {
@@ -529,8 +533,15 @@ impl Shared {
                 if let Err(e) = review.after_agent_turn(&ticket_id).await {
                     tracing::warn!(session, error = %e, "can't clean up after stage done");
                 }
-                if let Err(e) = deliveries.deliver_if_ready(&session).await {
-                    tracing::warn!(session, error = %e, "delivery failed");
+                match deliveries.deliver_if_ready(&session).await {
+                    // Nothing typed: a delivery session that wrote its message stops.
+                    Ok(0) if done => {
+                        if let Err(e) = prs.delivery_turn_ended(&session).await {
+                            tracing::warn!(session, error = %e, "can't end the delivery session");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(session, error = %e, "delivery failed"),
                 }
             });
         }
@@ -538,10 +549,14 @@ impl Shared {
 
     async fn status(&self) -> ServiceStatus {
         let report = self.recovery.startup_report();
-        let counts = self.store.agent_counts().await.unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "can't count agents");
-            Default::default()
-        });
+        let counts = self
+            .store
+            .agent_counts(self.board.session_prompts())
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "can't count agents");
+                Default::default()
+            });
         ServiceStatus {
             pid: std::process::id(),
             build_id: self.config.build_id.clone(),
@@ -765,7 +780,9 @@ impl Service {
                 Box::pin(async move { board.theme_in_use().await })
             }));
         }
-        // Warm builds (d0082): what a crash left half-done goes first, then the disk is probed once.
+        // Warm builds (d0082): stocks of the layout before tuq 138 move to their project's folder, what a crash left
+        // half-done goes, then the disk is probed once.
+        crate::warm::store::carry_over_old_stocks(data, &board).await;
         let trash = recovery::remove_interrupted_warm_work(data).await;
         let warm = crate::warm::store::WarmBuilds::with_probes(
             config.data.clone(),
@@ -1082,6 +1099,7 @@ impl Service {
         validation.set_gate(gate.clone());
         validation.set_recovery(recovery.clone());
         prs.set_gate(gate.clone());
+        prs.set_review(review.clone());
         needs_you.set_tools(gate.clone(), connected.clone());
         // A model the tool refused (AGT-05): back to not started, No result, or a failed turn.
         signals.set_refusals(crate::signals::Refusals {

@@ -25,7 +25,6 @@ pub mod schema_watch;
 pub mod stock;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -49,7 +48,7 @@ use crate::ticket_env::handoff::HandoffMode;
 use crate::ticket_env::resources::Resources;
 use crate::ticket_env::stock::Stock;
 use crate::warm::seed::Seeder;
-use crate::warm::store::{WarmBuilds, repo_name};
+use crate::warm::store::{WarmBuilds, stock_key};
 
 /// How often [`TicketEnv::run`] sweeps for builds to free (the scheduler's slow tick).
 pub const SWEEP_TICK: Duration = crate::scheduler::DEFAULT_TICK;
@@ -197,7 +196,7 @@ impl TicketEnv {
         &self,
         ticket: &Ticket,
         project: &Project,
-        worktree: &Path,
+        room: &crate::repos::room::Room,
     ) -> Result<(), BoardError> {
         let board = &self.0.board;
         let _held = self.lock(&ticket.id).await;
@@ -207,21 +206,52 @@ impl TicketEnv {
             .work
             .map(|w| w.build_state)
             .unwrap_or_default();
+        let git = board.project_git(&project.key).await?;
         if state == BuildState::Present {
-            crate::warm::keep::keep(board, &self.0.warm, project, &ticket.key, worktree).await;
+            // Each repo's build into that repo's stock (warm keyed by project and repo), and its worktree removed
+            // right after, inside ones first: a home's gitignored files include the repos' worktrees inside it (its
+            // `info/exclude` lists them), so keeping the home's build while they are there would move their folders
+            // into its stock and leave their repos with a prunable worktree and the branch checked out.
+            for in_room in room.removal_order() {
+                if !in_room.worktree.is_dir() {
+                    continue;
+                }
+                if let Some(in_repo) = project.for_repo(&in_room.repo.id) {
+                    crate::warm::keep::keep(
+                        board,
+                        &self.0.warm,
+                        &in_repo,
+                        &ticket.key,
+                        &in_room.worktree,
+                    )
+                    .await;
+                }
+                if !room.is_one_repo() {
+                    crate::review::finish::remove_worktree(
+                        &git,
+                        std::path::Path::new(&in_room.repo.path),
+                        &in_room.worktree,
+                    )
+                    .await?;
+                }
+            }
         } else {
             tracing::debug!(ticket = %ticket.key, state = state.as_str(), "the build was freed: nothing to keep");
         }
-        let git = board.project_git(&project.key).await?;
-        crate::review::finish::remove_worktree(&git, Path::new(&project.repo_path), worktree)
-            .await?;
+        crate::review::finish::remove_room(&git, board, &self.0.data, &ticket.id, room).await?;
         sqlx::query(
-            "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE, build_state = ?, build_problem = NULL
-             WHERE id = ?",
+            "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL WHERE id = ?",
         )
         .bind(BuildState::Present.as_str())
         .bind(&ticket.id)
         .execute(board.store().pool())
+        .await?;
+        crate::repos::tickets::set_all(
+            board.store().pool(),
+            &ticket.id,
+            crate::repos::tickets::Field::Worktree,
+            None,
+        )
         .await?;
         Ok(())
     }
@@ -342,9 +372,11 @@ impl TicketEnv {
         let Ok(project) = self.0.board.project(key.project.as_str()).await else {
             return;
         };
-        let repo = repo_name(&project);
-        if let Err(e) = self.0.stock.enforce_limit(&repo).await {
-            tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");
+        // Every repo's stock: a ticket's room holds a worktree of each.
+        for repo in stock_keys(&project) {
+            if let Err(e) = self.0.stock.enforce_limit(&repo).await {
+                tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");
+            }
         }
     }
 
@@ -356,7 +388,7 @@ impl TicketEnv {
         let Ok(projects) = self.0.board.projects().await else {
             return;
         };
-        let repos: HashSet<String> = projects.iter().map(repo_name).collect();
+        let repos: HashSet<String> = projects.iter().flat_map(stock_keys).collect();
         for repo in repos {
             if let Err(e) = self.0.stock.enforce_limit(&repo).await {
                 tracing::warn!(warm_build = %repo, error = %e, "can't apply the stock limit");
@@ -463,4 +495,14 @@ impl TicketEnv {
         // A Free under way finishes: it never leaves a build half moved.
         while tasks.join_next().await.is_some() {}
     }
+}
+
+/// The stock of each of a project's repos (`warm/<KEY>/<repo>`).
+fn stock_keys(project: &Project) -> Vec<String> {
+    project
+        .repos
+        .iter()
+        .filter_map(|r| project.for_repo(&r.id))
+        .map(|p| stock_key(&p))
+        .collect()
 }

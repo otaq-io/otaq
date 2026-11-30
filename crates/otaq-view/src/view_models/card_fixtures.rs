@@ -30,7 +30,10 @@ pub fn ticket(key: &str, title: &str, status: Status) -> Ticket {
         priority: Default::default(),
         place: otaq_core::domain::Place::of(status, None, None),
         status,
-        base: Base::Branch("main".into()),
+        repos: vec![otaq_core::board::tickets::TicketRepoInfo {
+            base: Base::Branch("main".into()),
+            ..Default::default()
+        }],
         base_locked: false,
         depends_on: Vec::new(),
         flags: Flags::default(),
@@ -53,6 +56,40 @@ pub fn ticket(key: &str, title: &str, status: Status) -> Ticket {
         question: None,
         pushed_differs: None,
     }
+}
+
+/// `t` in a project of two repos on different bases: backend (`r1`) on `main`, frontend (`r2`) on `develop`, each on
+/// the ticket's branch once it has started (`worktree` set to the room's).
+pub fn in_two_repos(mut t: Ticket) -> Ticket {
+    let started = t.repos.first().is_some_and(|r| r.branch.is_some());
+    let key = t.key.to_string();
+    let repo = |id: &str, name: &str, base: &str| otaq_core::board::tickets::TicketRepoInfo {
+        repo: id.into(),
+        name: name.into(),
+        base: Base::Branch(base.into()),
+        branch: started.then(|| otaq_core::naming::branch(&key)),
+        worktree: started.then(|| format!("/data/rooms/SHOP/{key}/{name}")),
+        ..Default::default()
+    };
+    t.repos = vec![
+        repo("r1", "backend", "main"),
+        repo("r2", "frontend", "develop"),
+    ];
+    t
+}
+
+/// The two-repo project of [`in_two_repos`]: backend on `main`, frontend on `develop`, side by side in `~/work/shop`.
+pub fn two_repos() -> Vec<otaq_core::repos::RepoInfo> {
+    vec![
+        otaq_core::repos::RepoInfo {
+            id: "r1".into(),
+            ..otaq_core::repos::RepoInfo::at("/Users/me/work/shop/backend", "main")
+        },
+        otaq_core::repos::RepoInfo {
+            id: "r2".into(),
+            ..otaq_core::repos::RepoInfo::at("/Users/me/work/shop/frontend", "develop")
+        },
+    ]
 }
 
 /// How the gallery draws a variant. `CardLook` on the page.
@@ -121,7 +158,7 @@ pub fn variants() -> Vec<Variant> {
     let mut out = Vec::new();
 
     let mut t = ticket("SHOP-31", "Hotfix: checkout crash", Status::Backlog);
-    t.base = Base::Branch("release/2.3".into());
+    t.repos[0].base = Base::Branch("release/2.3".into());
     t.priority = Priority::Urgent;
     out.push(v("Backlog · calm", t, base()));
 

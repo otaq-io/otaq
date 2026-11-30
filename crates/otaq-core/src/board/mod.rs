@@ -15,6 +15,7 @@ pub mod deps;
 pub mod diff;
 pub mod files;
 pub mod fixes;
+pub mod follow_up;
 pub mod git_steps;
 pub mod hand_over;
 pub mod human_check;
@@ -206,8 +207,17 @@ stored_enum! {
     pub enum Refusal ("refusal") {
         /// The folder doesn't exist or isn't inside a git repository.
         NotAGitRepo = "not_a_git_repo",
-        /// The repository is already a project.
+        /// The repository is already a project. No longer sent: a repo can be in several projects (138); kept so the
+        /// wire stays as it was.
         AlreadyAdded = "already_added",
+        /// The project has this repo already (Add repo, 133). Another project having it is fine (138).
+        AlreadyInProject = "already_in_project",
+        /// Open tickets changed the repo, so it can't be removed yet (133): the message names them.
+        RepoChanged = "repo_changed",
+        /// The project's only repo can't be removed: a project keeps at least one (133).
+        LastRepo = "last_repo",
+        /// Otaq can't make the project's home from the folder its repos share (134): the message says why.
+        HomeNotOffered = "home_not_offered",
         /// The project key's format is wrong.
         BadKey = "bad_key",
         /// Another project uses the key.

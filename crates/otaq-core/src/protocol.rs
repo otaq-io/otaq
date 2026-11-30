@@ -76,7 +76,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 /// which of the two a change is. After any change to the messages, regenerate the snapshot with
 /// `OTAQ_UPDATE_PROTOCOL_SNAPSHOT=1 cargo nextest run -p otaq-core protocol_snapshot`; it refuses while an
 /// incompatible change keeps the same number. The [`VERSION_INDEPENDENT_METHODS`] stay readable across numbers.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// The longest frame accepted, in bytes (newline included).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -263,13 +263,47 @@ pub enum Request {
     /// Answered with [`Reply::Ok`].
     #[serde(rename = "project.remove")]
     ProjectRemove(KeyParams),
-    /// The repository's local and remote branches; answered with [`Reply::Branches`].
+    /// A repository's local and remote branches: `repo`'s, or without it a one-repo project's repo's; answered with
+    /// [`Reply::Branches`].
     #[serde(rename = "project.branches")]
-    ProjectBranches(ProjectParams),
+    ProjectBranches(BranchesParams),
+    /// One repo's base branch on a project with several repos (Project settings → a repo's page → Base branch); the other
+    /// repos keep theirs. Answered with [`Reply::Project`].
+    #[serde(rename = "project.repo_base")]
+    ProjectRepoBase(RepoBaseParams),
     /// The project's PR provider, detected from `origin`, and its CLI's login (REV-11); answered with
     /// [`Reply::PrProvider`]. Only reads.
     #[serde(rename = "project.pr_provider")]
     ProjectPrProvider(ProjectParams),
+    /// One repo's PR provider in a several-repo project (tuq 137: each repo's page says its own `origin`), detected
+    /// from that repo's `origin`, and its CLI's login; answered with [`Reply::PrProvider`]. Only reads.
+    #[serde(rename = "project.repo_pr_provider")]
+    ProjectRepoPrProvider(ProjectRepoParams),
+    /// The git repos inside a folder picked as a project's home (121), for Add project; answered with
+    /// [`Reply::FoundRepos`]. Only reads.
+    #[serde(rename = "project.repos_inside")]
+    ProjectReposInside(PathParams),
+    /// Adds a git repo to a project (133; another project having it is fine, 138); answered with [`Reply::Project`].
+    #[serde(rename = "project.repo_add")]
+    ProjectRepoAdd(RepoAddParams),
+    /// Removes a repo from a project (133), or with `check` only says whether it could be now; answered with
+    /// [`Reply::Ok`], refused with `repo_changed` or `last_repo`.
+    #[serde(rename = "project.repo_remove")]
+    ProjectRepoRemove(RepoRemoveParams),
+    /// Marks a repo as the project's home, or unmarks it (121, 133); answered with [`Reply::Project`].
+    #[serde(rename = "project.repo_home")]
+    ProjectRepoHome(RepoHomeParams),
+    /// Where the project's shared docs live, whether Otaq can make its home and what it would write, and the repos
+    /// whose settings are still empty (134, 137); answered with [`Reply::SharedDocs`]. Only reads.
+    #[serde(rename = "project.shared_docs")]
+    ProjectSharedDocs(ProjectParams),
+    /// Otaq makes the project's home from the folder its repos share (134); answered with [`Reply::Project`], refused
+    /// with `home_not_offered` and why.
+    #[serde(rename = "project.home_make")]
+    ProjectHomeMake(ProjectParams),
+    /// "No home: my docs live elsewhere" (134), or forgets it; answered with [`Reply::Ok`].
+    #[serde(rename = "project.no_home")]
+    ProjectNoHome(NoHomeParams),
 
     /// A project's columns with sorted cards; answered with [`Reply::Board`].
     #[serde(rename = "board.snapshot")]
@@ -460,6 +494,11 @@ pub enum Request {
     /// What the Open PR / Push to PR dialog shows. Answered with [`Reply::PrFlow`].
     #[serde(rename = "ticket.pr_flow")]
     TicketPrFlow(KeyParams),
+    /// The PR provider a ticket's Open PR goes through and its CLI's login: a one-repo ticket's repo's; with several
+    /// repos (tuq 136) the one of the repos it delivers by a PR that holds Open PR up first. Answered with
+    /// [`Reply::PrProvider`]. Only reads.
+    #[serde(rename = "ticket.pr_provider")]
+    TicketPrProvider(KeyParams),
     /// The live branch-name check (valid ref, not taken locally or on origin). Answered with
     /// [`Reply::BranchCheck`].
     #[serde(rename = "ticket.pr_branch_check")]
@@ -472,6 +511,15 @@ pub enum Request {
     /// [`Reply::Ticket`].
     #[serde(rename = "ticket.mark_closed")]
     TicketMarkClosed(CloseParams),
+    /// **Mark merged** or **Mark closed** on one PR row of a ticket that changed several repos (tuq 136): that repo's
+    /// PR only; the ticket ends once every PR is marked. Answered with [`Reply::MarkedMerged`].
+    #[serde(rename = "ticket.mark_pr")]
+    TicketMarkPr(MarkPrParams),
+    /// **Follow up on frontend** on a partly merged ticket's repo whose PR was marked closed (tuq 136): files a ticket
+    /// in Backlog that starts that repo from the closed PR's branch, with the PR's link and review comments. Answered
+    /// with [`Reply::Ticket`]: the new ticket.
+    #[serde(rename = "ticket.follow_up")]
+    TicketFollowUp(FollowUpParams),
     /// The ticket's events, newest first (History tab). Answered with [`Reply::History`].
     #[serde(rename = "ticket.history")]
     TicketHistory(KeyParams),
@@ -567,7 +615,7 @@ pub enum Request {
     /// The ticket's changed files since its `base_sha`. Answered with
     /// [`Reply::DiffSummary`].
     #[serde(rename = "diff.files")]
-    DiffFiles(KeyParams),
+    DiffFiles(KeyRepoParams),
     /// One file's hunks; answered with [`Reply::FileDiff`].
     #[serde(rename = "diff.file")]
     DiffFile(DiffFileParams),
@@ -586,10 +634,14 @@ pub enum Request {
     FilesDiff(FilesPathParams),
     /// Every changed file against the base, uncommitted ones included; answered with [`Reply::FilesChanges`].
     #[serde(rename = "files.changes")]
-    FilesChanges(KeyParams),
+    FilesChanges(KeyRepoParams),
+    /// The repos the ticket changed so far, each with its changed files (tuq 122, 123); answered with
+    /// [`Reply::FilesRepos`].
+    #[serde(rename = "files.repos")]
+    FilesRepos(KeyParams),
     /// What each Agent stage run committed on the ticket's branch (d0129); answered with [`Reply::StageFiles`].
     #[serde(rename = "files.stages")]
-    FilesStages(KeyParams),
+    FilesStages(KeyRepoParams),
     // The project Files view (FIL-02…FIL-04, FIL-07, FIL-08, FIL-10; T-0476): the project's base branch from git with
     // every ticket's changes on top, keyed by project.
     /// One folder of the base with each file's owners; answered with [`Reply::ProjectTree`].
@@ -608,6 +660,10 @@ pub enum Request {
     /// Every owner's changed files, grouped by ticket; answered with [`Reply::ProjectChanges`].
     #[serde(rename = "files.project_changes")]
     FilesProjectChanges(ProjectParams),
+    /// One repo's owners' changed files, grouped by ticket, in a several-repo project (tuq 122); answered with
+    /// [`Reply::ProjectChanges`].
+    #[serde(rename = "files.project_repo_changes")]
+    FilesProjectRepoChanges(ProjectRepoParams),
     /// The source picker's rows: the base, tickets with a worktree, tickets without; answered with
     /// [`Reply::ProjectSources`].
     #[serde(rename = "files.project_sources")]
@@ -790,6 +846,14 @@ pub enum Request {
     ProjectSettingsGet(ProjectParams),
     #[serde(rename = "project_settings.set")]
     ProjectSettingsSet(ProjectSettingsParams),
+    /// Saves one repo's page of a project with several repos (137): its setup command, env files, apps, merge check and
+    /// warm builds; an app name another repo has is refused. Answered with [`Reply::ProjectSettings`].
+    #[serde(rename = "project_settings.set_in_repo")]
+    ProjectRepoSettingsSet(RepoSettingsParams),
+    /// Switches one of a repo's MCP servers on or off for the project's tickets (140), by its own name in the repo's
+    /// files (`db`). Answered with [`Reply::ProjectSettings`].
+    #[serde(rename = "project_settings.set_mcp_server")]
+    ProjectRepoMcpServerSet(RepoMcpServerParams),
     /// `{"project": "SHOP", "view": {...}}`: stores the project's view preferences (SHB-05), the rest of its
     /// settings unchanged. Answered with [`Reply::Ok`].
     #[serde(rename = "project_view.set")]
@@ -920,6 +984,11 @@ pub enum Request {
     /// Answered with [`Reply::Ok`]; from outside an agent session it changes nothing.
     #[serde(rename = "hook")]
     Hook(HookParams),
+    /// The caller's ticket session's repos for `otaq hook-dispatch` (tuq 139): each repo's folder in the room, whether
+    /// it is the home, and whether its checkout is trusted in `tool`. Empty for a one-repo room and for any caller that
+    /// isn't a ticket's agent or checker session. Answered with [`Reply::HookRepos`].
+    #[serde(rename = "hook.repos")]
+    HookRepos(HookReposParams),
 
     // Run (RUN-01, RUN-04): the project's run command in a ticket's worktree.
     /// Starts an app's Run of the ticket; refused without a run command (`no_run_command`) or a worktree
@@ -954,9 +1023,10 @@ pub enum Request {
     #[serde(rename = "run.list")]
     RunList,
     /// Ask the agent for the project's run command (RUN-02): answers at once; progress and the outcome arrive as
-    /// `run_suggestion` events. Only on the user's click.
+    /// `run_suggestion` events. Only on the user's click. With several repos, `repo` is the one the app belongs to
+    /// (143): the agent looks in its checkout.
     #[serde(rename = "run.suggest")]
-    RunSuggest(ProjectParams),
+    RunSuggest(RunSuggestParams),
     /// Stops a running Ask the agent.
     #[serde(rename = "run.suggest_cancel")]
     RunSuggestCancel(ProjectParams),
@@ -1286,6 +1356,33 @@ pub struct HookParams {
     pub role: Option<String>,
 }
 
+/// `hook.repos` (tuq 139): the tool whose trust decides which repos' hooks may run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookReposParams {
+    pub tool: Tool,
+}
+
+/// The repos of a several-repo ticket session, as `otaq hook-dispatch` routes hooks by them (tuq 139).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRepoMap {
+    #[serde(default)]
+    pub repos: Vec<HookRepo>,
+}
+
+/// One repo of the session's room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRepo {
+    pub name: String,
+    /// The repo's worktree in the room.
+    pub folder: String,
+    /// The home (121): the folder the session starts in, whose hooks the tool runs itself.
+    #[serde(default)]
+    pub home: bool,
+    /// The user's checkout of the repo is trusted in the tool (a worktree is trusted through its repo).
+    #[serde(default)]
+    pub trusted: bool,
+}
+
 /// `agents.models`, `agents.models_refresh` and `agents.models_retry`: whose list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelsParams {
@@ -1357,6 +1454,9 @@ pub struct DiffFileParams {
     /// With `since`: up to this commit instead of the branch's head (a hook's changes to what landed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"key": "SHOP-22", "path": "src/middleware.ts"}`: a file or folder of the ticket's Files tab.
@@ -1365,6 +1465,9 @@ pub struct FilesPathParams {
     pub key: String,
     #[serde(default)]
     pub path: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"key": "SHOP-22", "query": "log"}`.
@@ -1372,6 +1475,9 @@ pub struct FilesPathParams {
 pub struct FilesSearchParams {
     pub key: String,
     pub query: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"project": "SHOP", "path": "src/lib"}`: a file or folder of the project Files view; `base_only` lists the base's
@@ -1386,6 +1492,9 @@ pub struct ProjectFilesPathParams {
     /// One of your own worktrees instead of the base (its folder, from `files.project_sources`; #43).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"project": "SHOP", "query": "pricing"}`.
@@ -1396,6 +1505,9 @@ pub struct ProjectFilesSearchParams {
     /// One of your own worktrees instead of the base (#43).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"project": "SHOP", "path": "src/lib/pricing.ts", "ticket": "SHOP-29"}`.
@@ -1404,6 +1516,9 @@ pub struct ProjectFilesDiffParams {
     pub project: String,
     pub path: String,
     pub ticket: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `{"key": "SHOP-22", "note": "…"}`.
@@ -1646,11 +1761,31 @@ pub struct DeliveryMessageParams {
     pub message: String,
 }
 
-/// `{"key": "SHOP-18", "url": "https://github.com/acme/shop-web/pull/481"}`.
+/// `{"key": "SHOP-18", "url": "https://github.com/acme/shop-web/pull/481"}`; with several repos also `"repo":
+/// "backend"`, the repo the PR is in (tuq 136).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrOpenedParams {
     pub key: String,
     pub url: String,
+    /// The repo's name (`--repo backend`); `None`: the ticket's one repo, or the one repo still waiting for its PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// `{"key": "SHOP-40", "repo": "…", "merged": true}`: one repo's PR marked merged (or, `false`, closed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkPrParams {
+    pub key: String,
+    /// The repo's id (`Ticket.repos`).
+    pub repo: String,
+    pub merged: bool,
+}
+
+/// `{"key": "SHOP-40", "repo": "…"}`: the repo, by id (`Ticket.repos`), whose closed PR the follow-up picks up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowUpParams {
+    pub key: String,
+    pub repo: String,
 }
 
 /// `{"key": "SHOP-20", "target": "SHOP-18", "question": "…"}`.
@@ -1718,6 +1853,38 @@ pub struct PathParams {
     pub path: String,
 }
 
+/// `{"project": "SHOP", "path": "/Users/me/code/backend"}`: a repo to add to a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoAddParams {
+    pub project: String,
+    pub path: String,
+}
+
+/// `{"project": "SHOP", "repo": "<id>", "check": true}`: a repo of a project to remove, or with `check` only to ask
+/// whether it could be removed now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRemoveParams {
+    pub project: String,
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
+}
+
+/// `{"project": "SHOP", "repo": "<id>", "home": true}`: marks a repo as the project's home, or unmarks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoHomeParams {
+    pub project: String,
+    pub repo: String,
+    pub home: bool,
+}
+
+/// `{"project": "SHOP", "no_home": true}`: the project's shared docs live elsewhere (134), or that is forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoHomeParams {
+    pub project: String,
+    pub no_home: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageParams {
     /// The project whose tickets' tokens to include (its key).
@@ -1770,6 +1937,15 @@ pub struct KeyParams {
     pub key: String,
 }
 
+/// `{"key": "SHOP-22", "repo": "…"}`: a ticket's diff or changed files in one of its repos; no `repo`, its one repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRepoParams {
+    pub key: String,
+    /// The repo (`ProjectInfo.repos` id) to read; `None`: the project's one repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
 /// `{"key": "SHOP-18", "dialog": "merge", "message": "feat: add subtraction (SHOP-18)"}`: one dialog's edit of the
 /// ticket's delivery message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1805,6 +1981,9 @@ pub struct RunSetParams {
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_url: Option<String>,
+    /// The folder `otaq run set` ran in: with several repos, the repo the app is set on (137). `None`: the project's repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// `{"key": "SHOP-27", "tail": 40}`: `otaq run log` (agents run the app); no `tail` prints the last 200 lines.
@@ -1855,6 +2034,42 @@ pub struct OsDarkParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectParams {
     pub project: String,
+}
+
+/// `run.suggest`: `{"project": "SHOP"}`, or `{"project": "SHOP", "repo": "…"}` in a project with several repos
+/// (143): the repo the app belongs to (`ProjectInfo.repos` id), whose checkout the agent looks at; left out, the
+/// project's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSuggestParams {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// `{"project": "SHOP"}`, or `{"project": "SHOP", "repo": "…"}` for one repo of a project with several
+/// (`ProjectInfo.repos` id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchesParams {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// `{"project": "SHOP", "repo": "…", "base_branch": "develop"}`: one repo's base branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBaseParams {
+    pub project: String,
+    pub repo: String,
+    /// Empty is refused (`no_base_branch`).
+    #[serde(default)]
+    pub base_branch: String,
+}
+
+/// `{"project": "SHOP", "repo": "…"}`: one repo of a project (`ProjectInfo.repos` id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRepoParams {
+    pub project: String,
+    pub repo: String,
 }
 
 /// `{"hint": "gallery_sample"}`: a one-time hint.
@@ -1917,6 +2132,24 @@ pub struct ProjectSettingsParams {
     pub project: String,
     /// Boxed: the settings are the largest request by far (clippy `large_enum_variant`); the JSON is the same.
     pub settings: Box<ProjectSettings>,
+}
+
+/// One repo's settings page (`project_settings.set_in_repo`, 137): the project's settings as they apply in that repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSettingsParams {
+    pub project: String,
+    pub repo: String,
+    pub settings: Box<ProjectSettings>,
+}
+
+/// One repo server's switch (`project_settings.set_mcp_server`, 140): `server` is its own name (`db`), `repo` the repo's
+/// id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoMcpServerParams {
+    pub project: String,
+    pub repo: String,
+    pub server: String,
+    pub on: bool,
 }
 
 /// A project's view preferences (`project_view.set`, SHB-05).
@@ -2104,7 +2337,16 @@ impl Request {
             Self::ProjectUpdate(_) => "project.update",
             Self::ProjectRemove(_) => "project.remove",
             Self::ProjectBranches(_) => "project.branches",
+            Self::ProjectRepoBase(_) => "project.repo_base",
             Self::ProjectPrProvider(_) => "project.pr_provider",
+            Self::ProjectRepoPrProvider(_) => "project.repo_pr_provider",
+            Self::ProjectReposInside(_) => "project.repos_inside",
+            Self::ProjectRepoAdd(_) => "project.repo_add",
+            Self::ProjectRepoRemove(_) => "project.repo_remove",
+            Self::ProjectRepoHome(_) => "project.repo_home",
+            Self::ProjectSharedDocs(_) => "project.shared_docs",
+            Self::ProjectHomeMake(_) => "project.home_make",
+            Self::ProjectNoHome(_) => "project.no_home",
             Self::BoardSnapshot(_) => "board.snapshot",
             Self::TicketGet(_) => "ticket.get",
             Self::TicketList(_) => "ticket.list",
@@ -2147,12 +2389,14 @@ impl Request {
             Self::FilesRead(_) => "files.read",
             Self::FilesDiff(_) => "files.diff",
             Self::FilesChanges(_) => "files.changes",
+            Self::FilesRepos(_) => "files.repos",
             Self::FilesStages(_) => "files.stages",
             Self::FilesProjectTree(_) => "files.project_tree",
             Self::FilesProjectSearch(_) => "files.project_search",
             Self::FilesProjectRead(_) => "files.project_read",
             Self::FilesProjectDiff(_) => "files.project_diff",
             Self::FilesProjectChanges(_) => "files.project_changes",
+            Self::FilesProjectRepoChanges(_) => "files.project_repo_changes",
             Self::FilesProjectSources(_) => "files.project_sources",
             Self::ReviewCommentAdd(_) => "review.comment_add",
             Self::ReviewCommentReply(_) => "review.comment_reply",
@@ -2218,9 +2462,12 @@ impl Request {
             Self::TicketPrCancel(_) => "ticket.pr_cancel",
             Self::TicketPrRetry(_) => "ticket.pr_retry",
             Self::TicketPrFlow(_) => "ticket.pr_flow",
+            Self::TicketPrProvider(_) => "ticket.pr_provider",
             Self::TicketPrBranchCheck(_) => "ticket.pr_branch_check",
             Self::TicketMarkMerged(_) => "ticket.mark_merged",
             Self::TicketMarkClosed(_) => "ticket.mark_closed",
+            Self::TicketMarkPr(_) => "ticket.mark_pr",
+            Self::TicketFollowUp(_) => "ticket.follow_up",
             Self::DepAdd(_) => "dep.add",
             Self::DepRemove(_) => "dep.remove",
             Self::DepTree(_) => "dep.tree",
@@ -2240,6 +2487,8 @@ impl Request {
             Self::SettingsOsDark(_) => "settings.os_dark",
             Self::ProjectSettingsGet(_) => "project_settings.get",
             Self::ProjectSettingsSet(_) => "project_settings.set",
+            Self::ProjectRepoSettingsSet(_) => "project_settings.set_in_repo",
+            Self::ProjectRepoMcpServerSet(_) => "project_settings.set_mcp_server",
             Self::ProjectViewSet(_) => "project_view.set",
             Self::FlowCurrent(_) => "flow.current",
             Self::FlowVersions(_) => "flow.versions",
@@ -2270,6 +2519,7 @@ impl Request {
             Self::AppFocus(_) => "app.focus",
             Self::SessionBeforeRestart(_) => "session.before_restart",
             Self::Hook(_) => "hook",
+            Self::HookRepos(_) => "hook.repos",
             Self::RunStart(_) => "run.start",
             Self::RunStop(_) => "run.stop",
             Self::RunRestart(_) => "run.restart",
@@ -2350,6 +2600,10 @@ pub enum Reply {
     },
     FolderProbe(FolderProbe),
     Branches(Branches),
+    /// The answer to `project.repos_inside`: the git repos inside the folder (121).
+    FoundRepos(Vec<crate::board::projects::FoundRepo>),
+    /// The answer to `project.shared_docs` (134).
+    SharedDocs(Box<crate::repos::home::SharedDocs>),
     PrProvider(crate::pr::provider::PrProvider),
     PrOutcome(crate::pr::service::PrOutcome),
     PrFlow(Box<crate::pr::flow::PrFlowView>),
@@ -2404,6 +2658,8 @@ pub enum Reply {
     Delivery(Delivery),
     /// The answer to `session.unsent`: the input line holds unsent text.
     Unsent(bool),
+    /// The answer to `hook.repos`: the session's repos, none outside a several-repo ticket session.
+    HookRepos(HookRepoMap),
     History(Vec<HistoryEvent>),
     Prime(Box<PrimeContext>),
     PrimeValidate(Box<crate::prime::ValidatePrime>),
@@ -2413,6 +2669,7 @@ pub enum Reply {
     FilesSearch(Box<crate::board::files::FilesSearch>),
     FileContent(Box<crate::board::files::FileContent>),
     FilesChanges(Box<crate::board::files::FilesChanges>),
+    FilesRepos(Box<crate::board::files::TicketRepoChanges>),
     StageFiles(Box<crate::board::stage_files::StageFiles>),
     ProjectTree(Box<crate::board::project_files::ProjectTree>),
     ProjectSearch(Box<crate::board::project_files::ProjectSearch>),
@@ -2500,6 +2757,35 @@ pub struct ProjectSettingsReply {
     /// What the project uses after falling back to the global settings, e.g. that Auto-merge does nothing
     /// while validation is off (d0064).
     pub effective: EffectiveSettings,
+    /// With several repos, each repo's page (137): the settings as they apply in it, and their problems. Empty for a
+    /// one-repo project, whose settings are `settings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoSettingsReply>,
+}
+
+/// One repo's settings (137) in [`ProjectSettingsReply::repos`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSettingsReply {
+    pub repo: crate::repos::RepoInfo,
+    /// The project's settings with this repo's setup command, env files, apps, merge check and warm builds.
+    pub settings: ProjectSettings,
+    pub problems: Vec<SettingProblem>,
+    /// Its own MCP servers (140), read in place from its checkout in every tool's file, by name: what a ticket's sessions
+    /// above the repos get, unless switched off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<RepoMcpServer>,
+}
+
+/// One of a repo's MCP servers (140) in [`RepoSettingsReply::mcp_servers`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoMcpServer {
+    /// Its own name in the repo's files (`db`).
+    pub server: String,
+    /// Its name in a session (`backend-db`).
+    pub name: String,
+    /// The repo's files that have it (`backend/.mcp.json`).
+    pub sources: Vec<String>,
+    pub on: bool,
 }
 
 /// The answer to `onboarding.state`: the first run, and the banners kept by the service. A change to the folder

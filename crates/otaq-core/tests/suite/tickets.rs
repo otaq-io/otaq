@@ -31,7 +31,7 @@ async fn create_allocates_numbers_and_lands_in_backlog() {
         (first.board_group(), first.status),
         (StatusSet::Backlog, Status::Backlog)
     );
-    assert_eq!(first.base, Base::Branch("main".into()));
+    assert_eq!(first.base(), Base::Branch("main".into()));
     assert_eq!(first.created_by, me());
 
     assert_eq!(first.priority, Priority::Normal);
@@ -93,7 +93,7 @@ async fn update_fields() {
     assert_eq!(updated.title, "Checkout page");
     assert!(updated.body.contains("```ts\npay()\n```"));
     assert_eq!(updated.priority, Priority::High);
-    assert_eq!(updated.base, Base::Branch("release/2.3".into()));
+    assert_eq!(updated.base(), Base::Branch("release/2.3".into()));
     assert_eq!(updated.updated_by, Some(agent("SHOP-9")));
 
     for bad in [TicketUpdate {
@@ -139,7 +139,7 @@ async fn base_branch_rules() {
         )
         .await
         .unwrap();
-    assert_eq!(ticket.base, Base::Branch("develop".into()));
+    assert_eq!(ticket.base(), Base::Branch("develop".into()));
 
     // Started tickets lock their base.
     sqlx::query("UPDATE tickets SET branch_locked = TRUE, started_at = 1 WHERE id = ?")

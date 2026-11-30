@@ -262,7 +262,7 @@ impl Validation {
             return Err(not_running());
         };
         // The worktree must still be what was submitted (VAL-02, VAL-08).
-        if let Some(head) = &round.head
+        if let Some(head) = &round.heads
             && board.worktree_changed(&ticket, head).await?
         {
             return Err(self.changed_under_validation(&ticket).await?);
@@ -592,7 +592,7 @@ impl Validation {
         if !validating(ticket.status) || !self.agent_took_a_turn(ticket_id) {
             return Ok(());
         }
-        let Some(head) = board.open_round(ticket_id).await?.and_then(|r| r.head) else {
+        let Some(head) = board.open_round(ticket_id).await?.and_then(|r| r.heads) else {
             return Ok(());
         };
         if board.worktree_changed(&ticket, &head).await? {
@@ -691,7 +691,7 @@ impl Validation {
             }
             ValidationAction::Retry => {
                 self.step(&ticket, ValidationEvent::RetryValidation).await?;
-                let head = board.submit_head(&ticket).await?;
+                let head = board.submit_heads(&ticket).await?;
                 self.let_go_held(&ticket).await?;
                 board.reopen_round(&ticket, &head, actor).await?;
                 self.forget_turns(&ticket.id);
@@ -746,7 +746,7 @@ impl Validation {
     ) -> Result<(), BoardError> {
         let board = &self.inner.board;
         let ticket = board.ticket_by_id(ticket_id).await?;
-        let head = board.submit_head(&ticket).await?;
+        let head = board.submit_heads(&ticket).await?;
         // Every check agent starts fresh: no verdict of the interrupted round is kept (0063, d0130 row 17).
         self.let_go_held(&ticket).await?;
         board
@@ -855,7 +855,7 @@ impl Validation {
         }) else {
             return Ok(());
         };
-        let head = round.head.clone();
+        let head = round.heads.clone();
         let ticket = board.ticket_by_id(ticket_id).await?;
         match signal {
             Signal::NeedsYou { prompt } => {
@@ -1144,7 +1144,7 @@ impl Validation {
         let facts = self.check_facts(&ticket).await?;
         let step = transition(facts.state(&ticket), event)
             .map_err(|e| BoardError::refused(Refusal::MoveRefused, e.0))?;
-        let head = board.submit_head(&ticket).await?;
+        let head = board.submit_heads(&ticket).await?;
         board
             .enter_validation(
                 &ticket, &step, &head, summary, hand_over, trigger, false, actor,
@@ -1422,19 +1422,14 @@ impl Validation {
         }
     }
 
-    /// The ticket's worktree, where its checkers run.
+    /// The ticket's room's root, where its checkers start (129: above every repo; a one-repo ticket's worktree).
     fn worktree_of(ticket: &Ticket) -> Result<PathBuf, BoardError> {
-        ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                BoardError::refused(
-                    Refusal::MoveRefused,
-                    format!("{} has no worktree to validate", ticket.key),
-                )
-            })
+        ticket.room_root().ok_or_else(|| {
+            BoardError::refused(
+                Refusal::MoveRefused,
+                format!("{} has no worktree to validate", ticket.key),
+            )
+        })
     }
 
     /// A checker's first prompt: the check's own skill (Q261) by its name when it is Otaq's (the stage's `skill:`, else
@@ -1479,7 +1474,7 @@ impl Validation {
         let board = &inner.board;
         inner.adapters.unavailable(runs_on.tool)?;
         let worktree = Self::worktree_of(ticket)?;
-        let launched = inner.adapters.launch(
+        let mut launched = inner.adapters.launch(
             runs_on.tool,
             &LaunchRequest {
                 role: LaunchRole::Validator,
@@ -1496,12 +1491,25 @@ impl Validation {
             },
         )?;
         let project = board.project(ticket.key.project.as_str()).await?;
+        let root = launched.plan.cwd.clone();
+        // Above several repos, each repo's MCP servers, started in its folder (tuq 140), and its git folders; one repo: nothing.
+        crate::repos::config::add_to_launch(
+            board,
+            &inner.adapters,
+            &mut launched,
+            &project,
+            &ticket.id,
+            &ticket.key.to_string(),
+            &root,
+        )
+        .await;
         let mut prepared = inner.sessions.prepared(launched.prepare);
         // The task skill waits from the session's first instant: a first turn that ends before it is stored would end
         // the check with no result.
         if let Some(task) = &prompt.task {
             let adapter = inner.adapters.of_session(Some(launched.tool));
-            prepared = prepared.with_task_skill(adapter.skill_prompt(task));
+            prepared =
+                prepared.with_task_skill(board.task_skill_prompt(ticket, adapter, task).await);
         }
         let session = prepared
             .spawn(SpawnSpec {

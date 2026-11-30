@@ -169,10 +169,7 @@ pub fn park_text(ticket: &Ticket, flow: &otaq_core::flow::Flow) -> ParkText {
         .shown_stage(flow)
         .or_else(|| flow.first_agent_stage())
         .map_or("Dev", |stage| stage.name.as_str());
-    let branch = ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.clone())
+    let branch = crate::view_models::ticket_repos::branches_line(ticket)
         .unwrap_or_else(|| otaq_core::naming::branch(&ticket.key.to_string()));
     ParkText {
         title: format!("Park {}?", ticket.key),

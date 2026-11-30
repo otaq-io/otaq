@@ -15,27 +15,63 @@ use std::path::Path;
 use super::tickets::Ticket;
 use super::{Board, BoardError};
 use crate::git::Git;
+use crate::repos::{Heads, RepoHead};
 
 impl Board {
-    /// The ticket's base now (see the module), recorded when it moved; `None` without a `base_sha`.
+    /// The ticket's base now (see the module), recorded when it moved; `None` without a `base_sha`. A one-repo
+    /// ticket's: with several repos each repo's is [`Self::current_base_sha_in`], and this is `None`, so nothing
+    /// counts one repo's base as the ticket's.
     pub async fn current_base_sha(&self, ticket: &Ticket) -> Result<Option<String>, BoardError> {
-        let Some(work) = &ticket.work else {
+        if ticket.repos.len() > 1 {
             return Ok(None);
-        };
-        let Some(stored) = &work.base_sha else {
-            return Ok(None);
-        };
-        if ticket.place.is_done() {
-            return Ok(Some(stored.clone()));
         }
-        let Some((cwd, head)) = self.head_ref(ticket).await? else {
+        let Some(repo) = ticket.one_repo() else {
+            return Ok(None);
+        };
+        if repo.base_sha.is_none() || ticket.place.is_done() {
+            return Ok(repo.base_sha.clone());
+        }
+        let Some(row) =
+            crate::repos::tickets::row(self.store().pool(), &ticket.id, &repo.repo).await?
+        else {
+            return Ok(repo.base_sha.clone());
+        };
+        self.current_base_sha_at(ticket, repo, head_ref_in(repo, &row.path))
+            .await
+    }
+
+    /// [`Self::current_base_sha`] in one of the ticket's repos (tuq 122): `repo` is the ticket's row there and
+    /// `checkout` the repo's folder, where its branch is read once the worktree is gone.
+    pub(crate) async fn current_base_sha_in(
+        &self,
+        ticket: &Ticket,
+        repo: &super::tickets::TicketRepoInfo,
+        checkout: &str,
+    ) -> Result<Option<String>, BoardError> {
+        if repo.base_sha.is_none() || ticket.place.is_done() {
+            return Ok(repo.base_sha.clone());
+        }
+        self.current_base_sha_at(ticket, repo, head_ref_in(repo, checkout))
+            .await
+    }
+
+    async fn current_base_sha_at(
+        &self,
+        ticket: &Ticket,
+        repo: &super::tickets::TicketRepoInfo,
+        head: Option<(String, String)>,
+    ) -> Result<Option<String>, BoardError> {
+        let Some(stored) = &repo.base_sha else {
+            return Ok(None);
+        };
+        let Some((cwd, head)) = head else {
             return Ok(Some(stored.clone()));
         };
         let fresh = match newer_base(
             self.git()?,
             Path::new(&cwd),
             &head,
-            ticket.base.branch(),
+            repo.base.branch(),
             stored,
         )
         .await
@@ -49,51 +85,57 @@ impl Board {
         let Some(fresh) = fresh else {
             return Ok(Some(stored.clone()));
         };
-        sqlx::query("UPDATE tickets SET base_sha = ? WHERE id = ? AND base_sha = ?")
-            .bind(&fresh)
-            .bind(&ticket.id)
-            .bind(stored)
-            .execute(self.store().pool())
-            .await
-            .map_err(crate::store::StoreError::from)?;
+        crate::repos::tickets::set_if(
+            self.store().pool(),
+            &ticket.id,
+            &repo.repo,
+            crate::repos::tickets::Field::BaseSha,
+            Some(&fresh),
+            stored,
+        )
+        .await?;
         tracing::info!(key = %ticket.key, from = %stored, to = %fresh, "the ticket's base moved");
         Ok(Some(fresh))
     }
 
-    /// Where the readers count a ticket's commits: the worktree's `HEAD` when it's there, else its branch in the
-    /// repository; `None` with neither. The folder to run git in, and the ref.
-    async fn head_ref(&self, ticket: &Ticket) -> Result<Option<(String, String)>, BoardError> {
-        let Some(work) = &ticket.work else {
-            return Ok(None);
-        };
-        Ok(
-            match (
-                work.worktree.as_deref().filter(|w| Path::new(w).is_dir()),
-                &work.branch,
-            ) {
-                (Some(worktree), _) => Some((worktree.to_owned(), "HEAD".to_owned())),
-                (None, Some(branch)) => Some((
-                    self.project(ticket.key.project.as_str()).await?.repo_path,
-                    format!("refs/heads/{branch}"),
-                )),
-                (None, None) => None,
-            },
-        )
-    }
-
-    /// The commit the ticket's work stands at now ([`Self::head_ref`]), committed files only: uncommitted ones never
-    /// refuse it. `None` without a worktree or branch, or when git can't say.
-    pub(crate) async fn ticket_head(&self, ticket: &Ticket) -> Result<Option<String>, BoardError> {
-        let Some((cwd, head)) = self.head_ref(ticket).await? else {
-            return Ok(None);
-        };
-        match self.git()?.resolve(Path::new(&cwd), &head).await {
-            Ok(sha) => Ok(sha),
-            Err(e) => {
-                tracing::warn!(key = %ticket.key, error = %e, "can't read the ticket's head");
-                Ok(None)
+    /// The commit the ticket's work stands at now in each of its repos (tuq 122): its worktree's `HEAD` there, else
+    /// its branch in the repo's checkout; committed files only, uncommitted ones never refuse it. A repo with neither,
+    /// or where git can't say, has none.
+    pub(crate) async fn ticket_heads(&self, ticket: &Ticket) -> Result<Heads, BoardError> {
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let git = self.git()?;
+        let mut heads = Vec::new();
+        for row in &rows {
+            let Some(repo) = ticket.repos.iter().find(|r| r.repo == row.repo_id) else {
+                continue;
+            };
+            let Some((cwd, head)) = head_ref_in(repo, &row.path) else {
+                continue;
+            };
+            match git.resolve(Path::new(&cwd), &head).await {
+                Ok(Some(sha)) => heads.push(RepoHead {
+                    repo: row.repo_id.clone(),
+                    sha,
+                }),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(key = %ticket.key, repo = row.name, error = %e, "can't read the ticket's head");
+                }
             }
         }
+        Ok(Heads::new(heads))
+    }
+}
+
+/// Where the readers count a ticket's commits in one repo: its worktree's `HEAD`, else its branch in `checkout`.
+fn head_ref_in(repo: &super::tickets::TicketRepoInfo, checkout: &str) -> Option<(String, String)> {
+    match (
+        repo.worktree.as_deref().filter(|w| Path::new(w).is_dir()),
+        &repo.branch,
+    ) {
+        (Some(worktree), _) => Some((worktree.to_owned(), "HEAD".to_owned())),
+        (None, Some(branch)) => Some((checkout.to_owned(), format!("refs/heads/{branch}"))),
+        (None, None) => None,
     }
 }
 

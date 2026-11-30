@@ -20,6 +20,7 @@ pub mod models;
 pub mod oneoff;
 pub mod permissions;
 mod plugins;
+pub mod repo_config;
 pub mod session_file;
 pub mod setup;
 pub mod usage;
@@ -248,6 +249,19 @@ impl AgentTool for Codex {
         launch::launch(self, request)
     }
 
+    fn add_repo_servers(
+        &self,
+        plan: &mut LaunchPlan,
+        servers: &[crate::repos::config::RepoServer],
+    ) {
+        launch::add_repo_servers(&mut plan.args, servers);
+    }
+
+    fn add_repo_git_folders(&self, plan: &mut LaunchPlan, folders: &[std::path::PathBuf]) {
+        launch::add_writable_folders(&mut plan.args, folders);
+        launch::add_room_git_config(&mut plan.env);
+    }
+
     fn unavailable(&self) -> Option<LaunchError> {
         self.held_back()
             .or_else(|| launch::unavailable(&self.context))
@@ -291,6 +305,10 @@ impl AgentTool for Codex {
             return None;
         }
         setup::record_project(&self.context, repo)
+    }
+
+    fn trusts_folder(&self, repo: &Path) -> Option<bool> {
+        Some(!self.context.held_back && setup::trusts_project(&self.context, repo))
     }
 
     fn set_up_tool(&self) -> BoxFuture<'_, SetupReport> {
@@ -398,6 +416,10 @@ impl AgentTool for Codex {
     }
 
     fn long_text_through_file(&self) -> bool {
+        true
+    }
+
+    fn sandboxed_room_git(&self) -> bool {
         true
     }
 

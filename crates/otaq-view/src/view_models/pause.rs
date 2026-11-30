@@ -717,8 +717,10 @@ mod tests {
         let info = |key: &str, paused: bool| ProjectInfo {
             key: key.to_owned(),
             name: format!("{}-web", key.to_lowercase()),
-            repo_path: String::new(),
-            base_branch: "main".to_owned(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                String::new(),
+                "main".to_owned(),
+            )],
             agents_working: u32::from(!paused),
             needs_you: 0,
             paused_since: paused.then_some(1),
@@ -786,8 +788,10 @@ mod tests {
         let info = |key: &str, paused: bool| ProjectInfo {
             key: key.to_owned(),
             name: key.to_lowercase(),
-            repo_path: String::new(),
-            base_branch: "main".to_owned(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                String::new(),
+                "main".to_owned(),
+            )],
             agents_working: 0,
             needs_you: 0,
             paused_since: paused.then_some(1),

@@ -225,13 +225,81 @@ pub fn tab_view(run: &RunInfo, several: bool, hhmm: impl Fn(i64) -> String) -> T
 pub struct TabsView {
     pub key: String,
     pub tabs: Vec<TabView>,
+    /// With several repos (137; frame RUN), the apps grouped by repo in the project's order: each group names its
+    /// repo and its apps (`tabs` by app), or says it has none. Empty for a one-repo project, whose tabs read as today.
+    pub groups: Vec<GroupView>,
 }
+
+/// One repo's apps in the Run tab (137).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "RunGroupView")]
+pub struct GroupView {
+    /// The repo's name: "backend".
+    pub repo: String,
+    /// "home" for the project's home.
+    pub home: Option<String>,
+    /// Its apps, in its order: the `app` of their tabs.
+    pub apps: Vec<String>,
+    /// "No apps" when it has none.
+    pub empty: Option<String>,
+}
+
+/// A repo of a project with several, as the Run tab groups by it: its name, whether it is the home, its apps' names.
+pub struct RepoApps<'a> {
+    pub name: &'a str,
+    pub home: bool,
+    pub apps: Vec<&'a str>,
+}
+
+/// "No apps": a repo's group without any.
+pub const NO_APPS: &str = "No apps";
 
 pub fn tabs_view(runs: &[RunInfo], key: &str, hhmm: impl Fn(i64) -> String) -> TabsView {
     let several = runs.len() > 1;
     TabsView {
         key: key.to_owned(),
         tabs: runs.iter().map(|r| tab_view(r, several, &hhmm)).collect(),
+        groups: Vec::new(),
+    }
+}
+
+/// [`tabs_view`] for a project with several repos (137): every app named, grouped by its repo, in the project's order.
+/// An app still running that no repo lists any more has a tab but no group.
+pub fn grouped_tabs_view(
+    runs: &[RunInfo],
+    key: &str,
+    repos: &[RepoApps],
+    hhmm: impl Fn(i64) -> String,
+) -> TabsView {
+    if repos.len() < 2 {
+        return tabs_view(runs, key, hhmm);
+    }
+    let groups = repos
+        .iter()
+        .map(|r| {
+            let apps: Vec<String> = r
+                .apps
+                .iter()
+                .filter(|a| runs.iter().any(|run| run.app == **a))
+                .map(|a| (*a).to_owned())
+                .collect();
+            GroupView {
+                repo: r.name.to_owned(),
+                home: r.home.then(|| "home".to_owned()),
+                empty: apps.is_empty().then(|| NO_APPS.to_owned()),
+                apps,
+            }
+        })
+        .collect();
+    // A project with no app yet lists one, `app`, not started: it belongs to no repo, so the tab stays as today's.
+    let none_yet = repos.iter().all(|r| r.apps.is_empty());
+    TabsView {
+        key: key.to_owned(),
+        tabs: runs
+            .iter()
+            .map(|r| tab_view(r, !none_yet || runs.len() > 1, &hhmm))
+            .collect(),
+        groups: if none_yet { Vec::new() } else { groups },
     }
 }
 
@@ -324,13 +392,34 @@ pub struct FillView {
     pub open_url: String,
 }
 
+/// The Repo choice of a project with several repos (143): which repo the app belongs to. A new app's is a dropdown
+/// with nothing picked until the user picks (unless one repo alone can take it); an existing app's shows its repo,
+/// locked, since editing never moves it.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(rename = "RunCommandRepo")]
+pub struct RepoPickView {
+    /// "Repo"
+    pub label: &'static str,
+    /// The picked repo's name, else "Choose a repo…".
+    pub value: String,
+    pub picked: Option<String>,
+    /// The project's repos, the picked one checked; one the ticket has no copy of is disabled, saying why.
+    pub items: Vec<MenuItem>,
+    /// `false` for an existing app: it stays in its repo.
+    pub editable: bool,
+    /// Under the choice: why Save waits ("Pick the repo this app belongs to."), or that an app stays in its repo.
+    pub hint: Option<&'static str>,
+}
+
 /// The run-command dialog (RUN-02; *13 → 1 · Empty … 5 · Saved*).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(rename = "RunCommandView")]
 pub struct CommandView {
     pub project: String,
     pub title: String,
     pub intro: &'static str,
+    /// With several repos (143): the repo the app belongs to; `None` for a one-repo project.
+    pub repo: Option<RepoPickView>,
     pub command_placeholder: &'static str,
     pub url_label: &'static str,
     pub optional: &'static str,
@@ -351,12 +440,57 @@ pub struct CommandView {
     pub fill: Option<FillView>,
 }
 
+/// The Repo choice (143), with several repos only.
+fn repo_pick_view(model: &RunCommandModel) -> Option<RepoPickView> {
+    if !model.several_repos() {
+        return None;
+    }
+    let ticket = model.ticket.as_ref().map(|(k, _)| k.to_string());
+    let items = model
+        .repos
+        .iter()
+        .map(|r| {
+            let item = MenuItem::new(r.id.as_str(), r.name.as_str())
+                .checked(model.repo.as_deref() == Some(r.id.as_str()));
+            match (&ticket, r.not_in_ticket) {
+                (Some(key), true) => item
+                    .disabled(true)
+                    .hint(format!("Not in {key}: added after it started")),
+                _ => item,
+            }
+        })
+        .collect();
+    let hint = if !model.asks_repo {
+        Some("An app stays in its repo.")
+    } else if model.needs_repo() {
+        Some("Pick the repo this app belongs to.")
+    } else {
+        None
+    };
+    Some(RepoPickView {
+        label: "Repo",
+        value: model
+            .repo_name()
+            .map_or_else(|| "Choose a repo\u{2026}".to_owned(), str::to_owned),
+        picked: model.repo.clone(),
+        items,
+        editable: model.asks_repo && !matches!(model.phase, Phase::Saved { .. }),
+        hint,
+    })
+}
+
 pub fn command_view(model: &RunCommandModel, command: &str, fill: Option<FillView>) -> CommandView {
     CommandView {
         project: model.project.clone(),
         title: model.title(),
-        intro: "Runs in the ticket\u{2019}s worktree when you press Run. Use $PORT if it listens on a port. Saved in \
-                project settings \u{2014} nothing is written to the repo.",
+        intro: if model.several_repos() {
+            "Runs in the repo\u{2019}s folder, in the ticket\u{2019}s copy of it, when you press Run. Use $PORT if it \
+             listens on a port. Saved in project settings, under that repo \u{2014} nothing is written to the repo."
+        } else {
+            "Runs in the ticket\u{2019}s worktree when you press Run. Use $PORT if it listens on a port. Saved in \
+             project settings \u{2014} nothing is written to the repo."
+        },
+        repo: repo_pick_view(model),
         command_placeholder: "e.g. pnpm dev \u{b7} dotnet run \u{b7} cargo run -- serve \u{b7} python -m app",
         url_label: "Open URL",
         optional: "optional",
@@ -525,6 +659,64 @@ mod tests {
         let line = tab_view(&r, false, |_| "11:48".into()).set_by.unwrap();
         assert_eq!(line.text, "Set by Dev on SHOP-27");
         assert_eq!(line.undo, "Undo");
+    }
+
+    /// With several repos the Run tab lists each repo's apps under its name, in the project's order; a repo without
+    /// any says so (137; frame RUN). One repo reads as today, with no groups.
+    #[test]
+    fn the_apps_are_grouped_by_repo() {
+        let app = |name: &str| RunInfo {
+            app: name.into(),
+            ..run(RunState::NotStarted)
+        };
+        let runs = [app("api"), app("web"), app("storybook")];
+        let repos = [
+            RepoApps {
+                name: "shop",
+                home: true,
+                apps: Vec::new(),
+            },
+            RepoApps {
+                name: "backend",
+                home: false,
+                apps: vec!["api"],
+            },
+            RepoApps {
+                name: "frontend",
+                home: false,
+                apps: vec!["web", "storybook"],
+            },
+        ];
+        let v = grouped_tabs_view(&runs, "SHOP-19", &repos, HHMM);
+        type Group<'a> = (&'a str, Option<&'a str>, Vec<&'a str>, Option<&'a str>);
+        let groups: Vec<Group> = v
+            .groups
+            .iter()
+            .map(|g| {
+                (
+                    g.repo.as_str(),
+                    g.home.as_deref(),
+                    g.apps.iter().map(String::as_str).collect(),
+                    g.empty.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("shop", Some("home"), vec![], Some(NO_APPS)),
+                ("backend", None, vec!["api"], None),
+                ("frontend", None, vec!["web", "storybook"], None),
+            ]
+        );
+        // Every app is named, even a repo's only one.
+        assert!(v.tabs.iter().all(|t| t.app.is_some()));
+
+        // One repo: today's tabs, no groups.
+        let one = grouped_tabs_view(&runs[..1], "SHOP-19", &repos[1..2], HHMM);
+        assert!(one.groups.is_empty());
+        assert_eq!(one.tabs[0].app, None);
+        assert_eq!(one, tabs_view(&runs[..1], "SHOP-19", HHMM));
     }
 
     #[test]
@@ -707,6 +899,73 @@ mod tests {
             )
         );
         assert!(!v.can_save);
+        assert_eq!(v.repo, None, "one repo: no Repo choice (143)");
+    }
+
+    /// tuq 143: the Repo choice of a project with several repos, from a ticket that started before frontend was added
+    /// and from the project; an existing app's repo shows locked.
+    #[test]
+    fn the_run_command_dialog_asks_which_repo_with_several() {
+        use crate::view_models::run_command::RepoChoice;
+        let repos = |frontend_missing: bool| {
+            vec![
+                RepoChoice {
+                    id: "r-be".into(),
+                    name: "backend".into(),
+                    not_in_ticket: false,
+                },
+                RepoChoice {
+                    id: "r-fe".into(),
+                    name: "frontend".into(),
+                    not_in_ticket: frontend_missing,
+                },
+            ]
+        };
+        let mut m =
+            RunCommandModel::new("SHOP", "shop", "Strong", None, "").with_repos(repos(false), None);
+        let v = command_view(&m, "pnpm dev", None);
+        assert!(
+            v.intro
+                .starts_with("Runs in the repo\u{2019}s folder, in the ticket\u{2019}s copy of it")
+        );
+        let repo = v.repo.unwrap();
+        assert_eq!(repo.label, "Repo");
+        assert_eq!(repo.value, "Choose a repo\u{2026}");
+        assert_eq!(repo.picked, None);
+        assert!(repo.editable);
+        assert_eq!(repo.hint, Some("Pick the repo this app belongs to."));
+        assert_eq!(
+            repo.items
+                .iter()
+                .map(|i| (i.label.as_str(), i.checked, i.disabled))
+                .collect::<Vec<_>>(),
+            [("backend", false, false), ("frontend", false, false)]
+        );
+        assert!(!v.can_save, "Save waits for the pick");
+        m.pick_repo("r-fe");
+        let v = command_view(&m, "pnpm dev", None);
+        let repo = v.repo.unwrap();
+        assert_eq!((repo.value.as_str(), repo.hint), ("frontend", None));
+        assert!(repo.items[1].checked);
+        assert!(v.can_save);
+
+        let r = run(RunState::NotStarted);
+        let m = RunCommandModel::new("SHOP", "shop", "Strong", Some(&r), "")
+            .with_repos(repos(true), None);
+        let repo = command_view(&m, "", None).repo.unwrap();
+        assert_eq!(repo.value, "backend", "the one repo that can take it");
+        assert!(repo.items[1].disabled);
+        assert_eq!(
+            repo.items[1].hint.as_deref(),
+            Some("Not in SHOP-19: added after it started")
+        );
+
+        let m = RunCommandModel::new("SHOP", "shop", "Strong", None, "cargo run")
+            .with_repos(repos(false), Some("r-be"));
+        let repo = command_view(&m, "cargo run", None).repo.unwrap();
+        assert_eq!(repo.value, "backend");
+        assert!(!repo.editable, "an existing app keeps its repo");
+        assert_eq!(repo.hint, Some("An app stays in its repo."));
     }
 
     #[test]

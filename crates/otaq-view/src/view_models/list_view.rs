@@ -431,6 +431,7 @@ delivery: {delivers: pr, mode: click, model: default, skill: open-pr}
             tickets,
             visible: None,
             project_base: Some("main"),
+            repo_bases: &[],
             now_ms: NOW,
             dev_budget: None,
             folded: &[],

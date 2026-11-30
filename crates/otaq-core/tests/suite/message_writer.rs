@@ -24,19 +24,15 @@ fn me() -> Actor {
     Actor::User("me".into())
 }
 
-async fn world() -> TestService {
-    TestService::start_with(|config| ServiceConfig {
+/// The service, its agent tool being `script` (`sh -c`, the launch's arguments as `$@`).
+async fn world_running(script: &'static str) -> TestService {
+    TestService::start_with(move |config| ServiceConfig {
         launch: Some(LaunchContext {
             bin_dir: "/nonexistent".into(),
             plugin_dir: "/nonexistent/plugin".into(),
             path: std::env::var_os("PATH").unwrap_or_default(),
             claude: ClaudeLaunch {
-                program: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    "exec sleep 60".into(),
-                    "sh".into(),
-                ],
+                program: vec!["sh".into(), "-c".into(), script.into(), "sh".into()],
                 config_dir: None,
             },
         }),
@@ -55,7 +51,12 @@ struct Setup {
 /// SHOP-1 waiting in Review with one commit; Checker (not Dev's Developer) is the delivery's agent and writes the
 /// message in a delivery session of its own.
 async fn setup() -> Setup {
-    let w = world().await;
+    setup_running("exec sleep 60").await
+}
+
+/// [`setup`], the agent tool being `script` ([`world_running`]).
+async fn setup_running(script: &'static str) -> Setup {
+    let w = world_running(script).await;
     let repo = w.repos.clone_with_origin("shop-web", "main", 1);
     w.board
         .add_project(&AddProject {
@@ -192,7 +193,7 @@ impl Setup {
     }
 
     async fn running_keys(&self) -> Vec<String> {
-        otaq_core::usage::activity::working(self.w.board.store())
+        otaq_core::usage::activity::working(self.w.board.store(), self.w.board.session_prompts())
             .await
             .unwrap()
             .into_iter()
@@ -290,7 +291,7 @@ async fn merging_with_the_plain_message_ends_the_writer_and_leaves_no_worktree()
     let s = setup().await;
     s.asks().await;
     assert!(s.running_keys().await.contains(&"SHOP-1".to_owned()));
-    let worktree = s.ticket.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = s.ticket.worktree().unwrap().to_owned();
 
     let plain = s.proposal().await;
     let merged =
@@ -391,14 +392,7 @@ impl Setup {
     }
 
     fn worktree(&self) -> std::path::PathBuf {
-        self.ticket
-            .work
-            .as_ref()
-            .unwrap()
-            .worktree
-            .clone()
-            .unwrap()
-            .into()
+        self.ticket.worktree().unwrap().to_owned().into()
     }
 }
 
@@ -463,4 +457,272 @@ async fn approve_offers_the_plain_message_when_the_writer_cant_be_asked_again() 
             .is_none()
     );
     s.w.stop().await;
+}
+
+/// The writer's tool prints its arguments, then waits.
+const PRINTS_ARGS: &str =
+    "for a in \"$@\"; do printf 'ARG %s\\n' \"$a\"; done; printf 'READY\\n'; exec sleep 60";
+
+/// The writer's tool ignores the hang-up a stop sends (as a busy tool may for a moment): its stop takes Otaq's whole
+/// grace period before the kill.
+const SLOW_TO_STOP: &str = "trap '' HUP; sleep 60; sleep 60";
+
+impl Setup {
+    /// The writer sends its message (`otaq pr message --stdin`).
+    async fn writes(&self) {
+        self.w
+            .board
+            .store_delivery_message(
+                "SHOP-1",
+                r#"{"title": "SHOP-1 Retry on timeout", "description": "Retries once.", "branch": "otaq/SHOP-1-retry"}"#,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The writer's turn ends, as its tool's hook reports it.
+    async fn turn_ends(&self) {
+        self.w
+            .tool_events(
+                &self.caller(),
+                Tool::Claude,
+                vec![ToolEvent::TurnEnded {
+                    background: otaq_core::signals::background::BackgroundWork::default(),
+                    last_message: Some("Done.".into()),
+                }],
+            )
+            .await;
+    }
+
+    /// The writer's session still runs a moment after its turn ended.
+    async fn writer_keeps_running(&self) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            self.w.sessions.info(&self.writer.id).unwrap().is_running(),
+            "the writer goes on"
+        );
+        assert!(self.running_keys().await.contains(&"SHOP-1".to_owned()));
+    }
+
+    /// The project's own Open PR skill, which Claude Code has, as for any remote the built-in skill can't read.
+    async fn own_open_pr_skill(&self) {
+        let folder = otaq_core::skills::testing::skill_folder(self.w.data.root(), "my-pr");
+        self.w
+            .use_step_skill(otaq_core::board::settings::WorkflowStep::OpenPr, &folder)
+            .await;
+        self.w.claude_has_skill("my-pr").await;
+    }
+
+    /// Approve & open PR, then Push & open PR on the dialog as it opened.
+    async fn opens_pr(&self) {
+        let outcome = self.w.prs.open("SHOP-1", true, false, &me()).await.unwrap();
+        assert!(
+            matches!(outcome, otaq_core::pr::service::PrOutcome::Started { .. }),
+            "{outcome:?}"
+        );
+        let flow = self
+            .w
+            .board
+            .pr_flow(&self.ticket.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = self
+            .w
+            .prs
+            .confirm("SHOP-1", &flow.proposal.unwrap(), false, &me())
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, otaq_core::pr::service::PrOutcome::Started { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    /// The ticket's live delivery session, once one other than the writer runs.
+    async fn next_delivery(&self) -> SessionInfo {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(s) = self
+                    .w
+                    .sessions
+                    .running_of(&self.ticket.id, SessionKind::Delivery)
+                    .filter(|s| s.id != self.writer.id)
+                {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a delivery session for the PR")
+    }
+
+    fn writer_end(&self) -> Option<String> {
+        self.w.sessions.info(&self.writer.id).unwrap().end_reason
+    }
+}
+
+/// Once it has written its message, the writer's turn end stops its session while the ticket waits in Review (tuq
+/// 010, 2026-11-30): no process is left, Running no longer counts or lists the ticket, and the session reads as
+/// finished, not stopped or interrupted. The ticket keeps waiting for you, with the message ready.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_wrote_its_message_stops_as_finished() {
+    let s = setup().await;
+    assert!(s.running_keys().await.contains(&"SHOP-1".to_owned()));
+    s.writes().await;
+    s.turn_ends().await;
+    s.writer_ends().await;
+    assert_eq!(
+        s.writer_end().as_deref(),
+        Some(otaq_core::session::END_FINISHED)
+    );
+    assert!(
+        !s.running_keys().await.contains(&"SHOP-1".to_owned()),
+        "Running no longer counts it"
+    );
+    let message =
+        s.w.board
+            .delivery_message(&s.ticket.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(message.state, MessageState::Ready);
+    // Ended by Otaq, it changes nothing else: no Interrupted, no new request for the message.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.w.status("SHOP-1").await, Status::WaitingForYou);
+    assert!(
+        s.w.sessions
+            .running_of(&s.ticket.id, SessionKind::Delivery)
+            .is_none()
+    );
+    s.w.stop().await;
+}
+
+/// A turn end that leaves the writer something to do keeps its session: no message yet, a prompt waiting for
+/// permission, a message waiting to be typed into it, a PR step under way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_with_something_left_to_do_keeps_running() {
+    let s = setup().await;
+    // Its turn ended without the message.
+    s.turn_ends().await;
+    s.writer_keeps_running().await;
+
+    // Waiting for permission (its turn hasn't ended), message or not.
+    s.writes().await;
+    s.asks().await;
+    s.writer_keeps_running().await;
+    s.w.signals
+        .apply_events(
+            &s.caller(),
+            Tool::Claude,
+            &[ToolEvent::NewTurn { prompt: None }],
+        )
+        .await
+        .unwrap();
+
+    // Something waits to be typed into it.
+    s.w.deliveries
+        .hold_delivery(
+            &s.writer.id,
+            otaq_core::session::deliveries::DeliveryKind::AgentMessage,
+            "One more thing.",
+        )
+        .await
+        .unwrap();
+    assert!(!s.w.prs.delivery_turn_ended(&s.writer.id).await.unwrap());
+    sqlx::query("DELETE FROM pending_deliveries WHERE session_id = ?")
+        .bind(&s.writer.id)
+        .execute(s.w.board.store().pool())
+        .await
+        .unwrap();
+
+    // A PR step is under way: Approve & open PR's dialog is open.
+    s.own_open_pr_skill().await;
+    let outcome = s.w.prs.open("SHOP-1", true, false, &me()).await.unwrap();
+    assert!(
+        matches!(outcome, otaq_core::pr::service::PrOutcome::Started { .. }),
+        "{outcome:?}"
+    );
+    s.turn_ends().await;
+    s.writer_keeps_running().await;
+    assert!(!s.w.prs.delivery_turn_ended(&s.writer.id).await.unwrap());
+
+    // The dialog cancelled, nothing is left: it stops.
+    s.w.prs.cancel("SHOP-1", &me()).await.unwrap();
+    assert!(s.w.prs.delivery_turn_ended(&s.writer.id).await.unwrap());
+    assert_eq!(
+        s.writer_end().as_deref(),
+        Some(otaq_core::session::END_FINISHED)
+    );
+    s.w.stop().await;
+}
+
+/// Approve & open PR clicked while the writer's session is being stopped waits for the stop, then starts the PR in a
+/// session of its own: it never types into the session going away (the stop and a PR step's start are one at a time
+/// per ticket).
+#[tokio::test(flavor = "multi_thread")]
+async fn approve_and_open_pr_during_the_writers_stop_waits_for_it() {
+    let s = setup_running(SLOW_TO_STOP).await;
+    s.own_open_pr_skill().await;
+    s.writes().await;
+    let stopping = {
+        let (prs, writer) = (s.w.prs.clone(), s.writer.id.clone());
+        tokio::spawn(async move { prs.delivery_turn_ended(&writer).await })
+    };
+    // The stop is under way: the tool ignored the hang-up, so its session runs until the kill.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(s.w.sessions.info(&s.writer.id).unwrap().is_running());
+
+    s.opens_pr().await;
+    assert!(
+        !s.w.sessions.info(&s.writer.id).unwrap().is_running(),
+        "the PR step waited for the stop"
+    );
+    assert!(stopping.await.unwrap().unwrap());
+    assert_eq!(
+        s.writer_end().as_deref(),
+        Some(otaq_core::session::END_FINISHED)
+    );
+    let pr = s.next_delivery().await;
+    assert_ne!(pr.id, s.writer.id);
+    s.w.stop().await;
+}
+
+/// The stopped writer's conversation, gone from its tool (Claude Code saved no transcript for it): Approve & open PR
+/// starts a fresh delivery session instead of a resume that would fail; with the transcript there, it resumes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn approve_and_open_pr_resumes_the_stopped_writer_or_starts_afresh() {
+    for saved in [false, true] {
+        let s = setup_running(PRINTS_ARGS).await;
+        s.own_open_pr_skill().await;
+        let id = s.writer.tool_session_id.clone().expect("Claude Code's id");
+        if saved {
+            let transcript = otaq_core::agent_tools::claude::transcript::transcript_path(
+                &s.w.claude_dir(),
+                &s.worktree(),
+                &id,
+            );
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(&transcript, "").unwrap();
+        }
+        s.writes().await;
+        s.turn_ends().await;
+        s.writer_ends().await;
+        assert_eq!(
+            s.writer_end().as_deref(),
+            Some(otaq_core::session::END_FINISHED)
+        );
+
+        s.opens_pr().await;
+        let pr = s.next_delivery().await;
+        let out = s.w.wait_for_output(&pr.id, "READY").await;
+        let args: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.trim_end().strip_prefix("ARG "))
+            .collect();
+        let resumed = args.windows(2).any(|w| w[0] == "--resume" && w[1] == id);
+        assert_eq!(resumed, saved, "saved: {saved}, {args:?}");
+        s.w.stop().await;
+    }
 }

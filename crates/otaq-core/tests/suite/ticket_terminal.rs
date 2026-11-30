@@ -74,7 +74,7 @@ async fn printing(
                 "-c".into(),
                 format!("printf '{output}'; printf '\\033[0m<end>'; exec cat"),
             ],
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![],
             size,
             tool: None,

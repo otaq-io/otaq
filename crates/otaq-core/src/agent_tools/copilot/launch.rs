@@ -116,6 +116,44 @@ pub(super) fn launch(
     })
 }
 
+/// A several-repo room's MCP servers (tuq 140, [`crate::repos::config`]) added to a launch's `args`, before
+/// `--no-auto-update` (so never after the prompt): `--additional-mcp-config '{"mcpServers": {"backend-db": …}}'`, each
+/// entry as the repo's `.mcp.json` has it, with `cwd` its repo's folder for one Copilot starts (Copilot honours it, the
+/// probe, M1), `type` `local` when it names none, and every tool (`tools: ["*"]`) when it names none. The user's and
+/// the home's own servers load as they do.
+pub(super) fn add_repo_servers(
+    args: &mut Vec<String>,
+    servers: &[crate::repos::config::RepoServer],
+) {
+    use serde_json::Value;
+    if servers.is_empty() {
+        return;
+    }
+    let entries: serde_json::Map<String, Value> = servers
+        .iter()
+        .map(|server| {
+            let mut entry = server.entry.clone();
+            if server.local {
+                entry.insert("cwd".to_owned(), server.folder.display().to_string().into());
+                entry.entry("type").or_insert_with(|| Value::from("local"));
+            }
+            entry
+                .entry("tools")
+                .or_insert_with(|| serde_json::json!(["*"]));
+            (server.name.clone(), Value::Object(entry))
+        })
+        .collect();
+    let config = serde_json::json!({ "mcpServers": entries }).to_string();
+    let at = args
+        .iter()
+        .position(|a| a == NO_AUTO_UPDATE)
+        .unwrap_or(args.len());
+    args.splice(at..at, [MCP_CONFIG_FLAG.to_owned(), config]);
+}
+
+/// Copilot's flag for servers added at launch (a JSON string, or `@<file>`).
+pub(super) const MCP_CONFIG_FLAG: &str = "--additional-mcp-config";
+
 /// The model as Copilot takes it (d0088: unchanged): an exact id → `--model <id>`; Auto with a tier →
 /// `--model auto --auto-tier <tier>` (a tier without `--model auto` stops the launch, the models report, row 3);
 /// none → nothing, Copilot's own default. One exception, for a `resume` only (decision 117): a conversation that ran
@@ -715,16 +753,32 @@ mod tests {
                 "SessionStart",
                 "Stop",
                 "UserPromptSubmit",
-                "errorOccurred"
+                "errorOccurred",
+                "postToolUse",
+                "preToolUse"
             ]
         );
         let name = naming::COMMAND_NAME;
         for (event, groups) in hooks["hooks"].as_object().unwrap() {
-            let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
+            let hook = &groups[0]["hooks"][0];
+            // The tool-use events run the dispatcher (tuq 139); the others the observing hook.
+            let what = match event.as_str() {
+                "preToolUse" | "postToolUse" => "hook-dispatch",
+                _ => "hook",
+            };
             assert_eq!(
-                command,
+                hook["command"],
                 format!(
-                    "command -v {name} >/dev/null 2>&1 || exit 0; {name} hook --tool copilot {event}"
+                    "command -v {name} >/dev/null 2>&1 || exit 0; {name} {what} --tool copilot {event}"
+                )
+            );
+            // Windows runs the `powershell` line in pwsh, which can't run the sh guard and turns a failing exit into
+            // 1: Get-Command instead, and otaq's own exit code (a refusal's 2) passed on.
+            assert_eq!(
+                hook["powershell"],
+                format!(
+                    "if (Get-Command {name} -CommandType Application -ErrorAction SilentlyContinue) \
+                     {{ {name} {what} --tool copilot {event}; exit $LASTEXITCODE }}"
                 )
             );
         }
@@ -749,5 +803,69 @@ mod tests {
         ));
         assert!(!conversation_not_found(b"Resume     copilot --resume=5f1c"));
         assert_eq!(resume_hint("5f1c"), "copilot --resume 5f1c");
+    }
+
+    /// tuq 140: a two-repo room's servers come in one `--additional-mcp-config` before `--no-auto-update`, both `db`s
+    /// kept and the one switched off left out, each started in its repo (`cwd`, which Copilot honours).
+    #[test]
+    fn a_two_repo_rooms_servers_start_in_their_repos() {
+        use crate::agent_tools::AgentTool;
+        use crate::agent_tools::test_support::{servers, two_repo_room};
+        let dir = tempfile::tempdir().unwrap();
+        let room = two_repo_room(dir.path());
+        let install = install();
+        let adapter = Copilot::with_context(install.copilot.clone());
+        let before = adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        adapter.add_repo_servers(
+            &mut plan,
+            &servers(crate::agent_tools::Tool::Copilot, &room),
+        );
+        let at = plan
+            .args
+            .iter()
+            .position(|a| a == "--additional-mcp-config")
+            .unwrap();
+        assert_eq!(plan.args[at + 2], NO_AUTO_UPDATE);
+        let config: serde_json::Value = serde_json::from_str(&plan.args[at + 1]).unwrap();
+        let folder = |repo: &str| room.root.join(repo).display().to_string();
+        assert_eq!(
+            config,
+            serde_json::json!({"mcpServers": {
+                "backend-db": {
+                    "type": "local", "command": "node", "args": ["tools/db-server.js", "backend"],
+                    "env": {"DB": "backend"}, "cwd": folder("backend"), "tools": ["*"],
+                },
+                "frontend-db": {
+                    "type": "local", "command": "node", "args": ["tools/db-server.js", "frontend"],
+                    "env": {"DB": "frontend"}, "cwd": folder("frontend"), "tools": ["*"],
+                },
+                "frontend-docs": {"type": "http", "url": "https://docs.example/mcp", "tools": ["*"]},
+            }})
+        );
+        let mut without = plan.clone();
+        without.args.drain(at..at + 2);
+        assert_eq!(without.args, before.args);
+        assert_eq!(plan.env, before.env);
+    }
+
+    /// A one-repo launch stays byte for byte as today.
+    #[test]
+    fn a_one_repo_launch_is_unchanged() {
+        use crate::agent_tools::AgentTool;
+        use crate::agent_tools::test_support::{one_repo_room, servers};
+        let dir = tempfile::tempdir().unwrap();
+        let install = install();
+        let adapter = Copilot::with_context(install.copilot.clone());
+        let before = adapter.launch(&request(LaunchRole::TicketAgent)).unwrap();
+        let mut plan = before.clone();
+        adapter.add_repo_servers(
+            &mut plan,
+            &servers(
+                crate::agent_tools::Tool::Copilot,
+                &one_repo_room(dir.path()),
+            ),
+        );
+        assert_eq!(plan, before);
     }
 }

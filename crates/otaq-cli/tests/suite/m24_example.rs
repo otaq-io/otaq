@@ -175,6 +175,7 @@ impl World {
             path: path.into(),
             base_only: false,
             worktree: None,
+            repo: None,
         });
         match self.ask(request).await.unwrap() {
             Reply::ProjectTree(tree) => *tree,
@@ -188,6 +189,7 @@ impl World {
             path: path.into(),
             base_only: false,
             worktree: None,
+            repo: None,
         });
         match self.ask(request).await.unwrap() {
             Reply::ProjectFile(file) => *file,
@@ -324,11 +326,7 @@ async fn the_files_view_reads_the_example() {
     world
         .until("SHOP-29's agent works in its worktree", async || {
             let t = world.ticket("SHOP-29").await;
-            t.status == Status::Working
-                && t.work
-                    .as_ref()
-                    .and_then(|w| w.worktree.as_deref())
-                    .is_some_and(|wt| Path::new(wt).is_dir())
+            t.status == Status::Working && t.worktree().is_some_and(|wt| Path::new(wt).is_dir())
         })
         .await;
     world
@@ -339,15 +337,7 @@ async fn the_files_view_reads_the_example() {
                 .any(|l| l.starts_with("SHOP-29 "))
         })
         .await;
-    let tier_wt = PathBuf::from(
-        world
-            .ticket("SHOP-29")
-            .await
-            .work
-            .unwrap()
-            .worktree
-            .unwrap(),
-    );
+    let tier_wt = PathBuf::from(world.ticket("SHOP-29").await.worktree().unwrap().to_owned());
     std::fs::write(tier_wt.join("src/lib/pricing.ts"), rewrite(&base, 41, 52)).unwrap();
     // SHOP-36 on release/2.3 changes vat.ts.
     world.skip_to("SHOP", 36).await;
@@ -431,6 +421,7 @@ async fn the_files_view_reads_the_example() {
             project: "SHOP".into(),
             path: "src/lib/pricing.ts".into(),
             ticket: "SHOP-19".into(),
+            repo: None,
         }))
         .await
         .unwrap();

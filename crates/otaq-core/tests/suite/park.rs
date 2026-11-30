@@ -72,10 +72,9 @@ async fn park_keeps_the_work_and_back_in_dev_resumes_the_conversation() {
         .ticket("SHOP-1")
         .await
         .unwrap()
-        .work
+        .worktree()
         .unwrap()
-        .worktree
-        .unwrap();
+        .to_owned();
     std::fs::write(std::path::Path::new(&worktree).join("draft.ts"), "wip\n").unwrap();
 
     let err = w.review.park("SHOP-1", false, &me()).await.unwrap_err();
@@ -97,9 +96,13 @@ async fn park_keeps_the_work_and_back_in_dev_resumes_the_conversation() {
         "files kept"
     );
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(row.parked);
     assert_eq!((row.agent_port, row.run_port), (None, None), "ports freed");
-    assert!(row.branch_name.is_some());
+    assert!(row_repo.branch_name.is_some());
 
     // Back to Dev: the same conversation, new ports.
     w.board

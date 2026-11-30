@@ -82,6 +82,9 @@ pub fn approve_and_merge_into(base: &str) -> String {
 pub struct CardExtras {
     /// The project's base branch; a ticket on another base says so ("on release/2.3").
     pub project_base: Option<String>,
+    /// With several repos (137): each repo's own base in the project, by repo id. A repo of the ticket on another base
+    /// than its own says so, whether or not the repos share one. Empty for one repo, which reads `project_base`.
+    pub project_bases: Vec<(String, String)>,
     /// Queued: what it waits for ("waits for SHOP-20 to merge", T-0077, T-0083).
     pub waits_for: Option<String>,
     /// A parent only waits for the user's merge (Review, PR open).
@@ -839,7 +842,7 @@ fn status_part(ticket: &Ticket, status: Status, x: &CardExtras, now_ms: i64) -> 
     // Approve & merge or a start running its git steps: the step git is really on, and the hook that runs and for how
     // long, whether the Merging dialog is open or not.
     if let Some(git) = &flags.git {
-        let line = crate::view_models::git_progress::card_line(git, now_ms);
+        let line = crate::view_models::git_progress::ticket_line(ticket, git, now_ms);
         return Some(match git.operation {
             otaq_core::domain::GitOperation::Merge => Part::flag(
                 flag(R::Busy, MERGING, &line, Legend::Validating).colored(Palette::Working),
@@ -1096,6 +1099,8 @@ fn status_part(ticket: &Ticket, status: Status, x: &CardExtras, now_ms: i64) -> 
                 Some(AutoMergeStop::HookRefused) => {
                     ("Needs you".to_owned(), "Hook refused the merge")
                 }
+                // Rare, several repos: some landed and the rest didn't; Retry lands what's left (tuq 136).
+                Some(AutoMergeStop::PartlyLanded) => ("Needs you".to_owned(), "Didn\u{2019}t land"),
                 _ => (format!("Conflicts \u{d7}{n}"), "Keeps conflicting"),
             };
             Part::flag(
@@ -1240,8 +1245,11 @@ fn status_part(ticket: &Ticket, status: Status, x: &CardExtras, now_ms: i64) -> 
         // Stays in the last stage until marked merged (FLW-16, `s03-46`): "PR #481 open · Opened by Shipper · 2 h
         // ago".
         Status::PrOpen => {
-            let n = flags.pr_number?;
-            let open = format!("PR #{n} open");
+            // Several repos (tuq 136): "2 PRs open", then the one left, as the card's line.
+            let open = match crate::view_models::card_line::prs_open_line(ticket) {
+                Some(line) => line,
+                None => format!("PR #{} open", flags.pr_number?),
+            };
             Part::flag(
                 flag(R::Outcome, &open, &open, Legend::PrOpen),
                 Some(pr_opened_line(ticket, x, now_ms)),
@@ -1629,13 +1637,23 @@ fn pr_opened_line(ticket: &Ticket, x: &CardExtras, now_ms: i64) -> String {
     }
 }
 
+/// What a card names as the ticket's base when the conflict doesn't say: the project's base for a one-repo ticket, as
+/// always; with several repos the ticket's own, each once ("main and develop").
+pub(crate) fn its_base(ticket: &Ticket, x: &CardExtras) -> Option<String> {
+    if crate::view_models::ticket_repos::several(ticket) {
+        Some(crate::view_models::ticket_repos::targets_short(ticket))
+    } else {
+        x.project_base.clone()
+    }
+}
+
 /// "Keeps conflicting with main" (FLW-17, `s03-46`).
 fn keeps_conflicting(ticket: &Ticket, x: &CardExtras) -> String {
     let target = ticket
         .flags
         .conflicts_with
-        .as_ref()
-        .or(x.project_base.as_ref());
+        .clone()
+        .or_else(|| its_base(ticket, x));
     match target {
         Some(target) => format!("Keeps conflicting with {target}"),
         None => "Keeps conflicting".to_owned(),
@@ -2469,9 +2487,35 @@ fn fact_parts(ticket: &Ticket, x: &CardExtras) -> Vec<Part> {
             Tone::Muted,
         ));
     }
-    if let (Base::Branch(base), Some(project)) = (&ticket.base, &x.project_base)
+    let delivered = matches!(ticket.status, Status::Merged | Status::ClosedNotMerged);
+    if crate::view_models::ticket_repos::several(ticket) {
+        // Several repos: those off their own repo's base in the project ("frontend on release/2.3"), each against its
+        // own, so it shows when the repos' bases differ too; unread, against the base the repos share, if any.
+        let own_base = |repo: &str| -> Option<&str> {
+            match x.project_bases.is_empty() {
+                false => x
+                    .project_bases
+                    .iter()
+                    .find(|(id, _)| id == repo)
+                    .map(|(_, base)| base.as_str()),
+                true => x.project_base.as_deref(),
+            }
+        };
+        if !delivered {
+            let off: Vec<(&str, &str)> = ticket
+                .repos
+                .iter()
+                .filter(|r| own_base(&r.repo).is_some_and(|base| r.base.branch() != base))
+                .map(|r| (r.name.as_str(), r.base.branch()))
+                .collect();
+            if !off.is_empty() {
+                let text = crate::view_models::ticket_repos::repos_by_base(off, "on");
+                parts.push(Part::quiet(text, Tone::Muted));
+            }
+        }
+    } else if let (Base::Branch(base), Some(project)) = (&ticket.base(), &x.project_base)
         && base != project
-        && !matches!(ticket.status, Status::Merged | Status::ClosedNotMerged)
+        && !delivered
     {
         parts.push(Part::quiet(format!("on {base}"), Tone::Muted));
     }
@@ -2487,9 +2531,27 @@ fn fact_parts(ticket: &Ticket, x: &CardExtras) -> Vec<Part> {
             Part::quiet(text, Tone::Warning).hover(schema_overlap_hover(&work.schema_overlap)),
         );
     }
-    // d0121: it went on without its remote; git's reason on hover. Gone at the next fetch that works.
-    if let Some(warning) = ticket.work.as_ref().and_then(|w| w.remote_warning.as_ref())
-        && !matches!(ticket.status, Status::Merged | Status::ClosedNotMerged)
+    // d0121: it went on without its remote; git's reason on hover. Gone at the next fetch that works. With several
+    // repos, every repo whose fetch failed, each naming its repo (tuq 136): "frontend: Couldn't update develop…".
+    let delivered = matches!(ticket.status, Status::Merged | Status::ClosedNotMerged);
+    let several = ticket
+        .work
+        .as_ref()
+        .map_or(&[][..], |w| w.remote_warnings.as_slice());
+    if !delivered && !several.is_empty() {
+        for w in several {
+            let mut hover = remote_warning_hover(&w.warning);
+            hover.title = format!("{}: {}", w.repo, hover.title);
+            parts.push(
+                Part::quiet(
+                    format!("{}: {}", w.repo, remote_warning_text(&w.warning)),
+                    Tone::Warning,
+                )
+                .hover(Some(hover)),
+            );
+        }
+    } else if let Some(warning) = ticket.work.as_ref().and_then(|w| w.remote_warning.as_ref())
+        && !delivered
     {
         parts.push(
             Part::quiet(remote_warning_text(warning), Tone::Warning)
@@ -2510,6 +2572,39 @@ pub fn hook_refusal(ticket: &Ticket) -> Option<&otaq_core::git::RefusedHook> {
 /// "Needs you · commit-msg hook refused the merge": the card's line while a hook's refusal waits for the user.
 pub fn hook_refusal_line(ticket: &Ticket) -> Option<String> {
     hook_refusal(ticket).map(|r| format!("Needs you \u{b7} {}", r.line()))
+}
+
+/// The repos a partly landed merge left (tuq 136): those of the ticket not landed, when the ticket stopped so;
+/// `None` otherwise.
+pub fn not_landed(ticket: &Ticket) -> Option<Vec<&str>> {
+    if ticket.stopped_in_place() != Some(otaq_core::domain::AutoMergeStop::PartlyLanded) {
+        return None;
+    }
+    let landed = ticket.repos.iter().filter(|r| r.landed).count();
+    // The stop's own words name the repos that didn't land: "frontend didn’t land: …".
+    let named = ticket
+        .signal
+        .as_ref()
+        .and_then(|s| s.text.as_deref())
+        .and_then(|t| t.split_once(" didn\u{2019}t land"))
+        .map(|(repos, _)| repos.split(", ").collect::<Vec<_>>());
+    Some(named.unwrap_or_else(|| {
+        ticket
+            .repos
+            .iter()
+            .filter(|r| !r.landed && landed > 0)
+            .map(|r| r.name.as_str())
+            .collect()
+    }))
+}
+
+/// "Needs you · frontend didn't land" (E4-A5): a merge that landed some repos and not these.
+pub fn partly_landed_line(ticket: &Ticket) -> Option<String> {
+    let left = not_landed(ticket)?;
+    Some(format!(
+        "Needs you \u{b7} {} didn\u{2019}t land",
+        left.join(", ")
+    ))
 }
 
 /// The hook refused one of the PR's commit messages (Approve & open PR), not a step of the merge: the way on is the PR
@@ -2822,6 +2917,11 @@ fn second_action(status: Status, ticket: &Ticket, x: &CardExtras) -> Option<Card
         Status::WaitingForYou if x.custom_flow && your_check_buttons(ticket) => {
             quiet(CardActionKind::Fail, FAIL)
         }
+        // Several repos' PRs: it marks every PR not marked yet, as the Pull requests section's header (tuq 136).
+        Status::PrOpen if crate::view_models::ticket_repos::prs_per_repo(ticket) => quiet(
+            CardActionKind::MarkMerged,
+            crate::view_models::ticket_repos::MARK_ALL_MERGED,
+        ),
         Status::PrOpen if ticket.flags.pr_number.is_some() => {
             quiet(CardActionKind::MarkMerged, "Mark merged")
         }
@@ -2950,7 +3050,7 @@ fn action(status: Status, kept: bool, ticket: &Ticket, x: &CardExtras) -> Option
         }
         Status::ToDeliver => Some(CardAction {
             kind: CardActionKind::LocalMerge,
-            label: approve_and_merge_into(ticket.base.branch()).into(),
+            label: approve_and_merge_into(&super::ticket_repos::targets_short(ticket)).into(),
             icon: None,
             primary: true,
         }),
@@ -3093,11 +3193,20 @@ pub fn asked_meta(flags: &otaq_core::domain::Flags) -> Option<String> {
     })
 }
 
-/// "GitHub" / "Azure DevOps" for a ticket with a PR, from the PR's URL (no setting, REV-11).
+/// "GitHub" / "Azure DevOps" for a ticket with a PR, from the PR's URL (no setting, REV-11). With PRs in several repos
+/// (tuq 136), each repo's PR's provider once ("GitHub", or "GitHub and Azure DevOps"); a repo without a PR (a home
+/// merged locally) has no say.
 pub fn pr_provider_label(ticket: &Ticket) -> Option<String> {
     ticket.flags.pr_number?;
-    let url = ticket.work.as_ref()?.pr_url.as_deref()?;
-    otaq_core::pr::provider::Provider::detect(url).map(|p| p.name().to_owned())
+    let mut names: Vec<&str> = Vec::new();
+    for url in ticket.repos.iter().filter_map(|r| r.pr_url.as_deref()) {
+        if let Some(name) = otaq_core::pr::provider::Provider::detect(url).map(|p| p.name())
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| crate::view_models::agent_tools_page::and_list(&names))
 }
 
 /// Parents: the first `shown` keys, then "+N" ("SHOP-17, SHOP-18 +1").
@@ -3125,6 +3234,133 @@ mod tests {
 
     fn card(t: &Ticket) -> CardViewModel {
         CardViewModel::from(t, &main_project(), NOW)
+    }
+
+    /// Two repos on different bases: the card names both bases where it names one for a one-repo ticket (Merged, the
+    /// local merge's button, a conflict), and a repo moved off the base the project's repos share says so.
+    #[test]
+    fn a_two_repo_card_names_each_base() {
+        let text = |vm: &CardViewModel| format!("{vm:?}");
+        let two = |status| card_fixtures::in_two_repos(ticket("SHOP-40", "Profile", status));
+        let merged = card(&two(Status::Merged));
+        assert!(
+            text(&merged).contains("Merged into main and develop"),
+            "{}",
+            text(&merged)
+        );
+        let one = card(&ticket("SHOP-40", "Profile", Status::Merged));
+        assert!(text(&one).contains("Merged into main"));
+        let deliver = card(&two(Status::ToDeliver));
+        assert_eq!(
+            deliver
+                .one_line
+                .action
+                .as_ref()
+                .map(|a| a.label.to_string())
+                .as_deref(),
+            Some("Approve & merge into main and develop")
+        );
+        let fixing = card(&two(Status::MergeConflictFixing));
+        assert!(
+            text(&fixing).contains("Conflicts with main and develop"),
+            "{}",
+            text(&fixing)
+        );
+        // The project's repos share main: frontend moved off it says so; differing project bases leave it unsaid.
+        let mut moved = two(Status::Backlog);
+        moved.repos[1].base = Base::Branch("release/2.3".into());
+        assert!(text(&card(&moved)).contains("frontend on release/2.3"));
+        let differing = CardViewModel::from(&moved, &CardExtras::default(), NOW);
+        assert!(!text(&differing).contains(" on release/2.3"));
+    }
+
+    /// 137: when the project's repos have bases of their own (backend `main`, frontend `develop`), each of the ticket's
+    /// repos is compared with its own: frontend on `release/2.3` says so, a ticket on each repo's own base says
+    /// nothing.
+    #[test]
+    fn a_two_repo_card_compares_each_repo_with_its_own_project_base() {
+        let text = |vm: &CardViewModel| format!("{vm:?}");
+        let x = CardExtras {
+            project_bases: crate::view_models::ticket_repos::repo_bases(&card_fixtures::two_repos()),
+            ..CardExtras::default()
+        };
+        let on_own = card_fixtures::in_two_repos(ticket("SHOP-40", "Profile", Status::Backlog));
+        let shown = text(&CardViewModel::from(&on_own, &x, NOW));
+        assert!(
+            !shown.contains(" on develop") && !shown.contains(" on main"),
+            "{shown}"
+        );
+        let mut moved = on_own.clone();
+        moved.repos[1].base = Base::Branch("release/2.3".into());
+        let shown = text(&CardViewModel::from(&moved, &x, NOW));
+        assert!(shown.contains("frontend on release/2.3"), "{shown}");
+        assert!(!shown.contains("backend on"), "{shown}");
+    }
+
+    /// Several repos' PRs (tuq 136): the provider label names each repo's PR's provider once, and the success toast
+    /// names the repos rather than one PR's number.
+    #[test]
+    fn a_two_repo_prs_provider_and_toast_name_every_repo() {
+        let mut t = card_fixtures::in_two_repos(ticket("SHOP-40", "Profile", Status::PrOpen));
+        t.flags.pr_number = Some(12);
+        t.repos[0].pr_url = Some("https://github.com/shop/backend/pull/12".into());
+        t.repos[1].pr_url =
+            Some("https://dev.azure.com/shop/web/_git/frontend/pullrequest/31".into());
+        assert_eq!(
+            pr_provider_label(&t).as_deref(),
+            Some("GitHub and Azure DevOps")
+        );
+        let toast = crate::view_models::pr_page::success_toast(
+            &t,
+            otaq_core::pr::flow::FlowKind::Open,
+            "main and develop",
+        )
+        .unwrap();
+        assert_eq!(
+            toast.title,
+            "PRs opened on GitHub and Azure DevOps in backend and frontend"
+        );
+        // A home merged locally has no PR: the label is the other repo's.
+        t.repos[0].pr_url = None;
+        assert_eq!(pr_provider_label(&t).as_deref(), Some("Azure DevOps"));
+    }
+
+    /// Frame D2-C (tuq 122): in your check, a several-repo ticket that changed more than one repo counts them on its
+    /// line; one changed repo, or a one-repo ticket, reads as today.
+    #[test]
+    fn a_ticket_in_review_counts_the_repos_it_changed() {
+        let one = |vm: &CardViewModel| vm.one_line.line.as_ref().map(|l| l.text.clone());
+        let mut t = card_fixtures::ticket(
+            "SHOP-40",
+            "Show the user\u{2019}s avatar",
+            Status::WaitingForYou,
+        );
+        assert_eq!(
+            one(&card(&t)),
+            Some("Ready for you".to_owned()),
+            "one repo: today's card"
+        );
+        let repo = |id: &str, changed: bool| otaq_core::board::tickets::TicketRepoInfo {
+            repo: id.into(),
+            name: id.into(),
+            changed,
+            ..Default::default()
+        };
+        t.repos = vec![
+            repo("backend", true),
+            repo("frontend", false),
+            repo("admin", false),
+        ];
+        assert_eq!(
+            one(&card(&t)),
+            Some("Ready for you".to_owned()),
+            "one changed repo"
+        );
+        t.repos[1].changed = true;
+        assert_eq!(
+            one(&card(&t)),
+            Some("Ready for you \u{b7} 2 repos".to_owned())
+        );
     }
 
     /// Agents run the app (T4): several apps keep the 12-character flag: their names while they fit, else how many; the ports go
@@ -4927,9 +5163,9 @@ mod tests {
         let mut t = ticket("SHOP-26", "Add sitemap", Status::PrOpen);
         t.flags.pr_number = Some(481);
         t.work = Some(otaq_core::board::tickets::Work {
-            pr_url: Some("https://github.com/acme/shop-web/pull/481".into()),
             ..Default::default()
         });
+        t.repos[0].pr_url = Some("https://github.com/acme/shop-web/pull/481".into());
         let vm = card(&t);
         assert_eq!(flag_of(&vm), Some("PR #481 open"));
         assert!(vm.hover.details.contains(&"GitHub".to_owned()));
@@ -5014,6 +5250,34 @@ mod tests {
         for status in [Status::Working, Status::Merged] {
             t.status = status;
             assert_eq!(decisions_label(&t), None, "{status:?}");
+        }
+    }
+
+    /// Two repos on different bases whose fetches both failed: the card names each repo's warning, not only the first.
+    #[test]
+    fn a_two_repo_card_shows_every_repos_remote_warning() {
+        use otaq_core::domain::{RemoteWarning, RepoRemoteWarning, WentOn};
+        let warning = |repo: &str, branch: &str| RepoRemoteWarning {
+            repo: repo.into(),
+            warning: RemoteWarning {
+                went_on: WentOn::Started,
+                branch: branch.into(),
+                remote: "origin".into(),
+                reason: format!("{repo}: Host key verification failed."),
+            },
+        };
+        let mut t = card_fixtures::in_two_repos(ticket("SHOP-18", "Checkout API", Status::Working));
+        t.work = Some(otaq_core::board::tickets::Work {
+            remote_warning: Some(warning("backend", "main").warning),
+            remote_warnings: vec![warning("backend", "main"), warning("frontend", "develop")],
+            ..Default::default()
+        });
+        let shown = format!("{:?}", card(&t));
+        for line in [
+            "backend: Couldn\u{2019}t update main from origin \u{b7} started from your local main",
+            "frontend: Couldn\u{2019}t update develop from origin \u{b7} started from your local develop",
+        ] {
+            assert!(shown.contains(line), "{line} in {shown}");
         }
     }
 

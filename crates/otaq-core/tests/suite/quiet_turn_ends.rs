@@ -60,7 +60,7 @@ async fn agent_on(
             }),
             program: program.into(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![("PS1".into(), prompt_of(tool).into())],
             size: TerminalSize {
                 cols: 200,
@@ -444,7 +444,7 @@ async fn project_agent_on(w: &TestService, id: &str, tool: Tool) -> Caller {
             ticket: None,
             program: "sh".into(),
             args: Vec::new(),
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![("PS1".into(), String::new())],
             size: TerminalSize::default(),
             tool: Some(tool),
@@ -535,7 +535,7 @@ async fn sh_of_kind(w: &TestService, ticket: &Ticket, kind: SessionKind, tool: T
             }),
             program: "sh".into(),
             args: Vec::new(),
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![("PS1".into(), String::new())],
             size: TerminalSize::default(),
             tool: Some(tool),
@@ -959,7 +959,7 @@ async fn copilot_screen(w: &TestService, ticket: &Ticket, kind: SessionKind) -> 
                 .iter()
                 .map(|a| (*a).to_owned())
                 .collect(),
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: Vec::new(),
             size: TerminalSize {
                 cols: 100,

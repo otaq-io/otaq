@@ -111,6 +111,20 @@ async fn connect_without_a_service_fails() {
     ));
 }
 
+/// On Unix a socket this process may not open counts as no service (only Windows reports a refused pipe, 0.4
+/// issue 9): a stale socket left with odd permissions doesn't block the next start, which replaces it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_socket_counts_as_no_service() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, data, config) = setup();
+    DataDir::ensure_dir(data.root()).unwrap();
+    let _listener = otaq_core::ipc::Listener::bind(&data.socket_path()).unwrap();
+    std::fs::set_permissions(data.socket_path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let error = Client::connect(config).await.err().expect("refused");
+    assert!(matches!(error, ClientError::NotRunning(_)), "{error:?}");
+}
+
 #[tokio::test]
 async fn reconnects_after_the_service_restarts() {
     let (_tmp, data, config) = setup();

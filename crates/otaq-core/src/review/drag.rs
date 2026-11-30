@@ -171,7 +171,7 @@ impl Review {
                 // The note is checked and its report copied, then uncommitted changes refused, before anything stops.
                 let hand_over = note_hand_over(board, &ticket, answers, asked, actor).await?;
                 let ran = async {
-                    let head = board.submit_head(&ticket).await?;
+                    let head = board.submit_heads(&ticket).await?;
                     self.stop_where_it_is(&ticket, &flow, Stop::WorkingHere, validation)
                         .await?;
                     let event = event_of(&flow, &ticket, to, true, &[], false, answers.note)
@@ -429,7 +429,7 @@ impl Review {
         let names: Vec<&str> = skipped.iter().map(|s| s.name.as_str()).collect();
         let event = event_of(flow, ticket, to, false, &names, false, "");
         let check_head = match to.is_agent_check() {
-            true => Some(board.submit_head(ticket).await?),
+            true => Some(board.submit_heads(ticket).await?),
             false => None,
         };
         self.stop_where_it_is(ticket, flow, Stop::Forward, validation)

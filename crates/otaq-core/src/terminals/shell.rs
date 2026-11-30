@@ -105,12 +105,8 @@ impl Shells {
         if let Some(running) = self.sessions.running_of(&ticket.id, SessionKind::Shell) {
             return Ok(running);
         }
-        let worktree = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
-            .map(PathBuf::from)
-            .filter(|w| w.is_dir());
+        // The room's root: the worktree of a one-repo ticket, above every repo otherwise.
+        let worktree = ticket.room_root().filter(|w| w.is_dir());
         let Some(worktree) = worktree else {
             return Err(BoardError::refused(
                 Refusal::NoWorktree,
@@ -183,7 +179,8 @@ impl Shells {
                 ticket: None,
                 program: self.env.shell.clone(),
                 args: self.env.shell_args.clone(),
-                cwd: PathBuf::from(&project.repo_path),
+                // "In the project": its one repo; with several, its home's checkout, else the folder they share.
+                cwd: project.folder(),
                 env: self.env.env(&self.data, None, None),
                 size: START_SIZE,
                 tool: None,
@@ -295,7 +292,7 @@ impl Shells {
         let project = self.board.project(ticket.key.project.as_str()).await?;
         // `$PORT` is the app's port while the project has one app (or none yet); with several the Shell gets only
         // `OTAQ_PORT_<NAME>`, so a script never reaches the wrong app (agents run the app).
-        let settings = self.board.project_settings(&project.key).await?;
+        let settings = self.board.run_settings(&project.key).await?;
         let apps = match self
             .ports
             .app_ports(&ticket.id, &settings.port_apps())

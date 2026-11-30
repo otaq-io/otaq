@@ -2,11 +2,13 @@
 //! its Agent stage with a summary and the ticket moves to the next stage: **Ready for Review** on the default flow.
 //!
 //! It is **refused while the worktree has uncommitted files**, tracked or untracked: "2 files are not committed.
-//! Commit them, or discard them if they're scratch files". The agent commits through the Commit skill; Otaq
-//! never commits by itself (GIT-08). Otaq runs no tests or checks of its own (P5).
+//! Commit them, or discard them if they're scratch files"; with several repos, in any of them, naming each ("… not
+//! committed in frontend", tuq 122). The agent commits through the Commit skill; Otaq never commits by itself
+//! (GIT-08). Otaq runs no tests or checks of its own (P5).
 //!
-//! On submit the service records the review head (`review_head_sha`, the worktree's `HEAD`) and when the ticket
-//! entered review (`review_entered_at`), for "changed since you reviewed it" later (T-0097). The summary is the agent's
+//! On submit the service records the review head (`review_head_sha`, the worktree's `HEAD`, in each repo's row) and
+//! when the ticket entered review (`review_entered_at`), for "changed since you reviewed it" later (T-0097), which
+//! compares every repo and names those that changed. The summary is the agent's
 //! comment on the ticket (CMT-05), posted with the move; History records `review_submitted` ("Submitted for review")
 //! when the next stage is a human check, else `stage_finished` ("Finished Dev", Q263).
 
@@ -20,6 +22,8 @@ use super::wait::{BindQueued, Cause, WaitKind};
 use super::{Board, BoardError, Refusal};
 use crate::domain::{Actor, ReviewEntry, Status};
 use crate::flow::engine::Move;
+use crate::repos::heads::nested_within;
+use crate::repos::{Heads, RepoHead};
 use crate::signals::LIVE;
 use crate::store::now_ms;
 use crate::store::tickets::{set_queued, set_state_since};
@@ -120,11 +124,40 @@ pub(crate) fn stage_finished(
     flow: &crate::flow::Flow,
     ticket: &Ticket,
     summary: &str,
-    head: &str,
+    heads: &Heads,
 ) -> serde_json::Value {
     let id = ticket.place.stage().unwrap_or_default();
     let name = flow.stage(id).map_or(id, |s| s.name.as_str());
-    json!({ "stage": name, "stage_id": id, "summary": summary.trim(), "head": head })
+    let mut payload = json!({ "stage": name, "stage_id": id, "summary": summary.trim() });
+    heads.put_in(&mut payload);
+    payload
+}
+
+/// [`uncommitted_message`] for a ticket with several repos (tuq 122), naming each repo with files not committed, in
+/// its repos' order: "2 files are not committed in frontend. Commit them, …", "3 files are not committed: 2 in
+/// backend, 1 in frontend. Commit them, or discard them if they're scratch files".
+pub fn uncommitted_message_in(repos: &[(&str, usize)]) -> String {
+    let total: usize = repos.iter().map(|(_, n)| n).sum();
+    let files = match total {
+        1 => "1 file is not committed".to_owned(),
+        n => format!("{n} files are not committed"),
+    };
+    let in_repos = match repos {
+        [(name, _)] => format!(" in {name}"),
+        _ => format!(
+            ": {}",
+            repos
+                .iter()
+                .map(|(name, n)| format!("{n} in {name}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let what = match total {
+        1 => "Commit it, or discard it if it's a scratch file",
+        _ => "Commit them, or discard them if they're scratch files",
+    };
+    format!("{files}{in_repos}. {what}")
 }
 
 /// "2 files are not committed. Commit them, or discard them if they're scratch files".
@@ -184,31 +217,42 @@ impl Board {
         .await
     }
 
-    /// A submit's checks (REV-07): the ticket has a worktree with nothing uncommitted. Returns its head.
-    pub(crate) async fn submit_head(&self, ticket: &Ticket) -> Result<String, BoardError> {
-        let worktree = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
-            .ok_or_else(|| {
-                BoardError::refused(
-                    Refusal::MoveRefused,
-                    format!("{} has no worktree to submit", ticket.key),
-                )
-            })?;
-        let git = self.git()?;
-        let uncommitted = git.uncommitted_files(Path::new(&worktree)).await?;
-        if !uncommitted.is_empty() {
+    /// A submit's checks (REV-07): the ticket has a worktree with nothing uncommitted, in every repo it has one in
+    /// (tuq 122: "2 files are not committed in frontend"). Returns its head in each.
+    pub(crate) async fn submit_heads(&self, ticket: &Ticket) -> Result<Heads, BoardError> {
+        let worktrees = ticket.worktrees();
+        if worktrees.is_empty() {
             return Err(BoardError::refused(
-                Refusal::Uncommitted,
-                uncommitted_message(uncommitted.len()),
+                Refusal::MoveRefused,
+                format!("{} has no worktree to submit", ticket.key),
             ));
         }
-        Ok(git
-            .run(Path::new(&worktree), &["rev-parse", "HEAD"])
-            .await?
-            .trim()
-            .to_owned())
+        let git = self.git()?;
+        let mut dirty: Vec<(&str, usize)> = Vec::new();
+        for (repo, worktree) in &worktrees {
+            let at = Path::new(worktree);
+            let nested = nested_within(at, worktrees.iter().map(|(_, w)| Path::new(*w)));
+            let uncommitted = crate::helpers::room::uncommitted(git, at, &nested).await?;
+            if !uncommitted.is_empty() {
+                dirty.push((repo.name.as_str(), uncommitted.len()));
+            }
+        }
+        if !dirty.is_empty() {
+            let message = match ticket.repos.len() > 1 {
+                true => uncommitted_message_in(&dirty),
+                false => uncommitted_message(dirty[0].1),
+            };
+            return Err(BoardError::refused(Refusal::Uncommitted, message));
+        }
+        let mut heads = Vec::new();
+        for (repo, worktree) in &worktrees {
+            let sha = git.run(Path::new(worktree), &["rev-parse", "HEAD"]).await?;
+            heads.push(RepoHead {
+                repo: repo.repo.clone(),
+                sha: sha.trim().to_owned(),
+            });
+        }
+        Ok(Heads::new(heads))
     }
 
     /// `summary` is History's line; the comment is `hand_over`'s, posted with the move.
@@ -220,7 +264,7 @@ impl Board {
         entry: Option<ReviewEntry>,
         actor: &Actor,
     ) -> Result<Ticket, BoardError> {
-        let head = self.submit_head(&ticket).await?;
+        let heads = self.submit_heads(&ticket).await?;
         let now = now_ms();
         // The agent's `stage next`, or the user's Move to next stage (STG-06), when no agent check comes next: those
         // run through `crate::validation::Validation::submit` (none on a flow with Validation off).
@@ -240,19 +284,17 @@ impl Board {
                 .and_then(|id| flow.stage(id))
                 .is_some_and(crate::flow::Stage::is_human_check);
         let (kind, payload) = if into_human_check {
-            (
-                EventKind::ReviewSubmitted,
-                // The stage it leaves and its head: what that stage's run committed ends there (`files.stages`).
-                json!({
-                    "summary": summary.trim(),
-                    "head": head,
-                    "stage_id": ticket.place.stage().unwrap_or_default(),
-                }),
-            )
+            // The stage it leaves and its head: what that stage's run committed ends there (`files.stages`).
+            let mut payload = json!({
+                "summary": summary.trim(),
+                "stage_id": ticket.place.stage().unwrap_or_default(),
+            });
+            heads.put_in(&mut payload);
+            (EventKind::ReviewSubmitted, payload)
         } else {
             (
                 EventKind::StageFinished,
-                stage_finished(&flow, &ticket, summary, &head),
+                stage_finished(&flow, &ticket, summary, &heads),
             )
         };
         let mut tx = self.store.begin_write().await?;
@@ -264,7 +306,6 @@ impl Board {
             .await?;
         sqlx::query(concat!(
             "UPDATE tickets SET stage_id = ?, state = ?,
-                                review_head_sha = CASE WHEN ? THEN review_head_sha ELSE ? END,
                                 review_entered_at = CASE WHEN ? THEN review_entered_at ELSE ? END,
                                 review_entry = CASE WHEN ? THEN review_entry ELSE ? END, ",
             set_queued!(),
@@ -281,8 +322,6 @@ impl Board {
         .bind(step.place.stage_id())
         .bind(status.as_str())
         .bind(waits)
-        .bind(&head)
-        .bind(waits)
         .bind(now)
         .bind(waits)
         .bind(entry.map(|e| e.as_str()))
@@ -297,6 +336,15 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        if !waits {
+            crate::repos::tickets::set_heads(
+                &mut tx,
+                &ticket.id,
+                crate::repos::tickets::Field::ReviewHead,
+                &heads,
+            )
+            .await?;
+        }
         record_event(&mut tx, &ticket.id, kind, actor, payload).await?;
         tx.commit().await?;
         tracing::info!(key = %ticket.key, %actor, ?kind, "stage ended");
@@ -322,7 +370,10 @@ mod tests {
             priority: Default::default(),
             place: Place::of(status, Some(stage), None),
             status,
-            base: Base::Branch("main".into()),
+            repos: vec![crate::board::tickets::TicketRepoInfo {
+                base: Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: false,
             depends_on: Vec::new(),
             flags: Flags::default(),
@@ -403,6 +454,24 @@ mod tests {
             "1 file is not committed. Commit it, or discard it if it's a scratch file"
         );
     }
+
+    /// With several repos the refusal names the repos with files not committed (tuq 122).
+    #[test]
+    fn the_refusal_names_the_repos_with_several() {
+        assert_eq!(
+            uncommitted_message_in(&[("frontend", 2)]),
+            "2 files are not committed in frontend. Commit them, or discard them if they're scratch files"
+        );
+        assert_eq!(
+            uncommitted_message_in(&[("frontend", 1)]),
+            "1 file is not committed in frontend. Commit it, or discard it if it's a scratch file"
+        );
+        assert_eq!(
+            uncommitted_message_in(&[("backend", 2), ("frontend", 1)]),
+            "3 files are not committed: 2 in backend, 1 in frontend. Commit them, or discard them if they're \
+             scratch files"
+        );
+    }
 }
 
 /// One commit made after the review began.
@@ -427,16 +496,64 @@ pub enum ApproveCheck {
         reviewed: String,
         head: String,
     },
+    /// A ticket with several repos changed since review (tuq 122): each repo that did, in the ticket's repo order,
+    /// with its new commits and files as [`Self::Changed`] has them for one repo. Repos with nothing new aren't listed.
+    ChangedIn {
+        repos: Vec<RepoChanged>,
+    },
+}
+
+/// One repo of [`ApproveCheck::ChangedIn`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RepoChanged {
+    /// The repo's id (`ProjectInfo.repos`).
+    pub repo: String,
+    pub name: String,
+    pub new_commits: Vec<NewCommit>,
+    pub files: Vec<crate::git::diff::ChangedFile>,
+    /// The reviewed head in this repo, for `diff.file` of only its new commits (as [`ApproveCheck::Changed`]'s).
+    pub reviewed: String,
+    pub head: String,
+}
+
+/// What changed in one repo since its review ([`Board::approve_check`]).
+struct SinceReview {
+    new_commits: Vec<NewCommit>,
+    files: Vec<crate::git::diff::ChangedFile>,
+    reviewed: String,
+    head: String,
 }
 
 /// "SHOP-18 changed since you reviewed it · 1 new commit".
 pub fn changed_message(key: &str, commits: usize) -> String {
-    let n = if commits == 1 {
+    format!(
+        "{key} changed since you reviewed it \u{b7} {}",
+        new_commits(commits)
+    )
+}
+
+/// [`changed_message`] for a ticket with several repos, naming the repos that changed (tuq 122): "SHOP-18 changed
+/// since you reviewed it · 1 new commit in frontend", "… · 3 new commits in backend and frontend".
+pub fn changed_message_in(key: &str, repos: &[RepoChanged]) -> String {
+    let commits: usize = repos.iter().map(|r| r.new_commits.len()).sum();
+    let names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
+    let names = match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    format!(
+        "{key} changed since you reviewed it \u{b7} {} in {names}",
+        new_commits(commits)
+    )
+}
+
+fn new_commits(commits: usize) -> String {
+    if commits == 1 {
         "1 new commit".to_owned()
     } else {
         format!("{commits} new commits")
-    };
-    format!("{key} changed since you reviewed it \u{b7} {n}")
+    }
 }
 
 impl Board {
@@ -445,24 +562,84 @@ impl Board {
     /// change: the reviewed head is compared as if it had the same target commits merged in.
     pub async fn approve_check(&self, key: &str) -> Result<ApproveCheck, BoardError> {
         let ticket = self.ticket(key).await?;
-        let Some(row) = self.store.ticket(&ticket.id).await? else {
+        if ticket.repos.len() > 1 {
+            return self.approve_check_in_repos(&ticket).await;
+        }
+        let Some(row) = crate::repos::tickets::one_of_ticket(self.store.pool(), &ticket.id).await?
+        else {
             return Ok(ApproveCheck::Unchanged);
         };
         let (Some(reviewed), Some(branch)) = (row.review_head_sha, row.branch_name) else {
             return Ok(ApproveCheck::Unchanged);
         };
-        let project = self.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.repo_path);
+        let repo = Path::new(&row.path);
+        let target = self.merge_target(&ticket).await?.target;
+        Ok(
+            match self
+                .changed_since_review(repo, &reviewed, &branch, &target)
+                .await?
+            {
+                Some(changed) => ApproveCheck::Changed {
+                    new_commits: changed.new_commits,
+                    files: changed.files,
+                    reviewed: changed.reviewed,
+                    head: changed.head,
+                },
+                None => ApproveCheck::Unchanged,
+            },
+        )
+    }
+
+    /// [`Self::approve_check`] of a ticket with several repos (tuq 122): every repo compared with its own reviewed
+    /// head, and the repos with new commits named. A repo with no reviewed head, or none of its own since, is
+    /// unchanged.
+    async fn approve_check_in_repos(&self, ticket: &Ticket) -> Result<ApproveCheck, BoardError> {
+        let rows = crate::repos::tickets::of_ticket(self.store.pool(), &ticket.id).await?;
+        let mut repos = Vec::new();
+        for row in rows {
+            let (Some(reviewed), Some(branch)) = (&row.review_head_sha, &row.branch_name) else {
+                continue;
+            };
+            let target = row.base_branch.clone().unwrap_or_default();
+            if let Some(changed) = self
+                .changed_since_review(Path::new(&row.path), reviewed, branch, &target)
+                .await?
+            {
+                repos.push(RepoChanged {
+                    repo: row.repo_id.clone(),
+                    name: row.name.clone(),
+                    new_commits: changed.new_commits,
+                    files: changed.files,
+                    reviewed: changed.reviewed,
+                    head: changed.head,
+                });
+            }
+        }
+        Ok(match repos.is_empty() {
+            true => ApproveCheck::Unchanged,
+            false => ApproveCheck::ChangedIn { repos },
+        })
+    }
+
+    /// What changed on `branch` in `repo` since its review head `reviewed`: its new commits, oldest first, and the
+    /// files they changed. `None` when nothing did. What the target brought in when its branch was merged into the
+    /// ticket's since the review isn't a change ([`Self::reviewed_with_target`]).
+    async fn changed_since_review(
+        &self,
+        repo: &Path,
+        reviewed: &str,
+        branch: &str,
+        target: &str,
+    ) -> Result<Option<SinceReview>, BoardError> {
         let git = self.git()?;
         let Some(head) = git.resolve(repo, &format!("refs/heads/{branch}")).await? else {
-            return Ok(ApproveCheck::Unchanged);
+            return Ok(None);
         };
         if head == reviewed {
-            return Ok(ApproveCheck::Unchanged);
+            return Ok(None);
         }
-        let target = self.merge_target(&ticket).await?.target;
         let (from, brought_in) = self
-            .reviewed_with_target(repo, &reviewed, &head, &target)
+            .reviewed_with_target(repo, reviewed, &head, target)
             .await?;
         let range = format!("{reviewed}..{head}");
         let mut args = vec!["log", "--reverse", "--format=%H%x09%s", range.as_str()];
@@ -485,14 +662,14 @@ impl Board {
             .changed_files(repo, &crate::git::diff::DiffSpec::between(&from, &head))
             .await?;
         if new_commits.is_empty() && files.is_empty() {
-            return Ok(ApproveCheck::Unchanged);
+            return Ok(None);
         }
-        Ok(ApproveCheck::Changed {
+        Ok(Some(SinceReview {
             new_commits,
             files,
             reviewed: from,
             head,
-        })
+        }))
     }
 
     /// What `head` is compared with: the reviewed head, or, when target commits were merged into the branch after
@@ -566,44 +743,57 @@ impl Board {
         if old_head == new_head {
             return Ok(());
         }
-        let Some(row) = self.store.ticket(ticket_id).await? else {
+        // A one-repo ticket's one row ([`Self::record_otaq_update_in`] names the repo of a ticket with several).
+        let Some(row) = crate::repos::tickets::one_of_ticket(self.store.pool(), ticket_id).await?
+        else {
             return Ok(());
         };
-        let approved: Option<String> =
-            sqlx::query_scalar("SELECT approved_sha FROM tickets WHERE id = ?")
-                .bind(ticket_id)
-                .fetch_one(self.store.pool())
-                .await?;
-        if row.review_head_sha.is_none() && approved.is_none() {
+        self.record_otaq_update_in(ticket_id, &row.repo_id, old_head, new_head)
+            .await
+    }
+
+    /// [`Self::record_otaq_update`] in one repo of a ticket with several: its branch there moved from `old_head` to
+    /// `new_head` (the target merged into it while preparing a merge, tuq 136).
+    pub async fn record_otaq_update_in(
+        &self,
+        ticket_id: &str,
+        repo_id: &str,
+        old_head: &str,
+        new_head: &str,
+    ) -> Result<(), BoardError> {
+        if old_head == new_head {
             return Ok(());
         }
-        let project_key: String = sqlx::query_scalar(
-            "SELECT p.key FROM projects p JOIN tickets t ON t.project_id = p.id WHERE t.id = ?",
-        )
-        .bind(ticket_id)
-        .fetch_one(self.store.pool())
-        .await?;
-        let project = self.project(&project_key).await?;
-        let repo = Path::new(&project.repo_path);
+        let Some(row) = crate::repos::tickets::row(self.store.pool(), ticket_id, repo_id).await?
+        else {
+            return Ok(());
+        };
         let git = self.git()?;
-        if let Some(reviewed) = row.review_head_sha
-            && let Some(moved_to) = followed(git, repo, &reviewed, old_head, new_head).await?
-        {
-            sqlx::query("UPDATE tickets SET review_head_sha = ? WHERE id = ?")
-                .bind(moved_to)
-                .bind(ticket_id)
-                .execute(self.store.pool())
+        let repo = Path::new(&row.path);
+        let fields = [
+            (
+                row.review_head_sha.as_deref(),
+                crate::repos::tickets::Field::ReviewHead,
+            ),
+            (
+                row.approved_sha.as_deref(),
+                crate::repos::tickets::Field::Approved,
+            ),
+        ];
+        for (seen, field) in fields {
+            if let Some(seen) = seen
+                && let Some(moved_to) = followed(git, repo, seen, old_head, new_head).await?
+            {
+                crate::repos::tickets::set_if(
+                    self.store.pool(),
+                    ticket_id,
+                    repo_id,
+                    field,
+                    Some(&moved_to),
+                    seen,
+                )
                 .await?;
-        }
-        if let Some(approved) = approved
-            && let Some(moved_to) = followed(git, repo, &approved, old_head, new_head).await?
-        {
-            sqlx::query("UPDATE tickets SET approved_sha = ? WHERE id = ? AND approved_sha = ?")
-                .bind(moved_to)
-                .bind(ticket_id)
-                .bind(&approved)
-                .execute(self.store.pool())
-                .await?;
+            }
         }
         Ok(())
     }
@@ -643,4 +833,35 @@ async fn followed(
             .trim()
             .to_owned(),
     ))
+}
+
+impl Board {
+    /// "Not delivered: outside any repo" (141): the files a ticket of a project without a home left in its room's
+    /// root, outside every repo ([`crate::repos::room::outside_files`]). None for a one-repo ticket or one with a
+    /// home (there they are the home's changes, 121), and none before its room exists. Read each time, never stored.
+    pub async fn left_outside(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<crate::repos::room::OutsideFiles, BoardError> {
+        if ticket.repos.len() < 2 {
+            return Ok(Default::default());
+        }
+        let project = self.project(ticket.key.project.as_str()).await?;
+        let room = crate::repos::room::ticket_room(
+            self.store.pool(),
+            self.data(),
+            &project,
+            &ticket.id,
+            &ticket.key.to_string(),
+        )
+        .await?;
+        if room.root_is_repo() {
+            return Ok(Default::default());
+        }
+        Ok(
+            tokio::task::spawn_blocking(move || crate::repos::room::outside_files(&room))
+                .await
+                .unwrap_or_default(),
+        )
+    }
 }

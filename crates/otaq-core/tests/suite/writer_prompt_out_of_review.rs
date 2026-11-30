@@ -71,7 +71,7 @@ async fn codex_session(w: &TestService, ticket: &Ticket) -> String {
             }),
             program: "sh".into(),
             args: Vec::new(),
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![
                 ("PS1".into(), String::new()),
                 (
@@ -179,7 +179,14 @@ async fn conflict_over_the_writers_prompt(w: &TestService, t: &Ticket, session: 
         "only its session's header says it"
     );
 
-    let repo = w.board.project("SHOP").await.unwrap().repo_path;
+    let repo = w
+        .board
+        .project("SHOP")
+        .await
+        .unwrap()
+        .one_repo()
+        .path
+        .clone();
     commit(Path::new(&repo), "login.ts", "main\n");
     let merged = w
         .review

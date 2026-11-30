@@ -129,7 +129,7 @@ pub fn git_words(ticket: &Ticket, now_ms: i64) -> Option<Words> {
     }
     let git = ticket.flags.git.as_ref()?;
     plain(
-        crate::view_models::git_progress::card_line(git, now_ms),
+        crate::view_models::git_progress::ticket_line(ticket, git, now_ms),
         Palette::Working,
     )
 }
@@ -269,7 +269,7 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         ),
         Status::MergeConflictFixing if flags.hand_off.is_some() => None,
         Status::MergeConflictFixing => plain(
-            fixing_line(flags, x.project_base.as_deref()),
+            fixing_line(flags, super::card::its_base(ticket, x).as_deref()),
             Palette::Working,
         ),
         Status::AsksYou => asks(match question() {
@@ -278,12 +278,13 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         }),
         // A helper's prompt keeps the line that names the helper.
         Status::NeedsYou if x.helper_agent => None,
-        // Its tool stopped at its own sign-in screen (decision 118): "Codex needs you to sign in".
+        // Its tool stopped at its own sign-in screen (decision 118): "Codex needs you to sign in"; or at its own
+        // folder-trust prompt (decision 142): "Claude Code needs you to trust this folder".
         Status::NeedsYou | Status::CheckerNeedsYou
             if let Some(prompt) = x
                 .question
                 .as_deref()
-                .filter(|q| sign_in_screen::is_prompt(q)) =>
+                .filter(|q| sign_in_screen::is_prompt(q) || sign_in_screen::is_trust_prompt(q)) =>
         {
             asks(prompt.to_owned())
         }
@@ -307,6 +308,10 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         Status::DeliveryStopped if let Some(line) = super::card::hook_refusal_line(ticket) => {
             asks(line)
         }
+        // Rare, several repos: some landed, the rest didn't. "Needs you · frontend didn't land" (tuq 136, E4-A5).
+        Status::DeliveryStopped if let Some(line) = super::card::partly_landed_line(ticket) => {
+            asks(line)
+        }
         Status::DeliveryStopped => broke(match ticket.auto_merge_stop {
             Some(AutoMergeStop::BaseDiverged) => "Held \u{b7} base diverged".to_owned(),
             Some(AutoMergeStop::CheckoutDirty) => {
@@ -318,9 +323,9 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
                 "Keeps conflicting with {}",
                 flags
                     .conflicts_with
-                    .as_deref()
-                    .or(x.project_base.as_deref())
-                    .unwrap_or("its base")
+                    .clone()
+                    .or_else(|| super::card::its_base(ticket, x))
+                    .unwrap_or_else(|| "its base".to_owned())
             ),
         }),
         Status::Checking => plain(CHECKING, Palette::Working),
@@ -341,6 +346,10 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
         Status::WaitingForYou if let Some(what) = &x.check_line => {
             yours(format!("{READY_FOR_YOU} \u{b7} {what}"))
         }
+        // A several-repo ticket that changed more than one repo counts them in your check (frame D2-C, tuq 122).
+        Status::WaitingForYou if let Some(repos) = super::ticket_repos::card_count(ticket) => {
+            yours(format!("{READY_FOR_YOU} \u{b7} {repos}"))
+        }
         Status::WaitingForYou => yours(match arrived(ticket) {
             Some(how) => format!("{READY_FOR_YOU} \u{b7} {how}"),
             None => READY_FOR_YOU.to_owned(),
@@ -356,21 +365,55 @@ pub fn words(ticket: &Ticket, status: Status, x: &CardExtras, paused: bool) -> O
             Some(how) => format!("{READY_FOR_YOU} \u{b7} {how}"),
             None => READY_FOR_YOU.to_owned(),
         }),
+        // Several repos (tuq 136, PR-1): "2 PRs open" while more than one is, then the one left, "PR #31 open". No
+        // count of merged ones: no "1 of 2".
+        Status::PrOpen if let Some(line) = prs_open_line(ticket) => plain(line, Palette::Review),
         Status::PrOpen => plain(format!("PR #{} open", flags.pr_number?), Palette::Review),
         Status::MergedInto => plain(
             format!("Merged into {}", flags.merged_into.as_ref()?),
             Palette::Approved,
         ),
+        // Several repos' PRs ended mixed (tuq 136, E3-A): amber, so it never passes for a clean Done.
+        Status::Merged if flags.partly_merged => Some(Words {
+            line: StatusLine {
+                text: otaq_core::domain::outcome::DONE_PARTLY_MERGED.to_owned(),
+                dot: Palette::Paused,
+                tone: Tone::Warning,
+                icon: None,
+            },
+            edge: None,
+        }),
         Status::Merged if flags.delivered_without_checks => None,
         Status::Merged if flags.done_without_merge => plain(ticket.status_words(), Palette::Done),
         Status::Merged => plain(
-            format!("Merged into {}", ticket.base.branch()),
+            format!("Merged {}", super::ticket_repos::into_short(ticket)),
             Palette::Approved,
         ),
         Status::ClosedNotMerged if flags.nothing_to_merge.is_some() => {
             plain(super::card::DONE_NOTHING_TO_MERGE, Palette::Done)
         }
         Status::ClosedNotMerged => plain(DONE_NOT_MERGED_LINE, Palette::Done),
+    }
+}
+
+/// A several-repo ticket's open PRs on its card (tuq 136): "2 PRs open", or "PR #31 open" for the one left; `None`
+/// for a one-repo ticket, whose line is today's.
+pub(crate) fn prs_open_line(ticket: &Ticket) -> Option<String> {
+    if ticket.repos.len() < 2 {
+        return None;
+    }
+    let open: Vec<_> = ticket
+        .repos
+        .iter()
+        .filter(|r| r.pr_url.is_some() && !r.landed && r.pr_state.as_deref() != Some("closed"))
+        .collect();
+    match open.as_slice() {
+        [] => None,
+        [one] => Some(match one.pr_number {
+            Some(n) => format!("PR #{n} open"),
+            None => "PR open".to_owned(),
+        }),
+        all => Some(format!("{} PRs open", all.len())),
     }
 }
 
@@ -415,7 +458,11 @@ pub fn action(status: Status, ticket: &Ticket, action: Option<CardAction>) -> Op
     match status {
         Status::PrOpen if ticket.flags.pr_number.is_some() => Some(CardAction {
             kind: CardActionKind::MarkMerged,
-            label: "Mark merged".into(),
+            // Several repos: every PR not marked yet (tuq 136).
+            label: match ticket.repos.len() {
+                1 => "Mark merged".into(),
+                _ => crate::view_models::ticket_repos::MARK_ALL_MERGED.into(),
+            },
             icon: None,
             primary: false,
         }),
@@ -438,7 +485,11 @@ pub fn action(status: Status, ticket: &Ticket, action: Option<CardAction>) -> Op
 /// a finished card.
 pub fn note(ticket: &Ticket, x: &CardExtras) -> Option<Note> {
     if ticket.place.is_done() {
-        return None;
+        // Done · partly merged (tuq 136, E3-A): which repos didn't land.
+        return crate::view_models::ticket_repos::did_not_land(ticket).map(|text| Note {
+            icon: IconName::GitPullRequest,
+            text,
+        });
     }
     let a = &x.agents;
     (!a.skips.is_empty()).then(|| Note {

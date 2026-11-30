@@ -136,29 +136,33 @@ impl Review {
             .free(&ticket.id)
             .await
             .map_err(|e| BoardError::refused(Refusal::SessionEnded, e.to_string()))?;
-        let worktree = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.clone())
-            .map(PathBuf::from)
-            .filter(|w| w.is_dir());
-        // The worktree's result waits until the resources are released: a worktree that couldn't be handled
-        // (a git error) is no reason to leave the ticket's resources behind unlisted.
+        let has_room = ticket
+            .worktrees()
+            .iter()
+            .any(|(_, w)| PathBuf::from(w).is_dir());
+        // The room's result waits until the resources are released: a room that couldn't be handled (a git error) is
+        // no reason to leave the ticket's resources behind unlisted.
         let worktree_done = async {
-            let Some(worktree) = worktree else {
+            if !has_room {
                 return Ok(());
-            };
+            }
             let board = &inner.board;
             let git = board.git()?;
-            let dirty = git.uncommitted_files(&worktree).await?;
+            let project = board.project(ticket.key.project.as_str()).await?;
+            let room = crate::repos::room::ticket_room(
+                board.store().pool(),
+                inner.ticket_env.data(),
+                &project,
+                &ticket.id,
+                &ticket.key.to_string(),
+            )
+            .await?;
+            // Every repo's worktree, or none: a room with uncommitted files in any repo is kept whole.
+            let dirty = room_uncommitted(git, &room).await?;
             if dirty.is_empty() {
-                let project = board.project(ticket.key.project.as_str()).await?;
-                // Its build goes to the stock first unless it was freed at Review (WRM-03, M19-c); never a reason
-                // for Done to fail. Then the worktree goes and the build state is reset.
-                inner
-                    .ticket_env
-                    .release(ticket, &project, &worktree)
-                    .await?;
+                // Each repo's build goes to its stock first unless it was freed at Review (WRM-03, M19-c); never a
+                // reason for Done to fail. Then the room goes and the build state is reset.
+                inner.ticket_env.release(ticket, &project, &room).await?;
                 cleanup.worktree_removed = true;
             } else {
                 sqlx::query("UPDATE tickets SET worktree_kept = TRUE WHERE id = ?")
@@ -176,6 +180,124 @@ impl Review {
         worktree_done?;
         released?;
         Ok(cleanup)
+    }
+}
+
+/// The uncommitted files in a ticket's room, every repo's: a one-repo room's as git lists them, a several-repo
+/// room's under each repo's name (`backend/src/a.rs`). Inside a home, the other repos' worktrees are left out
+/// ([`crate::repos::room::Room::nested_in`]), so each file is listed once, under its own repo.
+pub(crate) async fn room_uncommitted(
+    git: &crate::git::Git,
+    room: &crate::repos::room::Room,
+) -> Result<Vec<String>, BoardError> {
+    let mut dirty = Vec::new();
+    for in_room in &room.repos {
+        if !in_room.worktree.is_dir() {
+            continue;
+        }
+        let nested = room.nested_in(in_room);
+        let files: Vec<String> = git
+            .uncommitted_files(&in_room.worktree)
+            .await?
+            .into_iter()
+            .filter(|f| {
+                let f = f.trim_end_matches('/');
+                !nested
+                    .iter()
+                    .any(|n| n == f || f.starts_with(&format!("{n}/")))
+            })
+            .collect();
+        match room.is_one_repo() {
+            true => dirty.extend(files),
+            false => dirty.extend(
+                files
+                    .into_iter()
+                    .map(|f| format!("{}/{f}", in_room.repo.name)),
+            ),
+        }
+    }
+    Ok(dirty)
+}
+
+/// Removes every worktree of a ticket's room, inside ones first ([`remove_worktree`] each, through its repo), then a
+/// several-repo room's folder ([`crate::repos::room::remove_room_folder`]); then, in a several-repo room, deletes the
+/// ticket's branch in each repo it never committed on ([`drop_unchanged_branches`]). The branches with work stay.
+pub(crate) async fn remove_room(
+    git: &crate::git::Git,
+    board: &crate::board::Board,
+    data: &crate::data_dir::DataDir,
+    ticket_id: &str,
+    room: &crate::repos::room::Room,
+) -> Result<(), BoardError> {
+    for in_room in room.removal_order() {
+        if in_room.worktree.is_dir() {
+            remove_worktree(git, Path::new(&in_room.repo.path), &in_room.worktree).await?;
+        }
+    }
+    crate::repos::room::remove_room_folder(data, room);
+    prune_room(git, room).await;
+    drop_unchanged_branches(git, board, ticket_id, room).await;
+    Ok(())
+}
+
+/// In a several-repo room, `git worktree prune` in each repo once the room is gone: a worktree whose folder went
+/// before its repo removed it (a crash, a folder deleted by hand) leaves no prunable record, and its branch no longer
+/// shows as checked out. A one-repo room is removed as today. Never fails: a prune that fails is logged.
+async fn prune_room(git: &crate::git::Git, room: &crate::repos::room::Room) {
+    if room.is_one_repo() {
+        return;
+    }
+    for in_room in &room.repos {
+        if let Err(e) = git
+            .run(Path::new(&in_room.repo.path), &["worktree", "prune"])
+            .await
+        {
+            tracing::warn!(repo = %in_room.repo.name, error = %e, "can't prune the room's worktree records");
+        }
+    }
+}
+
+/// In a several-repo room, deletes the ticket's branch in each repo it never committed on (still at the ticket's
+/// base commit), so unchanged repos leave nothing behind (tech spec decision 2), and forgets it on the ticket. A
+/// one-repo ticket's branch always stays, as today. Never fails: what can't be deleted is logged.
+pub(crate) async fn drop_unchanged_branches(
+    git: &crate::git::Git,
+    board: &crate::board::Board,
+    ticket_id: &str,
+    room: &crate::repos::room::Room,
+) {
+    if room.is_one_repo() {
+        return;
+    }
+    for in_room in &room.repos {
+        let (Some(branch), Some(base)) = (in_room.branch(), in_room.base_sha()) else {
+            continue;
+        };
+        let repo = Path::new(&in_room.repo.path);
+        let branch_ref = format!("refs/heads/{branch}");
+        match git.resolve(repo, &branch_ref).await {
+            Ok(Some(at)) if at == base => {}
+            _ => continue,
+        }
+        // With the old value: a branch something committed on meanwhile is kept.
+        if let Err(e) = git
+            .run(repo, &["update-ref", "-d", &branch_ref, base])
+            .await
+        {
+            tracing::warn!(%branch, error = %e, "can't delete an unchanged repo's branch");
+            continue;
+        }
+        if let Err(e) = crate::repos::tickets::set(
+            board.store().pool(),
+            ticket_id,
+            &in_room.repo.id,
+            crate::repos::tickets::Field::Branch,
+            None,
+        )
+        .await
+        {
+            tracing::warn!(%branch, error = %e, "can't forget an unchanged repo's branch");
+        }
     }
 }
 

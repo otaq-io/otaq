@@ -168,7 +168,10 @@ mod tests {
             priority: Default::default(),
             place: crate::domain::Place::stage_of(crate::flow::default::DEV),
             status: Status::Working,
-            base: Base::Branch("main".into()),
+            repos: vec![crate::board::tickets::TicketRepoInfo {
+                base: Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: true,
             depends_on: vec![],
             flags: Flags::default(),

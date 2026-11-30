@@ -483,6 +483,11 @@ async fn respond(
                 );
             }
         },
+        // The caller's own room only (tuq 139): who it is comes from its process, never from the request.
+        Request::HookRepos(p) => (
+            Reply::HookRepos(crate::repos::hooks::session_map(&shared.board, who, p.tool).await),
+            Then::Continue,
+        ),
         request @ (Request::SessionList(_)
         | Request::SessionAttach(_)
         | Request::SessionDetach(_)

@@ -29,6 +29,10 @@ pub struct ProjectPrime {
     pub tickets: Vec<PrimeTicket>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<Instructions>,
+    /// The project's repos in the user's checkouts, their instructions and skills, when it has several (tuq 121,
+    /// 135); `None` for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<crate::skills::in_repos::ReposSection>,
     /// Every stage of the project's flow, in order, with what it is for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flow: Vec<FlowStage>,
@@ -59,9 +63,28 @@ pub struct PrimeTicket {
     pub branch: Option<String>,
 }
 
+/// A ticket's branch: the name every repo has (`otaq/SHOP-18`); with a repo whose branch got another name, each
+/// repo's (`backend otaq/SHOP-18, frontend otaq/SHOP-18-2`). `None` before it has one.
+fn branches(t: &Ticket) -> Option<String> {
+    let first = t.branch()?;
+    if t.repos
+        .iter()
+        .all(|r| r.branch.as_deref().is_none_or(|b| b == first))
+    {
+        return Some(first.to_owned());
+    }
+    Some(
+        t.repos
+            .iter()
+            .filter_map(|r| Some(format!("{} {}", r.name, r.branch.as_deref()?)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
 impl PrimeTicket {
     fn of(t: &Ticket) -> Self {
-        let work = t.work.as_ref().filter(|_| t.has_started());
+        let started = t.has_started();
         Self {
             key: t.key.clone(),
             title: t.title.clone(),
@@ -69,8 +92,13 @@ impl PrimeTicket {
             priority: t.priority,
             depends_on: t.depends_on.clone(),
             editable: t.board_group() == StatusSet::Backlog && !t.has_started(),
-            worktree: work.and_then(|w| w.worktree.clone()),
-            branch: work.and_then(|w| w.branch.clone()),
+            // Where its sessions start: its room's root (a one-repo ticket's worktree).
+            worktree: t
+                .room_root()
+                .filter(|_| started)
+                .map(|p| p.display().to_string()),
+            // Its branch: the one every repo has; a repo whose branch got another name is listed with it.
+            branch: started.then(|| branches(t)).flatten(),
         }
     }
 }
@@ -89,12 +117,18 @@ impl Board {
         let _ = conversation;
         let instructions = self.instructions(&p.key, None).await?;
         let flow = flow_stages(&self.effective_flow(&p.key).await?, None, &[]);
+        // Where Noyan runs: the one repo's checkout, else the home's (or the first repo's).
+        let repo_path = crate::repos::room::project_agent_folder(&p)
+            .to_string_lossy()
+            .into_owned();
+        let repos = self.checkout_repos(&p).await;
         Ok(ProjectPrime {
             project: p.key,
             name: p.name,
-            repo_path: p.repo_path,
+            repo_path,
             tickets: tickets.iter().map(PrimeTicket::of).collect(),
             instructions,
+            repos,
             flow,
             choices: Vec::new(),
             long_text_file: None,
@@ -139,6 +173,12 @@ pub fn render(ctx: &ProjectPrime) -> String {
         }
     }
 
+    if let Some(repos) = &ctx.repos {
+        out.push_str(&crate::prime::render_repos(
+            repos,
+            crate::prime::ReposReader::ProjectAgent,
+        ));
+    }
     out.push_str(&render_flow(&ctx.flow, FLOW_LEAD));
     out.push_str(&render_choices(&ctx.choices));
 
@@ -216,6 +256,7 @@ mod tests {
                 project: "shop-web".into(),
                 notes: "Ask before touching the payment code.".into(),
             }),
+            repos: None,
             flow: vec![
                 FlowStage {
                     name: "Dev".into(),

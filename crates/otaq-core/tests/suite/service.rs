@@ -198,7 +198,8 @@ async fn socket_and_folder_are_user_only_even_when_they_were_looser() {
     task.await.unwrap();
 }
 
-/// The pipe carries an access list with one entry: full access for this user, nobody else (not even
+/// The pipe carries an access list for this user alone: full access for the user's SID and for the logon SID of
+/// this sign-in session (so the user's sandboxed processes get in, 0.4 issue 9), nobody else (not even
 /// Administrators or SYSTEM).
 #[cfg(windows)]
 #[tokio::test]
@@ -209,9 +210,13 @@ async fn the_pipe_grants_access_only_to_the_current_user() {
     DataDir::ensure_dir(data.root()).unwrap();
     let listener = ipc::Listener::bind(&data.socket_path()).unwrap();
     let sddl = listener.dacl_sddl().unwrap();
-    // `P`: protected, nothing inherited; one allow entry, for the current user's SID, with full access. As Windows
-    // writes it: the built-in Administrator (GitHub's Windows runner) comes back as `LA`, not its SID.
-    let want = ipc::dacl_sddl_as_written(&format!("D:P(A;;FA;;;{})", current_user())).unwrap();
+    // `P`: protected, nothing inherited; allow entries for the current user's SID and this session's logon SID,
+    // with full access. As Windows writes it: the built-in Administrator (GitHub's Windows runner) comes back as `LA`, not its SID.
+    let logon = ipc::current_logon_sid()
+        .map(|logon| format!("(A;;FA;;;{logon})"))
+        .unwrap_or_default();
+    let want =
+        ipc::dacl_sddl_as_written(&format!("D:P(A;;FA;;;{}){logon}", current_user())).unwrap();
     assert_eq!(sddl, want, "{sddl}");
     // A second listener on the same name is refused, so nobody can sit on a running service's pipe.
     assert!(ipc::Listener::bind(&data.socket_path()).is_err());

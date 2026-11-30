@@ -88,6 +88,18 @@ pub async fn current_project(
     {
         return Ok(Some(key.project));
     }
+    // Inside a several-repo ticket's room without a home: rooms/<PROJECT>/<KEY>/…
+    let rooms = data.rooms_dir();
+    let rooms = otaq_core::paths::canonical(&rooms).unwrap_or(rooms);
+    if let Ok(rest) = cwd.strip_prefix(&rooms)
+        && let Some(key) = rest
+            .components()
+            .next()
+            .and_then(|c| c.as_os_str().to_str())
+            .and_then(|k| ProjectKey::new(k).ok())
+    {
+        return Ok(Some(key));
+    }
     let Reply::Projects(projects) = client
         .request(Request::ProjectList)
         .await
@@ -95,20 +107,27 @@ pub async fn current_project(
     else {
         return Ok(None);
     };
-    let repo_of = |p: &ProjectInfo| {
-        let repo = PathBuf::from(&p.repo_path);
-        otaq_core::paths::canonical(&repo).unwrap_or(repo)
-    };
-    let inside = projects
+    // Every repo of every project, canonical: a project with several repos is found from any of them.
+    let repos: Vec<(&ProjectInfo, PathBuf)> = projects
         .iter()
-        .filter(|p| cwd.starts_with(repo_of(p)))
-        .max_by_key(|p| p.repo_path.len());
+        .flat_map(|p| {
+            p.repos.iter().map(move |r| {
+                let repo = PathBuf::from(&r.path);
+                (p, otaq_core::paths::canonical(&repo).unwrap_or(repo))
+            })
+        })
+        .collect();
+    let inside = repos
+        .iter()
+        .filter(|(_, repo)| cwd.starts_with(repo))
+        .max_by_key(|(_, repo)| repo.as_os_str().len())
+        .map(|(p, _)| *p);
     // A git worktree of a project's repository elsewhere (`git worktree add ../experiment`, #43): the repository
     // whose `.git` is its common dir.
     let found = inside.or_else(|| {
         let common = git_common_dir(&cwd)?;
         let repo = common.parent()?;
-        projects.iter().find(|p| repo_of(p) == repo)
+        repos.iter().find(|(_, r)| r == repo).map(|(p, _)| *p)
     });
     Ok(found.and_then(|p| ProjectKey::new(&p.key).ok()))
 }

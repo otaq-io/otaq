@@ -681,7 +681,7 @@ impl Board {
         let stage = match &choice.to {
             DropOn::Board(DropTarget::Backlog) => {
                 return Ok(MoveWrite::Park {
-                    has_work: ticket.work.as_ref().is_some_and(|w| w.branch.is_some()),
+                    has_work: ticket.branch().is_some(),
                     removed: planned.stage_name.clone(),
                 });
             }
@@ -751,7 +751,7 @@ impl Board {
         };
         let names: Vec<&str> = skipped.iter().map(|s| s.name.as_str()).collect();
         let check_head = match to.is_agent_check() {
-            true => Some(self.submit_head(ticket).await?),
+            true => Some(self.submit_heads(ticket).await?),
             false => None,
         };
         Ok(MoveWrite::Drag(DragWrite {

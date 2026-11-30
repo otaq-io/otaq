@@ -62,7 +62,7 @@ impl Messages {
         let Some(conversation) = self.recorded_conversation(target).await? else {
             return Ok(None);
         };
-        let cwd = self.worktree_path(target).await?;
+        let cwd = self.room_of(target).await?.root;
         let adapter = self.inner.adapters.get(conversation.tool);
         Ok(adapter
             .can_resume(&conversation.id, &cwd)
@@ -90,19 +90,118 @@ impl Messages {
             .find_map(StoredConversation::of))
     }
 
-    /// The ticket's worktree folder, where its conversation ran: `<data>/wt/<repo>/<KEY>`.
-    async fn worktree_path(&self, ticket: &Ticket) -> Result<PathBuf, BoardError> {
+    /// A ticket's room where its conversation ran ([`crate::start::worktree::start_room`]).
+    async fn room_of(&self, ticket: &Ticket) -> Result<crate::repos::room::Room, BoardError> {
         let board = &self.inner.board;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
-        let repo_name = repo
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| project.name.clone());
-        self.inner
-            .data
-            .worktree_path(&repo_name, &ticket.key.to_string())
-            .map_err(|e| BoardError::refused(Refusal::NoWorktree, e.to_string()))
+        crate::start::worktree::start_room(
+            board,
+            &self.inner.data,
+            &project,
+            &ticket.id,
+            &ticket.key.to_string(),
+        )
+        .await
+        .map_err(|e| BoardError::refused(Refusal::NoWorktree, e.to_string()))
+    }
+
+    /// Makes the finished ticket's room again where its conversation ran ([`crate::repos::room`]: `<data>/wt/<repo>/<KEY>`
+    /// for one repo, `<data>/rooms/<PROJECT>/<KEY>` for several), each repo on its kept branch, the home's first; a
+    /// repo whose branch went at Done because the ticket never committed there is checked out at the ticket's base.
+    /// Its root, where the answer session resumes.
+    async fn remake_room(
+        &self,
+        ticket: &Ticket,
+        project: &crate::store::projects::Project,
+    ) -> Result<PathBuf, BoardError> {
+        let board = &self.inner.board;
+        let git = board.git()?;
+        let key = ticket.key.to_string();
+        let room = crate::repos::room::ticket_room(
+            board.store().pool(),
+            &self.inner.data,
+            project,
+            &ticket.id,
+            &key,
+        )
+        .await?;
+        let no_branch = || {
+            BoardError::refused(
+                Refusal::NoBranch,
+                format!("{} has no branch to answer from", ticket.key),
+            )
+        };
+        if room.repos.is_empty() || room.repos.iter().all(|r| r.branch().is_none()) {
+            return Err(no_branch());
+        }
+        // A worktree Done removed is made again where the room puts it now.
+        let (_, placed) = crate::repos::room::layout(
+            &self.inner.data,
+            project,
+            &room
+                .repos
+                .iter()
+                .map(|r| r.repo.clone())
+                .collect::<Vec<_>>(),
+            &key,
+        )
+        .map_err(|e| BoardError::refused(Refusal::NoWorktree, e.to_string()))?;
+        let refused =
+            |e: crate::start::StartError| BoardError::refused(Refusal::NoWorktree, e.to_string());
+        let mut made = Vec::new();
+        for in_room in &room.repos {
+            let repo = PathBuf::from(&in_room.repo.path);
+            let path = placed
+                .iter()
+                .find(|(r, _)| r.id == in_room.repo.id)
+                .map_or_else(|| in_room.worktree.clone(), |(_, at)| at.clone());
+            match (in_room.branch(), in_room.base_sha()) {
+                (Some(branch), _)
+                    if git
+                        .resolve(&repo, &format!("refs/heads/{branch}"))
+                        .await?
+                        .is_some() =>
+                {
+                    crate::start::worktree::add_worktree(git, &repo, &path, branch)
+                        .await
+                        .map_err(refused)?;
+                }
+                (_, Some(base)) if !room.is_one_repo() => {
+                    if !path.join(".git").exists() {
+                        let at = path.display().to_string();
+                        git.run(
+                            &repo,
+                            &["worktree", "add", "--quiet", "--detach", &at, base],
+                        )
+                        .await?;
+                    }
+                }
+                _ => return Err(no_branch()),
+            }
+            crate::repos::tickets::set(
+                board.store().pool(),
+                &ticket.id,
+                &in_room.repo.id,
+                crate::repos::tickets::Field::Worktree,
+                Some(&path.display().to_string()),
+            )
+            .await?;
+            made.push((&in_room.repo, path));
+        }
+        if let Some((home_repo, home)) = made
+            .iter()
+            .find(|(repo, _)| repo.home)
+            .filter(|_| !room.is_one_repo())
+        {
+            let inside: Vec<PathBuf> = made
+                .iter()
+                .filter(|(r, _)| !r.home && crate::repos::room::sits_in_home(home_repo, r))
+                .map(|(_, p)| p.clone())
+                .collect();
+            crate::repos::room::ignore_in_home(git, home, &inside).await?;
+        }
+        let paths: Vec<&std::path::Path> = made.iter().map(|(_, p)| p.as_path()).collect();
+        Ok(crate::repos::room::root_of(&paths).unwrap_or(room.root))
     }
 
     /// Whether `tool`'s usage limit holds an answer session on it (USG-10): its active limit, until that tool's Resume
@@ -271,28 +370,8 @@ impl Messages {
         let conversation = self.stored_conversation(target).await?.ok_or_else(|| {
             BoardError::refused(Refusal::SessionEnded, no_longer_available(&target.key))
         })?;
-        let row = board
-            .store()
-            .ticket(&target.id)
-            .await?
-            .ok_or_else(|| BoardError::NotFound(target.key.to_string()))?;
-        let branch = row.branch_name.ok_or_else(|| {
-            BoardError::refused(
-                Refusal::NoBranch,
-                format!("{} has no branch to answer from", target.key),
-            )
-        })?;
         let project = board.project(target.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
-        let path = self.worktree_path(target).await?;
-        crate::start::worktree::add_worktree(board.git()?, &repo, &path, &branch)
-            .await
-            .map_err(|e| BoardError::refused(Refusal::NoWorktree, e.to_string()))?;
-        sqlx::query("UPDATE tickets SET worktree_path = ? WHERE id = ?")
-            .bind(path.display().to_string())
-            .bind(&target.id)
-            .execute(board.store().pool())
-            .await?;
+        let path = self.remake_room(target, &project).await?;
         // Answer resumes the finished session with its own stored tool, model and named agent (Q-D).
         let runs_on = RunsOn::resumed(&conversation);
         // Otaq's answer skill by its name; nothing is written into the worktree (T2).
@@ -380,26 +459,35 @@ impl Messages {
             tracing::info!(key = %ticket.key, "answer worktree left as it is: the ticket uses it");
             return Ok(());
         }
-        let path = self.worktree_path(&ticket).await?;
-        if !path.is_dir() {
+        let room = self.room_of(&ticket).await?;
+        if !room.repos.iter().any(|r| r.worktree.is_dir()) {
             return Ok(());
         }
         let git = board.git()?;
-        let dirty = git.uncommitted_files(&path).await?;
+        let dirty = crate::review::finish::room_uncommitted(git, &room).await?;
         if dirty.is_empty() {
             let project = board.project(ticket.key.project.as_str()).await?;
-            crate::review::finish::remove_worktree(
+            crate::review::finish::remove_room(
                 &board.project_git(&project.key).await?,
-                std::path::Path::new(&project.repo_path),
-                &path,
+                board,
+                &inner.data,
+                &ticket.id,
+                &room,
             )
             .await?;
-            sqlx::query(
-                "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE WHERE id = ?",
+            let mut tx = board.store().begin_write().await?;
+            sqlx::query("UPDATE tickets SET worktree_kept = FALSE WHERE id = ?")
+                .bind(&ticket.id)
+                .execute(&mut *tx)
+                .await?;
+            crate::repos::tickets::set_all(
+                &mut *tx,
+                &ticket.id,
+                crate::repos::tickets::Field::Worktree,
+                None,
             )
-            .bind(&ticket.id)
-            .execute(board.store().pool())
             .await?;
+            tx.commit().await?;
         } else {
             sqlx::query("UPDATE tickets SET worktree_kept = TRUE WHERE id = ?")
                 .bind(&ticket.id)

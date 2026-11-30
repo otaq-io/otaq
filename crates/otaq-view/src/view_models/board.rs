@@ -219,6 +219,9 @@ pub struct BoardInput<'a> {
     /// Tickets shown (a filter, T-0038); `None` shows all.
     pub visible: Option<&'a [TicketKey]>,
     pub project_base: Option<&'a str>,
+    /// With several repos: each repo's own base in the project, by repo id (137), so a card names a repo of the ticket
+    /// whose base isn't that repo's ("frontend on release/2.3") even when the repos' bases differ. Empty for one repo.
+    pub repo_bases: &'a [(String, String)],
     pub now_ms: i64,
     /// Dev's card budget; `None` when the user unfolded Dev.
     pub dev_budget: Option<usize>,
@@ -340,6 +343,7 @@ pub fn ticket_card(input: &BoardInput, t: &Ticket) -> CardViewModel {
         in_line: crate::view_models::queue::in_line(t, all),
         closed_parent: queue.closed_parent,
         project_base: input.project_base.map(str::to_owned),
+        project_bases: input.repo_bases.to_vec(),
         start_failure: (t.status == Status::StartInterrupted)
             .then(|| {
                 t.start_problem.as_ref().map(|p| match &p.hook {
@@ -672,6 +676,7 @@ mod tests {
             tickets,
             visible: None,
             project_base: Some("main"),
+            repo_bases: &[],
             now_ms: NOW,
             dev_budget: budget,
             folded: &[],

@@ -1132,11 +1132,20 @@ async fn every_state_moves_to_its_place_and_stage() {
     let kept: Vec<&String> = columns
         .iter()
         // 0051 drops the round counters too (each check counts its own, T-0417); 0066 the epic columns, and gives
-        // every ticket a priority; 0091 the External ID.
+        // every ticket a priority; 0091 the External ID; 0130 moves the branch, worktree, commits and PR to
+        // `ticket_repos`.
         .filter(|c| {
             !matches!(
                 c.as_str(),
                 "board_column"
+                    | "base_branch"
+                    | "branch_name"
+                    | "base_sha"
+                    | "review_head_sha"
+                    | "worktree_path"
+                    | "pr_url"
+                    | "pr_number"
+                    | "merge_commit_sha"
                     | "state"
                     | "validation_round"
                     | "validation_rounds_extra"
@@ -2047,12 +2056,15 @@ async fn migration_0071_moves_each_run_port_to_app_app() {
             .await
             .unwrap();
     assert_eq!(ports, [(Some(4019), None), (None, None)]);
-    let kept: String = sqlx::query_scalar("SELECT settings_json FROM projects WHERE id = 'p'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    // 0130 moved the run command to the project's repo, unchanged (as JSON: the move writes its keys in order).
+    let kept: String =
+        sqlx::query_scalar("SELECT settings_json FROM project_repos WHERE project_id = 'p'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert_eq!(
-        kept, settings,
+        serde_json::from_str::<serde_json::Value>(&kept).unwrap(),
+        serde_json::from_str::<serde_json::Value>(settings).unwrap(),
         "settings are read as apps, never rewritten here"
     );
 }
@@ -2290,11 +2302,15 @@ async fn done_without_merge_is_a_stored_outcome_and_rows_stay() {
 
     let store = Store::open(&path).await.unwrap();
     let row = store.ticket("t18").await.unwrap().unwrap();
+    let repo_row = otaq_core::repos::tickets::one_of_ticket(store.pool(), "t18")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (
             row.plan.as_str(),
             row.outcome.as_deref(),
-            row.branch_name.as_deref()
+            repo_row.branch_name.as_deref()
         ),
         ("1. Piece", Some("merged"), Some("otaq/SHOP-18"))
     );
@@ -3742,4 +3758,419 @@ async fn migration_0129_reads_every_waiting_ticket_as_waiting_to_begin() {
     }
     let row = store.ticket("t1").await.unwrap().unwrap();
     assert_eq!(row.wait_kind.as_deref(), Some("begin"));
+}
+
+/// several-repos piece 1 (tuq 121, 123, 137; tech spec "Repos become rows"): a store at 0129 with two projects, a
+/// running ticket, one in Review with an approved head, one with its PR open and a Done one. Migration 0130 moves each
+/// project into one repo row (named after its folder, at its path and base, with its repo settings) and each ticket
+/// into one row on it, every value carried over; the single columns go, and the running ticket's worktree is still
+/// the one its work reads.
+#[tokio::test]
+async fn migration_0130_moves_each_project_and_ticket_into_one_repo_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 129).await;
+    let shop_settings = json!({
+        "setup_command": "npm ci",
+        "apps": [{"name": "app", "command": "npm start", "open_url": "http://localhost:$PORT"}],
+        "env_files": [".env.local"],
+        "merge_check": "npm test",
+        "warm_builds": false,
+        "project_notes": "Use pnpm",
+        "env_vars": [{"name": "API", "value": "1"}],
+        "let_finished_tickets_answer": false,
+        "resource_create": "createdb x",
+        "view": {"view": "board"}
+    });
+    sqlx::query(
+        "INSERT INTO projects (id, name, repo_path, key, base_branch, next_ticket_number, created_at, settings_json)
+         VALUES ('p1', 'Shop', '/code/shop-web', 'SHOP', 'main', 5, 1, ?),
+                ('p2', 'Billing', 'C:\\code\\billing-api', 'BILL', 'develop', 2, 2, '{}')",
+    )
+    .bind(shop_settings.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    for project in ["p1", "p2"] {
+        sqlx::query(
+            "INSERT INTO project_flows (project_id, version, yaml, applied_by, applied_at, current)
+             VALUES (?, 1, ?, 'user', 1, TRUE)",
+        )
+        .bind(project)
+        .bind(naming::DEFAULT_FLOW_YAML)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let worktree = tmp.path().join("wt").join("shop-web").join("SHOP-1");
+    std::fs::create_dir_all(&worktree).unwrap();
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO tickets (id, project_id, number, title, state, stage_id, created_by, created_at, updated_at,
+                                  base_branch, branch_name, branch_locked, base_sha, worktree_path, agent_port,
+                                  review_head_sha, approved_sha, approved_stage_id, approved_at, pr_url, pr_number,
+                                  merge_commit_sha, outcome, started_at)
+             VALUES
+               ('t1', 'p1', 1, 'Running', 'working', 'dev', 'user', 1, 1,
+                'main', 'otaq/SHOP-1', TRUE, 'aaa1', '{wt}', 4100, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1),
+               ('t2', 'p1', 2, 'In review', 'waiting_for_you', 'review', 'user', 1, 1,
+                'main', 'otaq/SHOP-2', TRUE, 'bbb1', NULL, NULL, 'bbb9', 'bbb5', 'spec', 7, NULL, NULL, NULL, NULL, 1),
+               ('t3', 'p1', 3, 'PR open', 'pr_open', 'review', 'user', 1, 1,
+                'release/2.3', 'feature/SHOP-3', TRUE, 'ccc1', NULL, NULL, 'ccc9', NULL, NULL, NULL,
+                'https://github.com/acme/shop-web/pull/481', 481, NULL, NULL, 1),
+               ('t4', 'p1', 4, 'Done', 'merged', NULL, 'user', 1, 1,
+                'main', 'otaq/SHOP-4', TRUE, 'ddd1', NULL, NULL, 'ddd9', NULL, NULL, NULL, NULL, NULL, 'ddd7',
+                'merged', 1),
+               ('t5', 'p2', 1, 'Backlog', 'backlog', NULL, 'user', 1, 1,
+                'develop', NULL, FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+            wt = worktree.display()
+        ),
+    )
+    .await;
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let pool = store.pool();
+
+    // One repo per project, named after its folder (either OS's), at its path and base.
+    let repos: Vec<(String, String, String, String, bool, String)> = sqlx::query_as(
+        "SELECT project_id, name, path, base_branch, home, settings_json FROM project_repos ORDER BY project_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(repos.len(), 2, "{repos:?}");
+    assert_eq!(
+        (
+            repos[0].0.as_str(),
+            repos[0].1.as_str(),
+            repos[0].2.as_str(),
+            repos[0].3.as_str(),
+            repos[0].4
+        ),
+        ("p1", "shop-web", "/code/shop-web", "main", false)
+    );
+    assert_eq!(
+        (
+            repos[1].1.as_str(),
+            repos[1].2.as_str(),
+            repos[1].3.as_str()
+        ),
+        ("billing-api", "C:\\code\\billing-api", "develop")
+    );
+    // The settings split (137): what runs in the repo is the repo's, the rest stays the project's.
+    let repo_settings: serde_json::Value = serde_json::from_str(&repos[0].5).unwrap();
+    assert_eq!(
+        repo_settings,
+        json!({
+            "setup_command": "npm ci",
+            "apps": [{"name": "app", "command": "npm start", "open_url": "http://localhost:$PORT"}],
+            "env_files": [".env.local"],
+            "merge_check": "npm test",
+            "warm_builds": false
+        })
+    );
+    assert_eq!(
+        project_json(&store, "SHOP").await,
+        json!({
+            "project_notes": "Use pnpm",
+            "env_vars": [{"name": "API", "value": "1"}],
+            "let_finished_tickets_answer": false,
+            "resource_create": "createdb x",
+            "view": {"view": "board"}
+        })
+    );
+    assert_eq!(repos[1].5, "{}");
+
+    // One row per ticket, on its project's repo, every value carried over.
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT tr.ticket_id || '|' || COALESCE(tr.base_branch, '-') || '|' || COALESCE(tr.branch_name, '-') || '|'
+                || COALESCE(tr.base_sha, '-') || '|' || COALESCE(tr.review_head_sha, '-') || '|'
+                || COALESCE(tr.approved_sha, '-') || '|' || COALESCE(tr.merge_commit_sha, '-') || '|'
+                || COALESCE(tr.pr_url, '-') || '|' || COALESCE(tr.pr_number, '-') || '|'
+                || COALESCE(tr.pr_state, '-') || '|' || tr.landed
+         FROM ticket_repos tr JOIN project_repos r ON r.id = tr.repo_id
+         JOIN tickets t ON t.id = tr.ticket_id AND t.project_id = r.project_id
+         ORDER BY tr.ticket_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "t1|main|otaq/SHOP-1|aaa1|-|-|-|-|-|-|0",
+            "t2|main|otaq/SHOP-2|bbb1|bbb9|bbb5|-|-|-|-|0",
+            "t3|release/2.3|feature/SHOP-3|ccc1|ccc9|-|-|https://github.com/acme/shop-web/pull/481|481|open|0",
+            "t4|main|otaq/SHOP-4|ddd1|ddd9|-|ddd7|-|-|-|1",
+            "t5|develop|-|-|-|-|-|-|-|-|0",
+        ]
+    );
+    let wt = worktree.display().to_string();
+    let running_worktree: Option<String> =
+        sqlx::query_scalar("SELECT worktree_path FROM ticket_repos WHERE ticket_id = 't1'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(running_worktree.as_deref(), Some(wt.as_str()));
+    // The approval's stage and time stay the ticket's.
+    let approved: (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT approved_stage_id, approved_at FROM tickets WHERE id = 't2'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(approved, (Some("spec".to_owned()), Some(7)));
+
+    // The single columns are gone, the other ticket columns kept.
+    for (table, gone) in [
+        ("projects", &["repo_path", "base_branch"][..]),
+        (
+            "tickets",
+            &[
+                "base_branch",
+                "branch_name",
+                "base_sha",
+                "review_head_sha",
+                "worktree_path",
+                "pr_url",
+                "pr_number",
+                "merge_commit_sha",
+                "approved_sha",
+            ][..],
+        ),
+    ] {
+        for column in gone {
+            assert!(!has_column(pool, table, column).await, "{table}.{column}");
+        }
+    }
+    let kept: (i64, Option<i64>, bool) =
+        sqlx::query_as("SELECT agent_port, started_at, branch_locked FROM tickets WHERE id = 't1'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, (4100, Some(1), true));
+
+    // The board reads them back: the running ticket works in its worktree; the PR's base, link and number are there.
+    let data = otaq_core::data_dir::DataDir::new(path.parent().unwrap().join("home"));
+    let board = otaq_core::board::Board::new(store.clone(), None, data);
+    let running = board.ticket("SHOP-1").await.unwrap();
+    assert_eq!(running.worktree(), Some(wt.as_str()));
+    assert_eq!(running.branch(), Some("otaq/SHOP-1"));
+    assert_eq!(running.work.as_ref().and_then(|w| w.agent_port), Some(4100));
+    let pr = board.ticket("SHOP-3").await.unwrap();
+    assert_eq!(pr.base().branch(), "release/2.3");
+    assert_eq!(
+        pr.pr_url(),
+        Some("https://github.com/acme/shop-web/pull/481")
+    );
+    assert_eq!(pr.flags.pr_number, Some(481));
+    let settings = board.project_settings("SHOP").await.unwrap();
+    assert_eq!(
+        (
+            settings.setup_command.as_str(),
+            settings.project_notes.as_str(),
+            settings.warm_builds
+        ),
+        ("npm ci", "Use pnpm", false)
+    );
+    let info = board.project_info_of("BILL").await.unwrap();
+    let listed: Vec<(&str, &str)> = info
+        .repos
+        .iter()
+        .map(|r| (r.name.as_str(), r.base_branch.as_str()))
+        .collect();
+    assert_eq!(listed, [("billing-api", "develop")]);
+
+    // A second start changes nothing.
+    let before: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, name FROM project_repos ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    store.close().await;
+    let store = Store::open(&path).await.unwrap();
+    let after: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, name FROM project_repos ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(after, before);
+    store.close().await;
+}
+
+/// The rest of migration 0130 runs on the next start when the first was cut short after its SQL: the repo it made
+/// has no name yet, and its project's settings are whole until then.
+#[tokio::test]
+async fn migration_0130s_rest_names_the_repo_on_the_next_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 129).await;
+    exec(
+        &pool,
+        r#"INSERT INTO projects (id, name, repo_path, key, base_branch, created_at, settings_json)
+           VALUES ('p', 'Shop', '/code/shop-web/', 'SHOP', 'main', 1, '{"setup_command":"make"}')"#,
+    )
+    .await;
+    pool.close().await;
+    // Only the SQL of 0130, as a start cut short leaves it.
+    let pool = database_at(&path, 130).await;
+    let unnamed: String = sqlx::query_scalar("SELECT name FROM project_repos")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unnamed, "");
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let (name, settings): (String, String) =
+        sqlx::query_as("SELECT name, settings_json FROM project_repos")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(name, "shop-web");
+    assert_eq!(settings, r#"{"setup_command":"make"}"#);
+    assert_eq!(project_json(&store, "SHOP").await, json!({}));
+    store.close().await;
+}
+
+/// Migration 0131 (tuq 133; several-repos piece 2): a repo removed from its project is kept as a row, marked
+/// removed. No repo was removed before it, so every repo stays its project's.
+#[tokio::test]
+async fn migration_0131_keeps_every_repo_its_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 130).await;
+    exec(
+        &pool,
+        "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO project_repos (id, project_id, name, path, base_branch, position, created_at)
+         VALUES ('r1', 'p', 'shop-web', '/code/shop-web', 'main', 0, 0),
+                ('r2', 'p', 'backend', '/code/backend', 'main', 1, 0)",
+    )
+    .await;
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let removed: Vec<(String, Option<i64>)> =
+        sqlx::query_as("SELECT id, removed_at FROM project_repos ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(removed, [("r1".to_owned(), None), ("r2".to_owned(), None)]);
+    let listed = otaq_core::repos::list(store.pool(), "p").await.unwrap();
+    assert_eq!(listed.len(), 2);
+    store.close().await;
+}
+
+/// Migration 0135 (several-repos; tuq 122, 129): every round's head, all of tickets with one repo row, becomes that
+/// repo's entry in `heads_json`; `head_sha` stays. A round with no head keeps none.
+#[tokio::test]
+async fn migration_0135_records_each_rounds_head_in_its_one_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 134).await;
+    exec(
+        &pool,
+        "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO project_repos (id, project_id, name, path, base_branch, position, created_at)
+         VALUES ('r1', 'p', 'shop-web', '/code/shop-web', 'main', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO tickets (id, project_id, number, title, state, created_by, created_at, updated_at)
+         VALUES ('t1', 'p', 1, 'Checkout', 'ready_for_review', 'me', 0, 0),
+                ('t2', 'p', 2, 'Coupons', 'merged_into', 'me', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO ticket_repos (ticket_id, repo_id, branch_name) VALUES ('t1', 'r1', 'otaq/SHOP-1'),
+                                                                        ('t2', 'r1', 'otaq/SHOP-2')",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO validations (id, ticket_id, round, trigger, started_at, head_sha)
+         VALUES ('v1', 't1', 1, 'agent', 0, 'abc'), ('v2', 't1', 2, 'agent', 1, NULL)",
+    )
+    .await;
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let rounds: Vec<(String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT id, head_sha, heads_json FROM validations ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        rounds,
+        [
+            (
+                "v1".to_owned(),
+                Some("abc".to_owned()),
+                Some(r#"{"r1":"abc"}"#.to_owned())
+            ),
+            ("v2".to_owned(), None, None),
+        ]
+    );
+    store.close().await;
+}
+
+/// Migration 0136 (several-repos; tuq 122, 136): a merge into another ticket's squash commit, its host with one repo
+/// row, becomes that repo's entry in `commits_json`; `commit_sha` stays, and the rebuilt table still reads by host.
+#[tokio::test]
+async fn migration_0136_records_each_merges_squash_in_its_one_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("otaq.db");
+    let pool = database_at(&path, 135).await;
+    exec(
+        &pool,
+        "INSERT INTO projects (id, name, key, created_at) VALUES ('p', 'shop', 'SHOP', 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO project_repos (id, project_id, name, path, base_branch, position, created_at)
+         VALUES ('r1', 'p', 'shop-web', '/code/shop-web', 'main', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO tickets (id, project_id, number, title, state, created_by, created_at, updated_at)
+         VALUES ('t1', 'p', 1, 'Checkout', 'ready_for_review', 'me', 0, 0),
+                ('t2', 'p', 2, 'Coupons', 'merged_into', 'me', 0, 0)",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO ticket_repos (ticket_id, repo_id, branch_name) VALUES ('t1', 'r1', 'otaq/SHOP-1'),
+                                                                        ('t2', 'r1', 'otaq/SHOP-2')",
+    )
+    .await;
+    exec(
+        &pool,
+        "INSERT INTO merged_into (ticket_id, into_id, commit_sha, merged_at) VALUES ('t2', 't1', 'def', 5)",
+    )
+    .await;
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let merged = otaq_core::store::merged_into::of_host(store.pool(), "t1")
+        .await
+        .unwrap();
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].commit, "def");
+    assert_eq!(merged[0].commits.of("r1"), Some("def"));
+    assert_eq!(merged[0].merged_at, 5);
+    store.close().await;
 }

@@ -336,10 +336,12 @@ impl Resources {
                 .chain(resource_vars(data, project, &ticket.key, &name, false))
                 .collect();
         let project_env = applied(&settings.env_vars, Os::current());
+        let runs_in =
+            crate::repos::room::resources_repo(project, settings.resources_run_in.as_deref());
         let ran = run_command(
             "remove command",
             command,
-            Path::new(&project.repo_path),
+            Path::new(&runs_in.path),
             &log,
             &project_env,
             &own,
@@ -406,10 +408,12 @@ impl Resources {
                 (naming::db_template_env_var(), db_template(&project.key)),
             ];
             let project_env = applied(&settings.env_vars, Os::current());
+            let runs_in =
+                crate::repos::room::resources_repo(project, settings.resources_run_in.as_deref());
             run_command(
                 "template refresh command",
                 command,
-                Path::new(&project.repo_path),
+                Path::new(&runs_in.path),
                 &log,
                 &project_env,
                 &own,
@@ -458,7 +462,8 @@ pub(crate) fn trash_resource_dir(
     if !dir.exists() {
         return;
     }
-    if let Err(e) = warm.to_trash(&repo, &dir) {
+    // Into the trash of the project's warm build stock, on the same disk (`warm/<KEY>/<repo>.trash`).
+    if let Err(e) = warm.to_trash(&crate::warm::store::stock_key(project), &dir) {
         tracing::warn!(ticket = %key, error = %e, "can't move the ticket's resource folder to the trash");
     }
 }
@@ -476,13 +481,12 @@ mod tests {
             id: "p1".into(),
             key: "SHOP".into(),
             name: "shop-web".into(),
-            repo_path: "/code/shop-web".into(),
-            base_branch: "main".into(),
             next_ticket_number: 1,
             settings_json: "{}".into(),
             created_at: 0,
             paused_since: None,
             paused_by: None,
+            repos: vec![crate::repos::Repo::unsaved("p1", "/code/shop-web", "main")],
         }
     }
 

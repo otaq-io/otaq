@@ -239,7 +239,7 @@ impl TestService {
     /// has its skill, so a test whose stage names a skill of the user's gives it to the tool first.
     pub async fn claude_has_skill(&self, name: &str) {
         for project in self.board.store().projects().await.expect("projects") {
-            let checkout = std::path::Path::new(&project.repo_path);
+            let checkout = std::path::Path::new(&project.one_repo().path);
             let folder = checkout.join(".claude").join("skills").join(name);
             std::fs::create_dir_all(&folder).expect("the skill's folder");
             std::fs::write(
@@ -415,12 +415,14 @@ impl TestService {
     /// sequence makes. Returns its folder.
     pub async fn give_worktree(&self, ticket: &Ticket) -> PathBuf {
         let worktree = self.repos.repo(&format!("wt-{}", ticket.key), 1);
-        sqlx::query("UPDATE tickets SET worktree_path = ? WHERE id = ?")
-            .bind(worktree.display().to_string())
-            .bind(&ticket.id)
-            .execute(self.board.store().pool())
-            .await
-            .expect("worktree set");
+        crate::repos::tickets::set_one(
+            self.board.store().pool(),
+            &ticket.id,
+            crate::repos::tickets::Field::Worktree,
+            Some(&worktree.display().to_string()),
+        )
+        .await
+        .expect("worktree set");
         worktree
     }
 
@@ -433,12 +435,14 @@ impl TestService {
             .run(&worktree, &["rev-parse", "HEAD"])
             .await
             .expect("worktree head");
-        sqlx::query("UPDATE tickets SET base_sha = ? WHERE id = ?")
-            .bind(head.trim())
-            .bind(&ticket.id)
-            .execute(self.board.store().pool())
-            .await
-            .expect("base set");
+        crate::repos::tickets::set_one(
+            self.board.store().pool(),
+            &ticket.id,
+            crate::repos::tickets::Field::BaseSha,
+            Some(head.trim()),
+        )
+        .await
+        .expect("base set");
         worktree
     }
 
@@ -542,6 +546,24 @@ impl TestService {
         self.shell_spawn(ticket, kind, Some(tool), args, size).await
     }
 
+    /// [`Self::shell_showing`] drawing `screen` one second after the session starts: time for a test to make the
+    /// session a checker's or a helper's before Otaq looks at it.
+    pub async fn shell_showing_later(
+        &self,
+        ticket: &Ticket,
+        kind: SessionKind,
+        tool: crate::agent_tools::Tool,
+        screen: &Path,
+        size: TerminalSize,
+    ) -> AgentShell {
+        let file = screen.display().to_string().replace('\\', "/");
+        let args = vec![
+            "-c".to_owned(),
+            format!("sleep 1; cat '{file}'; printf '\\033[?9001l'; exec sh"),
+        ];
+        self.shell_spawn(ticket, kind, Some(tool), args, size).await
+    }
+
     async fn shell_spawn(
         &self,
         ticket: &Ticket,
@@ -569,7 +591,7 @@ impl TestService {
                 }),
                 program: "sh".into(),
                 args,
-                cwd: PathBuf::from(&project.repo_path),
+                cwd: PathBuf::from(&project.one_repo().path),
                 env: vec![
                     (naming::ticket_env_var(), ticket.key.to_string()),
                     (DataDir::env_var(), self.data.root().display().to_string()),

@@ -117,6 +117,12 @@ export function NewCommitFile({ file }: { file: DiffFileView }) {
   );
 }
 
+/** The reviewed head a changed file's new lines start from: its repo's, with several repos (`frontend/Header.tsx`). */
+function reviewedFor(changed: ReviewChanged, path: string): string {
+  const repo = changed.reviewed_in.find((r) => path.startsWith(`${r.repo}/`));
+  return repo?.reviewed ?? changed.reviewed;
+}
+
 /** *Approve · changed since review*: the new commits, and only their lines (also the PR dialog's, T-0227). */
 export function ChangedBody({ ticket, changed }: { ticket: string; changed: ReviewChanged }) {
   const [files, setFiles] = useState<DiffFileView[]>([]);
@@ -126,7 +132,11 @@ export function ChangedBody({ ticket, changed }: { ticket: string; changed: Revi
     Promise.all(
       wanted.map((path) =>
         (
-          request("files.diff", { key: ticket, path, since: changed.reviewed }) as Promise<DiffFileView>
+          request("files.diff", {
+            key: ticket,
+            path,
+            since: reviewedFor(changed, path),
+          }) as Promise<DiffFileView>
         ).catch(() => null),
       ),
     ).then((loaded) => {

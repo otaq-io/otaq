@@ -76,7 +76,7 @@ async fn a_project_agent_writes_nothing_into_the_checkout() {
     let dir = TempDir::new().unwrap();
     let w = TestService::start_with(launch(dir.path())).await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let before = files(&repo);
 
     let agent = w
@@ -157,7 +157,7 @@ async fn leftover_copies_go_at_service_start() {
     let dir = TempDir::new().unwrap();
     let w = TestService::start_with(launch(dir.path())).await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let ticket = w.create("SHOP", "Coupons").await;
     let worktree = w.start_worktree(&ticket).await;
     let scratch = w.data.scratch_path("shop-web").unwrap();

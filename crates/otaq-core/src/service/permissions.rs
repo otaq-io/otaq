@@ -60,7 +60,9 @@ pub enum AgentActivity {
 /// `request` as ([`check`]).
 pub(crate) fn agent_activity(request: &Request, action: &Action) -> AgentActivity {
     match request {
-        Request::Hook(_) | Request::UsageRecordLimits(_) => AgentActivity::Bookkeeping,
+        Request::Hook(_) | Request::HookRepos(_) | Request::UsageRecordLimits(_) => {
+            AgentActivity::Bookkeeping
+        }
         // A Project agent naming itself and asking (the handler refuses everyone else): judged as reads, they act.
         Request::AgentName(_) | Request::AgentAsk(_) | Request::AgentAskHuman(_) => {
             AgentActivity::Acts
@@ -215,10 +217,14 @@ async fn action_for(
         | R::AgentsPauseCounts(_)
         | R::ProjectList
         | R::ProjectProbe(_)
+        | R::ProjectReposInside(_)
+        | R::ProjectSharedDocs(_)
         | R::ProjectBranches(_)
         | R::SkillsList(_)
         | R::ProjectPrProvider(_)
+        | R::ProjectRepoPrProvider(_)
         | R::TicketPrFlow(_)
+        | R::TicketPrProvider(_)
         | R::TicketQuestions(_)
         | R::TicketMessages(_)
         | R::TicketHumanAnswers(_)
@@ -241,12 +247,14 @@ async fn action_for(
         | R::FilesRead(_)
         | R::FilesDiff(_)
         | R::FilesChanges(_)
+        | R::FilesRepos(_)
         | R::FilesStages(_)
         | R::FilesProjectTree(_)
         | R::FilesProjectSearch(_)
         | R::FilesProjectRead(_)
         | R::FilesProjectDiff(_)
         | R::FilesProjectChanges(_)
+        | R::FilesProjectRepoChanges(_)
         | R::FilesProjectSources(_)
         | R::ReviewComments(_)
         | R::ReviewFeedback(_)
@@ -291,6 +299,8 @@ async fn action_for(
         R::ProjectAgentSend(_) => Action::UserOnly("message Noyan"),
         // A hook only ever signals the caller's own session.
         R::Hook(_) => Action::Read,
+        // The dispatcher reads only its own session's repos.
+        R::HookRepos(_) => Action::Read,
         // Bookkeeping from the agent's own status line: the plan windows Claude Code reported.
         R::UsageRecordLimits(_) => Action::Read,
         R::AgentsModels(_) => Action::Read,
@@ -423,9 +433,15 @@ async fn action_for(
         R::NotificationsDismissBlocked => Action::UserOnly("dismiss notices"),
         // A pause never lifts on its own, and no agent stops or starts the others (PAU-01, d0112).
         R::AgentsPause(_) | R::AgentsResume(_) => Action::UserOnly("pause or resume agents"),
-        R::ProjectAdd(_) | R::ProjectUpdate(_) | R::ProjectRemove(_) => {
-            Action::UserOnly("change projects")
-        }
+        R::ProjectAdd(_)
+        | R::ProjectUpdate(_)
+        | R::ProjectRepoBase(_)
+        | R::ProjectRemove(_)
+        | R::ProjectRepoAdd(_)
+        | R::ProjectRepoRemove(_)
+        | R::ProjectRepoHome(_)
+        | R::ProjectHomeMake(_)
+        | R::ProjectNoHome(_) => Action::UserOnly("change projects"),
         R::TicketMove(_) | R::TicketDrag(_) => Action::UserOnly("move tickets"),
         R::TicketPin(_) | R::TicketUnpin(_) => Action::UserOnly("pin tickets"),
         R::TicketAgentEditsSeen(_) => Action::UserOnly("mark agent edits as seen"),
@@ -469,9 +485,11 @@ async fn action_for(
         R::ProjectAgentUndone(_) => Action::UserOnly("undo Noyan's changes"),
         R::ProjectTerminalDismiss(_) => Action::UserOnly("dismiss the Project terminal's summary"),
         R::TicketSubmitByUser(_) => Action::UserOnly("submit for review in the user's name"),
-        R::SettingsSet(_) | R::SettingsOsDark(_) | R::ProjectSettingsSet(_) => {
-            Action::UserOnly("change settings")
-        }
+        R::SettingsSet(_)
+        | R::SettingsOsDark(_)
+        | R::ProjectSettingsSet(_)
+        | R::ProjectRepoSettingsSet(_)
+        | R::ProjectRepoMcpServerSet(_) => Action::UserOnly("change settings"),
         R::ProjectViewSet(_) => Action::UserOnly("change the board's view"),
         // Noyan's model is the user's (UX-70).
         R::NoyanStartsOn => Action::Read,
@@ -515,7 +533,10 @@ async fn action_for(
         | R::TicketMergeCheckStop(_)
         | R::TicketMergeInto(_) => Action::UserOnly("merge tickets"),
         R::TicketGitStop(_) => Action::UserOnly("stop git steps"),
-        R::TicketMarkMerged(_) | R::TicketMarkClosed(_) => Action::UserOnly("mark pull requests"),
+        R::TicketMarkMerged(_) | R::TicketMarkClosed(_) | R::TicketMarkPr(_) => {
+            Action::UserOnly("mark pull requests")
+        }
+        R::TicketFollowUp(_) => Action::UserOnly("follow up on closed pull requests"),
         R::TicketKeepMessage(_) => Action::UserOnly("edit merge and pull request messages"),
         R::MessageResume(_) => Action::UserOnly("resume finished tickets to answer"),
         R::TicketOpenPr(_) | R::TicketPrConfirm(_) | R::TicketPrCancel(_) | R::TicketPrRetry(_) => {
@@ -569,7 +590,10 @@ mod tests {
         for read in [
             Request::Ping,
             Request::TicketPrime(key()),
-            Request::DiffFiles(key()),
+            Request::DiffFiles(crate::protocol::KeyRepoParams {
+                key: key().key,
+                repo: None,
+            }),
         ] {
             assert_eq!(
                 agent_activity(&read, &Action::Read),

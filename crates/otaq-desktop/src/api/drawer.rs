@@ -135,7 +135,7 @@ pub async fn view(app: &App, params: Params) -> Result<View, RequestError> {
         Reply::Projects(list) => list
             .into_iter()
             .find(|p| p.key == params.project)
-            .map(|p| (p.name, tilde(&p.repo_path)))
+            .map(|p| (p.name.clone(), tilde(&p.folder())))
             .unwrap_or_else(|| (params.project.clone(), String::new())),
         other => return Err(unexpected("project.list", &other)),
     };

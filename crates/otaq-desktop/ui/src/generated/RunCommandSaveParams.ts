@@ -8,4 +8,9 @@ export type RunCommandSaveParams = { project: string, command: string, open_url:
 /**
  * The app whose command it saves (agents run the app); `None`: the project's one app (added as `app` when it has none).
  */
-app: string | null, };
+app: string | null, 
+/**
+ * With several repos (143), the repo a new app belongs to (`ProjectInfo.repos` id): required for a new app there;
+ * an existing app stays in its repo whatever this says. Left out for a one-repo project.
+ */
+repo: string | null, };

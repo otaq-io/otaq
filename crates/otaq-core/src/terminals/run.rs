@@ -323,6 +323,8 @@ struct Record {
 struct Trying {
     open_url: Option<String>,
     by: RunCommandSetBy,
+    /// The repo it is tried in, and is saved to (137: the repo the agent ran `run set` in); `None` in a one-repo project.
+    repo: Option<String>,
 }
 
 impl Record {
@@ -460,9 +462,61 @@ impl Runs {
         command: &str,
         open_url: Option<&str>,
     ) -> Result<RunInfo, BoardError> {
+        self.set_command_in(key, agent, app, command, open_url, None)
+            .await
+    }
+
+    /// [`Runs::set_command`] run from the folder `cwd` (`otaq run set`'s own): in a project with several repos the
+    /// app is the repo's that holds `cwd`, runs in its worktree and is saved to its settings (137: an agent setting a
+    /// run command sets it on the repo it ran in). Refused from a folder in no repo of the ticket. `None`, or a one-repo
+    /// project: the project's repo.
+    pub async fn set_command_in(
+        &self,
+        key: &str,
+        agent: RunAgent,
+        app: Option<&str>,
+        command: &str,
+        open_url: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<RunInfo, BoardError> {
         let ticket = self.inner.board.ticket(key).await?;
         let (project, settings) = self.project_of(&ticket).await?;
         let cmd = naming::COMMAND_NAME;
+        let repo = match cwd.filter(|_| project.repos.len() > 1) {
+            Some(cwd) => match repo_of_folder(&ticket, cwd) {
+                Some(repo) => Some(repo),
+                None => {
+                    let names: Vec<&str> = ticket.repos.iter().map(|r| r.name.as_str()).collect();
+                    return Err(BoardError::refused(
+                        Refusal::NotAllowed,
+                        format!(
+                            "{} has several repos ({}): run `{cmd} run set` inside the repo the app belongs to, \
+                             like `cd {} && {cmd} run set --command …`",
+                            project.name,
+                            names.join(", "),
+                            names.first().copied().unwrap_or("backend")
+                        ),
+                    ));
+                }
+            },
+            None => None,
+        };
+        let in_repo = match &repo {
+            Some(id) => Some(
+                self.inner
+                    .board
+                    .settings_in_repo(&project.key, id)
+                    .await?
+                    .apps,
+            ),
+            None => None,
+        };
+        // Without a name the app is the repo's default one; with several repos that repo's apps decide it.
+        let own_apps = in_repo.as_deref().unwrap_or(settings.apps.as_slice());
+        let who = repo
+            .as_deref()
+            .and_then(|id| ticket.repos.iter().find(|r| r.repo == id))
+            .map_or(project.name.as_str(), |r| r.name.as_str());
         let app = match app.map(str::trim) {
             Some("") => {
                 return Err(BoardError::refused(
@@ -471,15 +525,20 @@ impl Runs {
                 ));
             }
             Some(name) => name.to_owned(),
-            None => match settings.apps.as_slice() {
-                [] => DEFAULT_APP.to_owned(),
+            None => match own_apps {
+                [] => {
+                    self.inner
+                        .board
+                        .default_app_name(&project.key, repo.as_deref())
+                        .await?
+                }
                 [only] => {
                     return Err(BoardError::refused(
                         Refusal::NotAllowed,
                         format!(
                             "{} already has a run command (`{}`): an agent never changes one. Start it with `{cmd} \
                              run start --wait`; to add another app, name it: `{cmd} run set <app> --command …`",
-                            project.name,
+                            who,
                             only.command.trim()
                         ),
                     ));
@@ -490,7 +549,7 @@ impl Runs {
                         format!(
                             "{} already has the apps {}: an agent never changes one. To add another app, name it: \
                              `{cmd} run set <app> --command …`",
-                            project.name,
+                            who,
                             names(apps)
                         ),
                     ));
@@ -508,6 +567,20 @@ impl Runs {
                     project.name,
                     existing.command.trim(),
                     start_hint(&settings, &app)
+                ),
+            ));
+        }
+        // App names are unique across the project (137): another repo's app keeps its name.
+        if let Some(repo) = &repo
+            && let Some(other) = self.inner.board.app_repo(&project.key, &app).await?
+            && other != *repo
+            && let Some(theirs) = ticket.repos.iter().find(|r| r.repo == other)
+        {
+            return Err(BoardError::refused(
+                Refusal::NotAllowed,
+                format!(
+                    "{}: pick another name",
+                    crate::board::settings::app_name_taken(&theirs.name, &app)
                 ),
             ));
         }
@@ -555,6 +628,7 @@ impl Runs {
                 at: now_ms(),
                 open_url: false,
             },
+            repo,
         };
         self.start_with(
             &ticket,
@@ -584,9 +658,9 @@ impl Runs {
             return self.info_of(ticket, &app).await;
         }
         let work = ticket.work.as_ref();
-        let worktree = work
-            .and_then(|w| w.worktree.clone())
-            .map(PathBuf::from)
+        // Its room's root (a one-repo ticket's worktree): where an app no repo lists runs.
+        let worktree = ticket
+            .room_root()
             .filter(|w| w.is_dir() && work.is_some_and(|w| w.agent_port.is_some()));
         let Some(worktree) = worktree else {
             return Err(BoardError::refused(
@@ -598,6 +672,22 @@ impl Runs {
             ));
         };
         let (project, settings) = self.project_of(ticket).await?;
+        // An app runs in its repo's worktree (137); a one-repo ticket's is its worktree.
+        // A command an agent tries runs in the repo it was set from, which lists no such app yet.
+        let tried_in = trying
+            .as_ref()
+            .and_then(|(_, t)| t.repo.as_deref())
+            .and_then(|id| ticket.repos.iter().find(|r| r.repo == id))
+            .and_then(|r| r.worktree.as_deref())
+            .map(PathBuf::from)
+            .filter(|w| w.is_dir());
+        let worktree = match tried_in {
+            Some(w) => w,
+            None => self
+                .app_worktree(ticket, &project, &app)
+                .await
+                .unwrap_or(worktree),
+        };
         let (command, trying) = match trying {
             Some((command, trying)) => (command, Some(trying)),
             None => (
@@ -911,7 +1001,7 @@ impl Runs {
             let settings = runs
                 .inner
                 .board
-                .project_settings(key.project.as_str())
+                .run_settings(key.project.as_str())
                 .await
                 .unwrap_or_default();
             runs.store(
@@ -1087,8 +1177,9 @@ impl Runs {
             match self
                 .inner
                 .board
-                .save_agent_app(
+                .save_agent_app_in(
                     ticket.project.as_str(),
+                    trying.repo.as_deref(),
                     app,
                     &command,
                     trying.open_url.as_deref(),
@@ -1251,6 +1342,37 @@ impl Runs {
         Ok(info)
     }
 
+    /// In a project with several repos, the worktree of the repo whose settings list `app` (137: apps run in their
+    /// repo's folder). `None` for a one-repo project, or an app no repo lists.
+    async fn app_worktree(
+        &self,
+        ticket: &Ticket,
+        project: &crate::store::projects::Project,
+        app: &str,
+    ) -> Option<PathBuf> {
+        if project.repos.len() < 2 {
+            return None;
+        }
+        for repo in &project.repos {
+            let in_repo = self
+                .inner
+                .board
+                .settings_in_repo(&project.key, &repo.id)
+                .await
+                .ok()?;
+            if in_repo.app(app).is_some() {
+                return ticket
+                    .repos
+                    .iter()
+                    .find(|r| r.repo == repo.id)
+                    .and_then(|r| r.worktree.as_deref())
+                    .map(PathBuf::from)
+                    .filter(|w| w.is_dir());
+            }
+        }
+        None
+    }
+
     async fn project_of(
         &self,
         ticket: &Ticket,
@@ -1260,7 +1382,7 @@ impl Runs {
             .board
             .project(ticket.key.project.as_str())
             .await?;
-        let settings = self.inner.board.project_settings(&project.key).await?;
+        let settings = self.inner.board.run_settings(&project.key).await?;
         Ok((project, settings))
     }
 
@@ -1372,6 +1494,20 @@ pub fn resolve_app(
             )),
         },
     }
+}
+
+/// The id of the ticket's repo whose worktree holds `folder` (the deepest, as a home's worktree holds the others); `None`
+/// for a folder in none of them (a room's root without a home).
+pub fn repo_of_folder(ticket: &Ticket, folder: &std::path::Path) -> Option<String> {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folder = real(folder);
+    ticket
+        .repos
+        .iter()
+        .filter_map(|r| Some((r, real(std::path::Path::new(r.worktree.as_deref()?)))))
+        .filter(|(_, worktree)| folder.starts_with(worktree))
+        .max_by_key(|(_, worktree)| worktree.components().count())
+        .map(|(r, _)| r.repo.clone())
 }
 
 /// "web, api".

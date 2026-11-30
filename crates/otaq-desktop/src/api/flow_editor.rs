@@ -513,7 +513,12 @@ async fn open_skill(app: &App, params: SkillParams) -> Result<(), RequestError> 
         Reply::Projects(list) => list
             .into_iter()
             .find(|p| p.key == draft.proposal.project)
-            .map(|p| std::path::PathBuf::from(p.repo_path))
+            // Where the skill was written: the project agent's folder, the home's with several repos, else the first
+            // repo's (`repos::room::project_agent_folder`).
+            .and_then(|p| {
+                let repo = p.repos.iter().find(|r| r.home).or_else(|| p.repos.first())?;
+                Some(std::path::PathBuf::from(&repo.path))
+            })
             .ok_or_else(|| RequestError::plain(format!("No project {}", draft.proposal.project)))?,
         _ => return Err(RequestError::plain("project.list answered something else")),
     };

@@ -31,7 +31,10 @@ fn t(key: &str, status: Status, queued_at: i64) -> Ticket {
         priority: Default::default(),
         place: otaq_core::domain::Place::of(status, None, None),
         status,
-        base: Base::Branch("main".into()),
+        repos: vec![otaq_core::board::tickets::TicketRepoInfo {
+            base: Base::Branch("main".into()),
+            ..Default::default()
+        }],
         base_locked: false,
         depends_on: Vec::new(),
         flags: Flags::default(),

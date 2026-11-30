@@ -227,10 +227,7 @@ async fn a_blocked_ticket_starts_and_waits_in_the_first_stage() {
         .unwrap();
     assert_eq!(started.status, Status::Queued, "it waits to begin");
     assert_eq!(started.place, Place::Waiting(None));
-    assert!(
-        started.work.as_ref().is_none_or(|w| w.worktree.is_none()),
-        "nothing began"
-    );
+    assert!(started.worktree().is_none(), "nothing began");
     let tickets = f.board.tickets("SHOP").await.unwrap();
     let reason = otaq_core::board::stack::queue_reason(&started, &tickets).unwrap();
     assert!(reason.starts_with("waits for SHOP-18"), "{reason}");

@@ -190,6 +190,8 @@ fn export_all(dir: &Path) -> Result<(), ExportError> {
     crate::api::SettingsRevealParams::export_all(&cfg)?;
     // The project's Settings page: its view, the PR provider line and its requests.
     crate::api::export_project_settings_types(&cfg)?;
+    // The multi-repo setup guide (134): the sheet and its answers.
+    crate::api::export_repos_guide_types(&cfg)?;
     // The notification banners and Settings → Notifications for the gallery (T-0372).
     otaq_view::view_models::settings_page::NotificationsGallery::export_all(&cfg)?;
     // Settings → Keyboard shortcuts (T-0395): the page, a recorded key and its answer, the gallery's frames.
@@ -300,6 +302,7 @@ fn export_all(dir: &Path) -> Result<(), ExportError> {
     crate::api::RunCommandParams::export_all(&cfg)?;
     crate::api::RunCommandSuggestionParams::export_all(&cfg)?;
     crate::api::RunCommandSaveParams::export_all(&cfg)?;
+    crate::api::RunCommandRepoParams::export_all(&cfg)?;
     crate::api::ShellTabParams::export_all(&cfg)?;
     // Validation reports in History and Review, Create ticket from a note (T-0238); HistoryView writes the rest.
     otaq_view::view_models::validation_report::Review::export_all(&cfg)?;

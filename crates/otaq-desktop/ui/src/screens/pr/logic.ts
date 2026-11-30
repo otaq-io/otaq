@@ -6,6 +6,36 @@ import type { PrDialogView } from "../../generated/PrDialogView";
 /** While the skill prepares or pushes, the flow is asked again this often (the GPUI app's second). */
 export const POLL_MS = 1000;
 
+/**
+ * Asks `ask` in `every` ms, then again `every` ms after each answer (or failure), until the returned stop is called;
+ * each answer goes to `apply`. Never two at once: a flow that takes longer than `every` to read (several repos on
+ * Windows) would otherwise pile its asks up on the app's one connection, and the terminal over the dialog (Answer in
+ * terminal), whose attach and keys go on that connection too, would never get its turn.
+ */
+export function pollAfterAnswers<T>(
+  ask: () => Promise<T>,
+  apply: (answer: T) => void,
+  every: number,
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const next = () => {
+    if (stopped) return;
+    timer = setTimeout(() => {
+      ask().then((answer) => {
+        if (stopped) return;
+        apply(answer);
+        next();
+      }, next);
+    }, every);
+  };
+  next();
+  return () => {
+    stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
+  };
+}
+
 /** The fields as the user edits them; filled once from the proposal. */
 export interface Fields {
   branch: string;

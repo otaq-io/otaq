@@ -80,6 +80,16 @@ pub(super) async fn handle(
                 Err(e) => Err(e),
             }
         }),
+        Request::ProjectRepoBase(p) => boxed(move || async move {
+            let project = board
+                .set_repo_base(&p.project, &p.repo, &p.base_branch)
+                .await?;
+            shared.events.publish(Event::ProjectsChanged);
+            board
+                .project_info_of(&project.key)
+                .await
+                .map(Reply::Project)
+        }),
         Request::ProjectRemove(p) => boxed(move || async move {
             let before = board.tickets(&p.key).await.unwrap_or_default();
             let result = board.remove_project(&p.key).await;
@@ -89,15 +99,63 @@ pub(super) async fn handle(
             }
             result.map(|()| Reply::Ok)
         }),
-        Request::ProjectBranches(p) => {
-            boxed(move || async move { board.branches(&p.project).await.map(Reply::Branches) })
+        Request::ProjectReposInside(p) => {
+            boxed(move || async move { board.repos_inside(&p.path).await.map(Reply::FoundRepos) })
         }
+        Request::ProjectRepoAdd(p) => boxed(move || async move {
+            let (_, trust) = board.add_repo(&p.project, &p.path).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            if matches!(trust, Some(SetupOutcome::Failed { .. })) {
+                shared.events.publish(Event::TrustChanged);
+            }
+            board.project_info_of(&p.project).await.map(Reply::Project)
+        }),
+        Request::ProjectRepoRemove(p) => boxed(move || async move {
+            board.remove_repo(&p.project, &p.repo, p.check).await?;
+            if !p.check {
+                shared.events.publish(Event::ProjectsChanged);
+            }
+            Ok(Reply::Ok)
+        }),
+        Request::ProjectRepoHome(p) => boxed(move || async move {
+            board.set_home(&p.project, &p.repo, p.home).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            board.project_info_of(&p.project).await.map(Reply::Project)
+        }),
+        Request::ProjectSharedDocs(p) => boxed(move || async move {
+            board
+                .shared_docs(&p.project)
+                .await
+                .map(|docs| Reply::SharedDocs(Box::new(docs)))
+        }),
+        Request::ProjectHomeMake(p) => boxed(move || async move {
+            board.make_home(&p.project).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            board.project_info_of(&p.project).await.map(Reply::Project)
+        }),
+        Request::ProjectNoHome(p) => boxed(move || async move {
+            board.set_no_home(&p.project, p.no_home).await?;
+            shared.events.publish(Event::ProjectsChanged);
+            Ok(Reply::Ok)
+        }),
+        Request::ProjectBranches(p) => boxed(move || async move {
+            board
+                .branches_in(&p.project, p.repo.as_deref())
+                .await
+                .map(Reply::Branches)
+        }),
         Request::SkillsList(p) => {
             boxed(move || async move { board.found_skills(&p.project).await.map(Reply::Skills) })
         }
         Request::ProjectPrProvider(p) => boxed(move || async move {
             board
                 .pr_provider(&p.project, &shared.config.tools)
+                .await
+                .map(Reply::PrProvider)
+        }),
+        Request::ProjectRepoPrProvider(p) => boxed(move || async move {
+            board
+                .repo_pr_provider(&p.project, &p.repo, &shared.config.tools)
                 .await
                 .map(Reply::PrProvider)
         }),
@@ -139,7 +197,7 @@ pub(super) async fn handle(
             Ok(Reply::Usage(Box::new(summary)))
         }),
         Request::UsageActivity => boxed(move || async move {
-            match shared.usage.activity().await {
+            match shared.usage.activity(shared.board.session_prompts()).await {
                 Ok(activity) => Ok(Reply::Activity(Box::new(activity))),
                 Err(e) => Err(e.into()),
             }
@@ -566,91 +624,134 @@ pub(super) async fn handle(
             .map(|b| Reply::BeforeRestart(Box::new(b)))
         }),
         Request::DiffFiles(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .diff_summary(&p.key)
+                .diff_summary_in(&p.key, p.repo.as_deref())
                 .await
                 .map(|d| Reply::DiffSummary(Box::new(d)))
         }),
         Request::DiffFile(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
+            let repo = p.repo.as_deref();
             match (&p.since, &p.until) {
                 (Some(since), Some(until)) => {
-                    board.diff_file_between(&p.key, &p.path, since, until).await
+                    board
+                        .diff_file_between_in(&p.key, &p.path, since, until, repo)
+                        .await
                 }
-                (Some(since), None) => board.diff_file_since(&p.key, &p.path, since).await,
-                (None, _) => board.diff_file(&p.key, &p.path).await,
+                (Some(since), None) => board.diff_file_since_in(&p.key, &p.path, since, repo).await,
+                (None, _) => board.diff_file_in(&p.key, &p.path, repo).await,
             }
             .map(|d| Reply::FileDiff(Box::new(d)))
         }),
         Request::FilesTree(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_tree(&p.key, &p.path)
+                .files_tree_in(&p.key, &p.path, p.repo.as_deref())
                 .await
                 .map(|t| Reply::FilesTree(Box::new(t)))
         }),
         Request::FilesSearch(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_search(&p.key, &p.query)
+                .files_search_in(&p.key, &p.query, p.repo.as_deref())
                 .await
                 .map(|s| Reply::FilesSearch(Box::new(s)))
         }),
         Request::FilesRead(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_read(&p.key, &p.path)
+                .files_read_in(&p.key, &p.path, p.repo.as_deref())
                 .await
                 .map(|c| Reply::FileContent(Box::new(c)))
         }),
         Request::FilesDiff(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_diff(&p.key, &p.path)
+                .files_diff_in(&p.key, &p.path, p.repo.as_deref())
                 .await
                 .map(|d| Reply::FileDiff(Box::new(d)))
         }),
         Request::FilesChanges(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
             board
-                .files_changes(&p.key)
+                .files_changes_in(&p.key, p.repo.as_deref())
                 .await
                 .map(|c| Reply::FilesChanges(Box::new(c)))
         }),
-        Request::FilesStages(p) => boxed(move || async move {
+        Request::FilesRepos(p) => boxed(move || async move {
             board
-                .stage_files(&p.key)
+                .files_repos(&p.key)
+                .await
+                .map(|c| Reply::FilesRepos(Box::new(c)))
+        }),
+        Request::FilesStages(p) => boxed(move || async move {
+            board.check_ticket_repo(&p.key, p.repo.as_deref()).await?;
+            board
+                .stage_files_in(&p.key, p.repo.as_deref())
                 .await
                 .map(|s| Reply::StageFiles(Box::new(s)))
         }),
         Request::FilesProjectTree(p) => boxed(move || async move {
+            board
+                .check_project_repo(&p.project, p.repo.as_deref())
+                .await?;
             match &p.worktree {
                 Some(wt) => board.files_worktree_tree(&p.project, wt, &p.path).await,
                 None => {
                     board
-                        .files_project_tree(&p.project, &p.path, p.base_only)
+                        .files_project_tree_in(&p.project, &p.path, p.base_only, p.repo.as_deref())
                         .await
                 }
             }
             .map(|t| Reply::ProjectTree(Box::new(t)))
         }),
         Request::FilesProjectSearch(p) => boxed(move || async move {
+            board
+                .check_project_repo(&p.project, p.repo.as_deref())
+                .await?;
             match &p.worktree {
                 Some(wt) => board.files_worktree_search(&p.project, wt, &p.query).await,
-                None => board.files_project_search(&p.project, &p.query).await,
+                None => {
+                    board
+                        .files_project_search_in(&p.project, &p.query, p.repo.as_deref())
+                        .await
+                }
             }
             .map(|s| Reply::ProjectSearch(Box::new(s)))
         }),
         Request::FilesProjectRead(p) => boxed(move || async move {
+            board
+                .check_project_repo(&p.project, p.repo.as_deref())
+                .await?;
             match &p.worktree {
                 Some(wt) => board.files_worktree_read(&p.project, wt, &p.path).await,
-                None => board.files_project_read(&p.project, &p.path).await,
+                None => {
+                    board
+                        .files_project_read_in(&p.project, &p.path, p.repo.as_deref())
+                        .await
+                }
             }
             .map(|f| Reply::ProjectFile(Box::new(f)))
         }),
         Request::FilesProjectDiff(p) => boxed(move || async move {
             board
-                .files_project_diff(&p.project, &p.path, &p.ticket)
+                .check_project_repo(&p.project, p.repo.as_deref())
+                .await?;
+            board
+                .files_project_diff_in(&p.project, &p.path, &p.ticket, p.repo.as_deref())
                 .await
                 .map(|d| Reply::FileDiff(Box::new(d)))
         }),
         Request::FilesProjectChanges(p) => boxed(move || async move {
             board
                 .files_project_changes(&p.project)
+                .await
+                .map(|c| Reply::ProjectChanges(Box::new(c)))
+        }),
+        Request::FilesProjectRepoChanges(p) => boxed(move || async move {
+            board
+                .files_project_changes_in(&p.project, Some(&p.repo))
                 .await
                 .map(|c| Reply::ProjectChanges(Box::new(c)))
         }),
@@ -830,13 +931,14 @@ pub(super) async fn handle(
         // PR comments are fetched only here, while the agent asks for its feedback (REV-05, d0017).
         Request::ReviewFeedback(p) => boxed(move || async move {
             match board.review_feedback(&p.key).await {
-                Ok(mut feedback) => board
-                    .pr_feedback(&p.key, &shared.config.tools.path)
-                    .await
-                    .map(|pr| {
-                        feedback.pr = pr;
-                        Reply::ReviewFeedback(feedback)
-                    }),
+                Ok(mut feedback) => {
+                    feedback.pr = board.pr_feedback(&p.key, &shared.config.tools.path).await?;
+                    // Several repos: each open PR's comments, by repo (tuq 136).
+                    feedback.prs = board
+                        .pr_feedback_by_repo(&p.key, &shared.config.tools.path)
+                        .await?;
+                    Ok(Reply::ReviewFeedback(feedback))
+                }
                 Err(e) => Err(e),
             }
         }),
@@ -1026,9 +1128,15 @@ pub(super) async fn handle(
         }),
         Request::TicketPrOpened(p) => boxed(move || async move {
             let project = project_of(&p.key);
-            mutate(shared, &project, shared.prs.opened(&p.key, &p.url, &actor))
-                .await
-                .map(|t| Reply::Ticket(Box::new(t)))
+            mutate(
+                shared,
+                &project,
+                shared
+                    .prs
+                    .opened_in(&p.key, &p.url, p.repo.as_deref(), &actor),
+            )
+            .await
+            .map(|t| Reply::Ticket(Box::new(t)))
         }),
         Request::TicketOpenPr(p) => boxed(move || async move {
             let project = project_of(&p.key);
@@ -1068,6 +1176,27 @@ pub(super) async fn handle(
                 .await
                 .map(Reply::MarkedMerged)
         }),
+        Request::TicketMarkPr(p) => boxed(move || async move {
+            let project = project_of(&p.key);
+            mutate(
+                shared,
+                &project,
+                shared.review.mark_pr(&p.key, &p.repo, p.merged, &actor),
+            )
+            .await
+            .map(Reply::MarkedMerged)
+        }),
+        // The closed PR's comments are read only here, once, for the follow-up (tuq 136).
+        Request::TicketFollowUp(p) => boxed(move || async move {
+            let project = project_of(&p.key);
+            mutate(
+                shared,
+                &project,
+                board.follow_up(&p.key, &p.repo, &shared.config.tools.path, &actor),
+            )
+            .await
+            .map(|t| Reply::Ticket(Box::new(t)))
+        }),
         Request::TicketMarkClosed(p) => boxed(move || async move {
             let project = project_of(&p.key);
             mutate(
@@ -1085,6 +1214,13 @@ pub(super) async fn handle(
                 view.asks_in = writer_asks_in(shared, &p.key).await;
             }
             Ok(Reply::PrFlow(Box::new(view)))
+        }),
+        Request::TicketPrProvider(p) => boxed(move || async move {
+            let ticket = board.ticket(&p.key).await?;
+            board
+                .ticket_pr_provider(&ticket, &shared.config.tools)
+                .await
+                .map(Reply::PrProvider)
         }),
         Request::TicketPrBranchCheck(p) => boxed(move || async move {
             board
@@ -1294,7 +1430,7 @@ pub(super) async fn handle(
                 None => None,
             };
             let repo = match (&project, p.repo) {
-                (Some(project), _) => crate::warm::store::repo_name(project),
+                (Some(project), _) => crate::warm::store::stock_key(project),
                 (None, Some(repo)) => repo,
                 (None, None) => {
                     return Err(BoardError::refused(
@@ -1655,11 +1791,8 @@ pub(super) async fn handle(
             Ok(Reply::AppliedNow(Box::new(answer)))
         }),
         Request::GitMissingIdentity(p) => boxed(move || async move {
-            let project = board.project(&p.project).await?;
-            let git = board.project_git(&project.key).await?;
-            let missing = git
-                .missing_identity(std::path::Path::new(&project.repo_path))
-                .await?;
+            // Every repo of the project: the first that lacks a name or email.
+            let missing = board.missing_identity(&p.project).await?;
             Ok(Reply::GitIdentity(missing))
         }),
         Request::ProjectViewSet(p) => boxed(move || async move {
@@ -1698,15 +1831,40 @@ pub(super) async fn handle(
                 Ok(()) => {
                     // Turning the switch off clears the warm build, after saving (WRM-05); the confirmation is
                     // the app's. A Clear that waits for a copy goes on in the background.
-                    if !p.settings.warm_builds {
-                        let project = board.project(&p.project).await?;
-                        let repo = crate::warm::store::repo_name(&project);
+                    // With several repos the switch is each repo's, on its own page.
+                    let project = board.project(&p.project).await?;
+                    if !p.settings.warm_builds && project.repos.len() < 2 {
+                        let repo = crate::warm::store::stock_key(&project);
                         shared.warm.start_clear(Some(&project), &repo).await;
                     }
                     project_settings(board, &p.project).await
                 }
                 Err(e) => Err(e),
             }
+        }),
+        Request::ProjectRepoMcpServerSet(p) => boxed(move || async move {
+            let project = board.project(&p.project).await?;
+            if !project.repos.iter().any(|r| r.id == p.repo) {
+                return Err(BoardError::NotFound(format!(
+                    "{} has no repo {}",
+                    p.project, p.repo
+                )));
+            }
+            crate::repos::config::set_on(board.store().pool(), &p.repo, &p.server, p.on).await?;
+            project_settings(board, &p.project).await
+        }),
+        Request::ProjectRepoSettingsSet(p) => boxed(move || async move {
+            board
+                .save_settings_in_repo(&p.project, &p.repo, &p.settings)
+                .await?;
+            // Turning a repo's switch off clears that repo's warm build (WRM-05, 137).
+            if !p.settings.warm_builds
+                && let Some(project) = board.project(&p.project).await?.for_repo(&p.repo)
+            {
+                let repo = crate::warm::store::stock_key(&project);
+                shared.warm.start_clear(Some(&project), &repo).await;
+            }
+            project_settings(board, &p.project).await
         }),
 
         Request::Ping
@@ -1731,6 +1889,7 @@ pub(super) async fn handle(
         | Request::SessionUnsent(_)
         | Request::AppFocus(_)
         | Request::Hook(_)
+        | Request::HookRepos(_)
         | Request::RunStart(_)
         | Request::RunRestart(_)
         | Request::RunStop(_)
@@ -1831,10 +1990,31 @@ async fn global_settings(board: &Board) -> Result<Reply, BoardError> {
 }
 
 async fn project_settings(board: &Board, project: &str) -> Result<Reply, BoardError> {
+    let p = board.project(project).await?;
+    let mut repos = Vec::new();
+    if p.repos.len() > 1 {
+        for repo in &p.repos {
+            repos.push(crate::protocol::RepoSettingsReply {
+                repo: crate::repos::RepoInfo::from(repo),
+                settings: board.settings_in_repo(project, &repo.id).await?,
+                problems: board.setting_problems_in_repo(project, &repo.id).await?,
+                mcp_servers: crate::repos::config::listed(repo)
+                    .into_iter()
+                    .map(|l| crate::protocol::RepoMcpServer {
+                        server: l.server,
+                        name: l.name,
+                        sources: l.sources,
+                        on: l.on,
+                    })
+                    .collect(),
+            });
+        }
+    }
     Ok(Reply::ProjectSettings(Box::new(ProjectSettingsReply {
         settings: board.project_settings(project).await?,
         problems: board.project_setting_problems(project).await?,
         effective: board.effective_settings(project).await?,
+        repos,
     })))
 }
 
@@ -2296,6 +2476,13 @@ pub(super) fn codex_long_text_file(shared: &Shared, caller: &Caller) -> Option<s
     caller_session(caller).map(crate::prime::long_text_file)
 }
 
+/// Whether the caller's session runs git in its tool's sandbox in a several-repo room
+/// ([`crate::agent_tools::AgentTool::sandboxed_room_git`]): its prime's Repos section then says which git error is
+/// harmless there. `false` for the user.
+pub(super) fn sandboxed_room_git(shared: &Shared, caller: &Caller) -> bool {
+    caller_tool(shared, caller).is_some_and(|tool| shared.adapters.get(tool).sandboxed_room_git())
+}
+
 async fn prime(shared: &Shared, caller: &Caller, key: &str) -> Result<Reply, BoardError> {
     // The ticket's validator gets its own prime from a plain `otaq prime` too (no-skill-copies F11): a user's own
     // validation skill needn't know `--validate`, and the read gate's "Run `otaq prime` first" holds for it as is.
@@ -2331,6 +2518,9 @@ async fn prime(shared: &Shared, caller: &Caller, key: &str) -> Result<Reply, Boa
         }
     }
     context.long_text_file = codex_long_text_file(shared, caller);
+    if let Some(repos) = context.repos.as_mut() {
+        repos.sandboxed_git = sandboxed_room_git(shared, caller);
+    }
     record_prime(&shared.board, caller, &context.ticket.id).await?;
     Ok(Reply::Prime(Box::new(context)))
 }
@@ -2382,7 +2572,12 @@ async fn refuse_unprimed(
     };
     if let Some(named) = board.task_skill_waiting(key, session).await? {
         let adapter = shared.adapters.of_session(caller_tool(shared, caller));
-        let reference = named.map(|skill| adapter.skill_reference(&skill));
+        let project = key.rsplit_once('-').map_or(key, |(project, _)| project);
+        // A repo's skill (`backend:run-tests`, tuq 135) by its name as the flow gives it; any other in the tool's form.
+        let reference = match named {
+            Some(skill) if board.is_repo_skill(project, &skill).await => Some(skill),
+            named => named.map(|skill| adapter.skill_reference(&skill)),
+        };
         return Err(BoardError::refused(
             Refusal::MoveRefused,
             crate::board::primed::task_skill_untyped_refusal(reference.as_deref()),

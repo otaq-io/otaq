@@ -183,7 +183,7 @@ async fn children_of_a_mark_merged_parent_start_at_the_new_remote_head() {
         "{:?}",
         started.start_problem
     );
-    assert_eq!(started.work.unwrap().base_sha.unwrap(), head);
+    assert_eq!(started.base_sha().unwrap().to_owned(), head);
 }
 
 #[tokio::test]

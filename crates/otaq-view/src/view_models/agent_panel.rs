@@ -580,7 +580,19 @@ pub fn still_as_left(
                 Field::Plan => ticket.plan == after,
                 // History writes a priority as "P2 · High".
                 Field::Priority => ticket.priority.to_string() == after,
-                Field::BaseBranch => !ticket.base_locked && ticket.base.branch() == after,
+                Field::BaseBranch => {
+                    !ticket.base_locked
+                        && match repo_bases_named(ticket, after) {
+                            // Several repos: each repo History named still on the branch Noyan set there.
+                            Some(named) => named.iter().all(|(repo, base)| {
+                                ticket
+                                    .repos
+                                    .iter()
+                                    .any(|r| r.repo == *repo && r.base.branch() == base)
+                            }),
+                            None => ticket.base().branch() == after,
+                        }
+                }
             }
         }
         WhatChanged::StageChoice {
@@ -591,15 +603,33 @@ pub fn still_as_left(
     }
 }
 
+/// A several-repo ticket's base change as History records it ("frontend: release/2.3, backend: main"): each repo's id,
+/// found by its name on `ticket`, and its branch. `None` for a one-repo ticket, or a text that names no repo of it.
+fn repo_bases_named(ticket: &Ticket, text: &str) -> Option<Vec<(String, String)>> {
+    if ticket.repos.len() < 2 {
+        return None;
+    }
+    let named: Option<Vec<(String, String)>> = text
+        .split(", ")
+        .map(|part| {
+            let (name, branch) = part.split_once(": ")?;
+            let repo = ticket.repos.iter().find(|r| r.name == name.trim())?;
+            Some((repo.repo.clone(), branch.trim().to_owned()))
+        })
+        .collect();
+    named.filter(|n| !n.is_empty())
+}
+
 /// The request Undo sends to take `change` back on `ticket`: the board's own edit, the one the ticket's editor and
 /// card make, so History records it as the user's. The wait comes off (or goes back on), the field reads as Noyan
 /// found it, the stage gets back the choice it had (its own agent when nobody had chosen, which needs `choices`).
 /// `None` when there is nothing to put back (a title Noyan found empty).
 pub fn undo_request(
-    ticket: &TicketKey,
+    on: &Ticket,
     change: &WhatChanged,
     choices: Option<&TicketChoices>,
 ) -> Option<Request> {
+    let ticket = &on.key;
     let dep = |parent: &TicketKey| DepParams {
         child: ticket.to_string(),
         parent: parent.to_string(),
@@ -638,9 +668,22 @@ pub fn undo_request(
                 ),
                 ..TicketUpdate::default()
             },
-            Field::BaseBranch => TicketUpdate {
-                base_branch: Some(filled(before)?),
-                ..TicketUpdate::default()
+            // Several repos: each repo History named back on its own branch (`frontend: develop`).
+            Field::BaseBranch => match repo_bases_named(on, &filled(before)?) {
+                Some(named) => TicketUpdate {
+                    repo_bases: named
+                        .into_iter()
+                        .map(|(repo, base_branch)| otaq_core::board::tickets::RepoBase {
+                            repo,
+                            base_branch,
+                        })
+                        .collect(),
+                    ..TicketUpdate::default()
+                },
+                None => TicketUpdate {
+                    base_branch: Some(filled(before)?),
+                    ..TicketUpdate::default()
+                },
             },
         })),
         WhatChanged::StageChoice {
@@ -2048,7 +2091,7 @@ mod tests {
         t.depends_on = vec![shop6.clone()];
         assert!(still_as_left(&change, &t, None));
         assert_eq!(
-            undo_request(&t.key, &change, None),
+            undo_request(&t, &change, None),
             Some(Request::DepRemove(DepParams {
                 child: "SHOP-7".into(),
                 parent: "SHOP-6".into(),
@@ -2067,7 +2110,7 @@ mod tests {
         let removed = WhatChanged::NoLongerWaitsFor { parent: shop6 };
         assert!(still_as_left(&removed, &t, None));
         assert!(matches!(
-            undo_request(&t.key, &removed, None),
+            undo_request(&t, &removed, None),
             Some(Request::DepAdd(_))
         ));
 
@@ -2185,7 +2228,7 @@ mod tests {
         let mut t = ticket("SHOP-9", "Cache previews", Status::Backlog);
         t.priority = "P2".parse().unwrap();
         t.body = "More steps".into();
-        let update = |t: &Ticket, change: &WhatChanged| match undo_request(&t.key, change, None) {
+        let update = |t: &Ticket, change: &WhatChanged| match undo_request(t, change, None) {
             Some(Request::TicketUpdate(p)) => {
                 assert_eq!(p.key, "SHOP-9");
                 p.update
@@ -2211,10 +2254,41 @@ mod tests {
         assert!(!still_as_left(&body, &t, None));
 
         let base = field(Field::BaseBranch, "main", "develop");
-        t.base = otaq_core::board::tickets::Base::Branch("develop".into());
+        t.repos[0].base = otaq_core::board::tickets::Base::Branch("develop".into());
         assert!(still_as_left(&base, &t, None));
         assert_eq!(update(&t, &base).base_branch.as_deref(), Some("main"));
         t.base_locked = true;
+        assert!(!still_as_left(&base, &t, None));
+    }
+
+    /// Several repos (137): Noyan's base change is recorded per repo ("frontend: release/2.3"); Undo is offered while
+    /// each named repo still has that base, and puts back each repo's own, never one branch for all.
+    #[test]
+    fn undo_of_a_several_repo_base_puts_back_each_repos_own() {
+        use crate::view_models::card_fixtures::{in_two_repos, ticket};
+        use otaq_core::board::tickets::{Base, RepoBase};
+
+        let mut t = in_two_repos(ticket("SHOP-9", "Cache previews", Status::Backlog));
+        t.repos[1].base = Base::Branch("release/2.3".into());
+        let base = WhatChanged::Field {
+            field: Field::BaseBranch,
+            before: Some("frontend: develop".into()),
+            after: Some("frontend: release/2.3".into()),
+        };
+        assert!(still_as_left(&base, &t, None));
+        let Some(Request::TicketUpdate(p)) = undo_request(&t, &base, None) else {
+            panic!("an update");
+        };
+        assert_eq!(p.update.base_branch, None);
+        assert_eq!(
+            p.update.repo_bases,
+            [RepoBase {
+                repo: "r2".into(),
+                base_branch: "develop".into(),
+            }]
+        );
+        // Someone moved frontend again: no Undo.
+        t.repos[1].base = Base::Branch("develop".into());
         assert!(!still_as_left(&base, &t, None));
     }
 
@@ -2254,7 +2328,7 @@ mod tests {
         assert!(still_as_left(&change, &t, Some(&choices)));
         assert!(!still_as_left(&change, &t, None));
         assert_eq!(
-            undo_request(&key, &change, Some(&choices)),
+            undo_request(&t, &change, Some(&choices)),
             Some(Request::TicketSetChoice(SetChoiceParams {
                 key: "SHOP-9".into(),
                 stage: "dev".into(),

@@ -72,6 +72,8 @@ pub async fn request(app: &App, method: &str, params: Value) -> Result<Value, Re
         "sheet.submit_dialog" => reply(&submit_dialog(app, parse(params)?).await?),
         "sheet.submit" => reply(&submit(app, parse(params)?).await?),
         "sheet.mark_closed" => reply(&mark_closed(app, parse(params)?).await?),
+        "sheet.mark_pr" => reply(&mark_pr(app, parse(params)?).await?),
+        "sheet.follow_up" => reply(&follow_up(app, parse(params)?).await?),
         "sheet.answer" => reply(&answer(app, parse(params)?).await?),
         "sheet.card" => reply(&card(app, parse(params)?).await?),
         "sheet.send_again" => reply(&send_again(app, parse(params)?).await?),
@@ -650,10 +652,16 @@ pub fn view_of(f: &Facts) -> View {
     // Run is built here (T-0232); `actions::buttons` leaves it out.
     // In your check the review bar under every tab holds Approve and Send back: Overview doesn't repeat them.
     let in_review = otaq_view::view_models::files_tab::waits_for_you(ticket);
-    // Run shows once the project has a run command (or a Run is up).
-    let runnable = session_tab::runnable(f.run);
+    // Run shows once the project has a run command (or a Run is up); with several repos also before, to open the new
+    // app's form (tuq 143).
+    let runnable = session_tab::shows_run(ticket, f.run);
     let hook_refusal = otaq_view::view_models::card::hook_refusal(ticket)
-        .map(|r| HookRefusal::from(hook_refusals::view(r, ticket.base.branch())));
+        .map(|r| {
+            HookRefusal::from(hook_refusals::view(
+                r,
+                &otaq_view::view_models::ticket_repos::targets_short(ticket),
+            ))
+        });
     let buttons: Vec<Button> = actions::all_buttons_in(ticket, f.custom_flow, f.skippable_check)
         .into_iter()
         .filter(|(a, _)| a.arrives_with().is_none() || *a == Action::Run)
@@ -685,7 +693,7 @@ pub fn view_of(f: &Facts) -> View {
             look,
         })
         .collect();
-    let has_branch = ticket.work.as_ref().is_some_and(|w| w.branch.is_some());
+    let has_branch = ticket.repos.iter().any(|r| r.branch.is_some());
     let signal = ticket.flags.last_signal_at.map(|at| Signal {
         text: format!("{} ago", age_label(f.now - at)),
         stale: otaq_core::signals::is_stale(ticket.status, Some(at), f.now),
@@ -768,7 +776,7 @@ pub fn view_of(f: &Facts) -> View {
             full,
         }),
         copy_branch: "Copy branch name",
-        base: ticket.base.branch().to_owned(),
+        base: otaq_view::view_models::ticket_repos::targets_short(ticket),
         signal,
         tokens,
         previous: sheet::neighbour(f.tickets, &ticket.key, -1).map(|k| k.to_string()),
@@ -1024,11 +1032,19 @@ fn files_count(app: &App, ticket: &Ticket, opened: bool) -> Option<u32> {
     let ticket = ticket.clone();
     tokio::spawn(async move {
         let key = ticket.key.to_string();
-        let count = match service
-            .send(Request::FilesChanges(KeyParams { key: key.clone() }))
-            .await
-        {
+        // A several-repo ticket counts every repo it changed (tuq 122).
+        let request = if otaq_view::view_models::ticket_repos::several(&ticket) {
+            Request::FilesRepos(otaq_core::protocol::KeyParams { key: key.clone() })
+        } else {
+            Request::FilesChanges(otaq_core::protocol::KeyRepoParams { repo: None, key: key.clone() })
+        };
+        let count = match service.send(request).await {
             Ok(Reply::FilesChanges(changes)) => sheet::files_count(&changes),
+            Ok(Reply::FilesRepos(changed)) => u32::try_from(
+                changed.repos.iter().map(|r| r.changes.files.len()).sum::<usize>(),
+            )
+            .ok()
+            .filter(|n| *n > 0),
             _ => None,
         };
         counts
@@ -1049,7 +1065,10 @@ fn files_count(app: &App, ticket: &Ticket, opened: bool) -> Option<u32> {
 /// own words. Once it went back to its agent (it counts in a row), it also says nothing was merged and the count.
 fn conflict_strip(ticket: &Ticket, conflict: Option<&Conflict>) -> Option<ConflictStrip> {
     let check_failed = ticket.flags.merge_check == Some(otaq_core::domain::MergeCheckState::Failed);
-    let target = conflict.map_or_else(|| ticket.base.branch().to_owned(), |c| c.target.clone());
+    let target = conflict.map_or_else(
+        || otaq_view::view_models::ticket_repos::targets_short(ticket),
+        |c| c.target.clone(),
+    );
     let (line, moved) = if check_failed {
         (format!("Merge check failed on {target}"), None)
     } else {
@@ -1095,8 +1114,8 @@ pub async fn view(app: &App, params: ViewParams) -> Result<Load, RequestError> {
     } else {
         None
     };
-    // The Run, once there is a worktree to run in (T-0232).
-    let run = if ticket.work.as_ref().is_some_and(|w| w.worktree.is_some()) {
+    // The Run, once there is a worktree to run in (T-0232): with several repos, once its room is made.
+    let run = if ticket.room_root().is_some() {
         match app
             .service
             .send(Request::RunApps(KeyParams {
@@ -1358,8 +1377,7 @@ pub async fn action(app: &App, params: ActionParams) -> Result<(), RequestError>
         Action::OpenPrInBrowser => {
             let url = ticket(app, &key)
                 .await?
-                .and_then(|t| t.work)
-                .and_then(|w| w.pr_url)
+                .and_then(|t| t.pr_url().map(str::to_owned))
                 .ok_or_else(|| RequestError::plain(format!("{key} has no PR")))?;
             return open::that_detached(&url)
                 .map_err(|e| RequestError::plain(format!("couldn't open {url}: {e}")));
@@ -1651,6 +1669,77 @@ pub async fn mark_closed(app: &App, params: Params) -> Result<(), RequestError> 
         }
         Err(e) => {
             toast_error(app, format!("Mark closed of {key} failed"), &e);
+            Err(e)
+        }
+    }
+}
+
+/// `sheet.mark_pr`: one repo's PR row of a several-repo ticket (tuq 136), Mark merged (`merged`) or Mark closed.
+#[derive(Debug, Deserialize)]
+pub struct MarkPr {
+    pub key: String,
+    /// The repo's id (the row's `repo`).
+    pub repo: String,
+    pub merged: bool,
+}
+
+/// Mark merged or Mark closed on one PR row (tuq 136): that PR only; the ticket ends once every PR is marked.
+pub async fn mark_pr(app: &App, params: MarkPr) -> Result<(), RequestError> {
+    let key = params.key.clone();
+    let merged = params.merged;
+    match app
+        .service
+        .send(Request::TicketMarkPr(otaq_core::protocol::MarkPrParams {
+            key: params.key,
+            repo: params.repo,
+            merged: params.merged,
+        }))
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let what = if merged { "Mark merged" } else { "Mark closed" };
+            toast_error(app, format!("{what} of {key} failed"), &e);
+            Err(e)
+        }
+    }
+}
+
+/// `sheet.follow_up`: Follow up on one repo of a partly merged ticket (tuq 136, E3-A1).
+#[derive(Debug, Deserialize)]
+pub struct FollowUp {
+    pub key: String,
+    /// The repo's id (the row's `repo`).
+    pub repo: String,
+}
+
+/// Follow up on frontend (tuq 136, E3-A2): files the follow-up ticket in Backlog and says so in a toast that opens
+/// it. Answers the new ticket's key.
+pub async fn follow_up(app: &App, params: FollowUp) -> Result<String, RequestError> {
+    let key = params.key.clone();
+    match app
+        .service
+        .send(Request::TicketFollowUp(otaq_core::protocol::FollowUpParams {
+            key: params.key,
+            repo: params.repo,
+        }))
+        .await
+    {
+        Ok(Reply::Ticket(t)) => {
+            let filed = t.key.to_string();
+            app.notices.toast(NewToast {
+                ticket: Some(filed.clone()),
+                ..NewToast::new(
+                    ToastLevel::Success,
+                    format!("Filed {filed} in Backlog"),
+                    Some(t.title.clone()),
+                )
+            });
+            Ok(filed)
+        }
+        Ok(other) => Err(unexpected("ticket.follow_up", &other)),
+        Err(e) => {
+            toast_error(app, format!("Follow up on {key} failed"), &e);
             Err(e)
         }
     }
@@ -2113,16 +2202,16 @@ pub fn sheet_gallery() -> Vec<View> {
     shop_22.priority = Priority::High;
     shop_22.flags.tokens = Some(64_000);
     shop_22.work = Some(Work {
-        branch: Some(otaq_core::naming::branch("SHOP-22")),
         ..Default::default()
     });
+    shop_22.repos[0].branch = Some(otaq_core::naming::branch("SHOP-22"));
     let mut shop_18 = ticket("SHOP-18", "Checkout API", Status::WaitingForYou, Place::InStage("review".into()));
     shop_18.priority = Priority::Urgent;
     shop_18.status_since = Some(NOW - 12 * MIN);
     shop_18.work = Some(Work {
-        branch: Some(otaq_core::naming::branch("SHOP-18")),
         ..Default::default()
     });
+    shop_18.repos[0].branch = Some(otaq_core::naming::branch("SHOP-18"));
     let mut button = ticket("SHOP-24", "Wishlist button", Status::Working, Place::InStage("dev".into()));
     button.flags.tokens = Some(21_000);
     let shop_41 = ticket("SHOP-41", "Fix README typo", Status::Backlog, Place::Backlog);
@@ -2936,6 +3025,49 @@ mod tests {
         assert!(!switch(&view).contains(&"Run".to_owned()), "nor in Session's switch");
         // Its badge is the ticket's own status, in plain words.
         assert_eq!(view_of(&facts(&review, &all, &[])).pill.label, "Ready for you");
+    }
+
+    /// tuq 143 refined (0.4 regression issue 7): with several repos a started ticket has Run before any app has a
+    /// command, so Run opens the new app's form with its Repo choice; a one-repo ticket's Run still waits for one.
+    #[test]
+    fn with_several_repos_run_shows_before_any_app_has_a_command() {
+        use otaq_core::terminals::run::{RunInfo, RunState};
+        let mut review = fixture("SHOP-18", "Checkout API", Status::WaitingForYou);
+        let run = RunInfo {
+            project: "SHOP".into(),
+            project_name: "shop".into(),
+            key: review.key.clone(),
+            title: review.title.clone(),
+            app: otaq_core::board::settings::DEFAULT_APP.into(),
+            state: RunState::NotStarted,
+            port: Some(4020),
+            command: String::new(),
+            open_url: None,
+            session: None,
+            started_at: None,
+            ended_at: None,
+            exit_code: None,
+            stopped_by: None,
+            started_by: None,
+            command_set_by: None,
+        };
+        let has_run = |t: &Ticket| {
+            let all = vec![t.clone()];
+            let view = view_of(&Facts {
+                run: Some(&run),
+                ..facts(t, &all, &[])
+            });
+            let switch = view.sheet.tabs[1].parts.iter().any(|p| p.label == "Run");
+            (labels(&view) == ["Run"], switch)
+        };
+        assert_eq!(has_run(&review), (false, false), "one repo: no command, no Run");
+        let repo = |id: &str, name: &str| otaq_core::board::tickets::TicketRepoInfo {
+            repo: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        review.repos = vec![repo("r1", "backend"), repo("r2", "frontend")];
+        assert_eq!(has_run(&review), (true, true));
     }
 
     /// *Row · validation (0063)*: the round in the header, the token split, Answer the agent's box, the Auto-merge

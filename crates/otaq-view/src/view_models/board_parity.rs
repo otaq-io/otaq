@@ -31,6 +31,7 @@ fn facts<'a>(name: &'static str, flow: &'a Flow) -> ProjectFacts<'a> {
         name,
         repo_path: "/tmp/m31/project",
         base_branch: "main",
+        repo_bases: &[],
         agent_names: &[],
         was_validating: &[],
         agent_filter: None,

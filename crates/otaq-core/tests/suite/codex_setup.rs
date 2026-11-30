@@ -15,13 +15,14 @@ use otaq_core::protocol::Reply;
 use otaq_core::service::testing::TestService;
 use serde_json::{Value, json};
 
-/// Otaq's five hooks, by the names Codex's trust keys use.
-const EVENTS: [&str; 5] = [
+/// Otaq's six hooks (five observing ones and the dispatcher of tuq 139), by the names Codex's trust keys use.
+const EVENTS: [&str; 6] = [
     "session_start",
     "permission_request",
     "stop",
     "interrupt",
     "user_prompt_submit",
+    "pre_tool_use",
 ];
 
 fn plugin_id() -> String {

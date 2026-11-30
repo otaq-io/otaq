@@ -502,25 +502,39 @@ impl Scheduler {
                     && readiness(t, &tickets).is_ready()
             })
             .collect();
-        if let (false, Base::Branch(branch)) = (children.is_empty(), &parent.base) {
+        if !children.is_empty() {
             let project = board.project(parent.key.project.as_str()).await?;
-            let synced = board
-                .project_git(&project.key)
-                .await?
-                .sync_base(Path::new(&project.repo_path), branch)
-                .await;
-            let problem = match synced {
-                Ok(BaseSync::Diverged { message }) => Some(message),
-                // d0121: unless the flow delivers by PR, they start from the local base; each start records the
-                // warning.
-                Ok(BaseSync::FetchFailed(failure))
-                    if !board.goes_on_without_remote(&parent).await? =>
-                {
-                    Some(format!("Fetching `{branch}` failed: {}", failure.reason()))
+            let git = board.project_git(&project.key).await?;
+            let several = parent.repos.len() > 1;
+            // Each repo's base, in that repo's checkout (a one-repo project has one); the first problem holds them.
+            let mut problem = None;
+            for row in &parent.repos {
+                let Base::Branch(branch) = &row.base;
+                let Some(repo) = project.repos.iter().find(|r| r.id == row.repo) else {
+                    continue;
+                };
+                let synced = git.sync_base(Path::new(&repo.path), branch).await;
+                let found = match synced {
+                    Ok(BaseSync::Diverged { message }) => Some(message),
+                    // d0121: unless the flow delivers by PR, they start from the local base; each start records the
+                    // warning.
+                    Ok(BaseSync::FetchFailed(failure))
+                        if !board.goes_on_without_remote(&parent).await? =>
+                    {
+                        Some(format!("Fetching `{branch}` failed: {}", failure.reason()))
+                    }
+                    Ok(_) => None,
+                    Err(e) => Some(format!("Fetching `{branch}` failed: {e}")),
+                };
+                if let Some(message) = found {
+                    problem = Some(if several {
+                        format!("{}: {message}", repo.name)
+                    } else {
+                        message
+                    });
+                    break;
                 }
-                Ok(_) => None,
-                Err(e) => Some(format!("Fetching `{branch}` failed: {e}")),
-            };
+            }
             if let Some(message) = problem {
                 for child in children {
                     self.hold(child, &message).await?;

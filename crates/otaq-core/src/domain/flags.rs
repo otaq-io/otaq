@@ -46,6 +46,23 @@ pub enum GitOperation {
     Start,
 }
 
+/// Where one repo of a several-repo ticket's Approve & merge is now (tuq 136, E4-A): each repo's row says its own step,
+/// with no order and no count. Kept in memory while the merge runs ([`crate::board::git_steps`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoMergeStep {
+    /// Its refusals, the update of its ticket branch and its squash commit: `preparing…`.
+    Preparing,
+    /// Its merge check runs on the prepared commit: `merge checking…`.
+    Checking,
+    /// Prepared (and checked, when its check was due), waiting for every other repo: `ready`.
+    Ready,
+    /// Its target moves to the prepared commit: `landing…`.
+    Landing,
+    /// Its target moved: `merged into main`.
+    Landed,
+}
+
 /// One of Otaq's own git operations running on the ticket now: the step git is really on and the user's hook that
 /// runs, if one does ("running your pre-commit hook · 40 s"). Kept in memory while it runs
 /// ([`crate::board::git_steps`]); a restart shows none. Not a flag of its own.
@@ -293,6 +310,10 @@ pub struct Flags {
     /// [`Self::nothing_to_merge`]. Not a flag of its own.
     #[serde(default, skip_serializing_if = "is_false")]
     pub done_without_merge: bool,
+    /// Several repos delivered by PRs ended mixed ([`crate::domain::Outcome::PartlyMerged`], tuq 136): Merged, so
+    /// tickets waiting on it start, and "Done · partly merged" in amber. Not a flag of its own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partly_merged: bool,
     /// The branch had nothing beyond its base when the ticket finished: on a ticket [`Self::done_without_merge`],
     /// "Done · nothing to merge", with the agent's `otaq stage done` reason (AGM-10) or empty (the Approve menu's
     /// Done, or no reason given). On a ticket closed by `stage done` before it finished as Done: "Closed · nothing to
@@ -497,6 +518,7 @@ mod tests {
             delivered_without_checks: true,
             delivering_automatically: true,
             done_without_merge: true,
+            partly_merged: true,
             nothing_to_merge: Some("Already fixed in SHOP-31.".into()),
             merge_check: Some(MergeCheckState::Failed),
             git: Some(GitProgress {

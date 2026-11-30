@@ -549,14 +549,16 @@ async fn a_parked_card_returns_to_the_stage_it_left() {
     let w = world().await;
     w.board.use_flow_for_tests("SHOP", &every_kind()).await;
     let t = ran_dev_then(&w, "Cache product prices", "dev", Status::Working).await;
-    sqlx::query(
-        "UPDATE tickets SET stage_id = NULL, state = 'parked', parked = TRUE, branch_name = 'otaq/SHOP-1'
-         WHERE id = ?",
-    )
-    .bind(&t.id)
-    .execute(w.board.store().pool())
-    .await
-    .unwrap();
+    sqlx::query("UPDATE tickets SET stage_id = NULL, state = 'parked', parked = TRUE WHERE id = ?")
+        .bind(&t.id)
+        .execute(w.board.store().pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ticket_repos SET branch_name = 'otaq/SHOP-1' WHERE ticket_id = ?")
+        .bind(&t.id)
+        .execute(w.board.store().pool())
+        .await
+        .unwrap();
     let parked = w.board.ticket("SHOP-1").await.unwrap();
     assert!(parked.place.is_backlog());
     w.board

@@ -90,7 +90,7 @@ impl World {
         })
         .await;
         let shop = w.add_project("shop-web").await;
-        let repo = PathBuf::from(&shop.repo_path);
+        let repo = PathBuf::from(&shop.one_repo().path);
         let mut agent = None;
         if worktrees {
             let mut tickets = Vec::new();

@@ -20,6 +20,7 @@ use otaq_view::keymap::KeyAction;
 use otaq_view::view_models::diff_page::{self as page, DiffSide};
 use otaq_view::view_models::files_tab as vm;
 use otaq_view::view_models::planning;
+use otaq_view::view_models::ticket_repos as repos_vm;
 use otaq_view::view_models::validation_report::{self, Review};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -69,6 +70,46 @@ async fn ticket(app: &App, key: &str) -> Result<Ticket, RequestError> {
     }
 }
 
+/// The repos a several-repo ticket changed, each with its files (`files.repos`, tuq 123); `None` for a one-repo
+/// ticket, whose tab reads its one repo as before.
+pub(super) async fn changed_repos(
+    app: &App,
+    ticket: &Ticket,
+) -> Result<Option<otaq_core::board::files::TicketRepoChanges>, RequestError> {
+    if !repos_vm::several(ticket) {
+        return Ok(None);
+    }
+    match app
+        .service
+        .send(Request::FilesRepos(KeyParams {
+            key: ticket.key.to_string(),
+        }))
+        .await?
+    {
+        Reply::FilesRepos(changed) => Ok(Some(*changed)),
+        other => Err(unexpected("files.repos", &other)),
+    }
+}
+
+/// A several-repo ticket's path (`backend/src/users.ts`, [`repos_vm::in_repo`]) as the service takes it: the repo's
+/// id and the path inside it. A one-repo ticket's path is its repo's own (`None`).
+fn in_ticket_repo(ticket: &Ticket, path: &str) -> Result<(Option<String>, String), RequestError> {
+    if !repos_vm::several(ticket) {
+        return Ok((None, path.to_owned()));
+    }
+    let (repo, rest) = repos_vm::split(ticket, path).ok_or_else(|| {
+        RequestError::plain(format!("{path} isn't in any of {}'s repos", ticket.key))
+    })?;
+    Ok((Some(repo.repo.clone()), rest.to_owned()))
+}
+
+/// The repo a several-repo ticket's path is in, by name (for naming the reply's paths across repos).
+fn repo_name(ticket: &Ticket, path: &str) -> Option<String> {
+    repos_vm::several(ticket)
+        .then(|| repos_vm::split(ticket, path).map(|(r, _)| r.name.clone()))
+        .flatten()
+}
+
 /// The stage Send back returns `ticket` to ("Product spec"), from its project's flow and its skips (d0131), and
 /// whether that flow isn't the default's shape (Approve is then the human check's Pass, FLW-14).
 async fn back_to(app: &App, ticket: &Ticket) -> (String, bool) {
@@ -105,17 +146,40 @@ pub(super) async fn planning_facts(app: &App, ticket: &Ticket) -> Option<Plannin
     let key = ticket.key.to_string();
     let (agents, files) = tokio::join!(
         super::editor::agent_facts(app, super::editor::of_ticket(&key)),
-        app.service.send(Request::FilesStages(KeyParams { key: key.clone() })),
+        stage_files(app, ticket),
     );
     Some(Planning {
         flow,
         check,
         runs: agents.map(|a| a.runs).unwrap_or_default(),
-        files: match files {
+        files,
+    })
+}
+
+/// What each stage run committed (`files.stages`): the one repo's; with several repos (tuq 122) every repo's, named
+/// from the room's root ([`repos_vm::stage_files_across`]). Unread, none.
+async fn stage_files(app: &App, ticket: &Ticket) -> StageFiles {
+    let key = ticket.key.to_string();
+    let ask = |repo: Option<String>| {
+        app.service
+            .send(Request::FilesStages(otaq_core::protocol::KeyRepoParams {
+                repo,
+                key: key.clone(),
+            }))
+    };
+    if !repos_vm::several(ticket) {
+        return match ask(None).await {
             Ok(Reply::StageFiles(files)) => *files,
             _ => StageFiles::default(),
-        },
-    })
+        };
+    }
+    let mut each = Vec::new();
+    for repo in &ticket.repos {
+        if let Ok(Reply::StageFiles(files)) = ask(Some(repo.repo.clone())).await {
+            each.push((repo.name.clone(), *files));
+        }
+    }
+    repos_vm::stage_files_across(each)
 }
 
 /// The open ticket.
@@ -140,10 +204,15 @@ pub async fn view(app: &App, params: Params) -> Result<Load, RequestError> {
         app.service.send(Request::FilesTree(FilesPathParams {
             key: params.key.clone(),
             path: String::new(),
+            repo: None,
         })),
         super::keymap::labels(app),
     );
     let ticket = ticket?;
+    // Several repos: the repos at the top (D6-3), each opening on its own tree.
+    if repos_vm::several(&ticket) {
+        return several_view(app, &ticket, keys.label(KeyAction::GoToFile)).await;
+    }
     Ok(match top {
         Ok(Reply::FilesTree(tree)) => {
             let mut view = vm::tab_view(
@@ -171,6 +240,58 @@ pub async fn view(app: &App, params: Params) -> Result<Load, RequestError> {
     })
 }
 
+/// A several-repo ticket's tab: the repos at the top of the tree, "Changed · N" over every repo it changed; the first
+/// repo's source stands for where the files come from.
+async fn several_view(
+    app: &App,
+    ticket: &Ticket,
+    search_keys: Option<String>,
+) -> Result<Load, RequestError> {
+    let first = ticket.repos.first().map(|r| r.repo.clone());
+    let (top, changed) = tokio::join!(
+        app.service.send(Request::FilesTree(FilesPathParams {
+            key: ticket.key.to_string(),
+            path: String::new(),
+            repo: first,
+        })),
+        changed_repos(app, ticket),
+    );
+    let tree = match top {
+        Ok(Reply::FilesTree(tree)) => tree,
+        Ok(other) => return Err(unexpected("files.tree", &other)),
+        Err(e) => {
+            return Ok(Load {
+                view: None,
+                problem: Some(e.message),
+            });
+        }
+    };
+    let changed = changed?;
+    let count = changed.as_ref().map_or(0, |c| {
+        c.repos
+            .iter()
+            .map(|r| u32::try_from(r.changes.files.len()).unwrap_or(u32::MAX))
+            .sum()
+    });
+    // One repo changed: its own source (its branch and base) is where the files come from.
+    let one = match changed.as_ref().map(|c| c.repos.as_slice()) {
+        Some([one]) => Some(one.changes.source.clone()),
+        _ => None,
+    };
+    let source = one.clone().unwrap_or_else(|| tree.source.clone());
+    let mut view = vm::tab_view(ticket, &source, &[], count, search_keys);
+    view.rows = repos_vm::top_rows(ticket);
+    view.source = match one {
+        // "otaq/SHOP-40 · from develop": that repo's branch and base.
+        Some(_) => vm::source_view(&source),
+        None => repos_vm::source_view(ticket, &source),
+    };
+    Ok(Load {
+        view: Some(view),
+        problem: None,
+    })
+}
+
 /// A folder of the tree, opened at `depth`.
 #[derive(Debug, Clone, Deserialize, TS)]
 #[ts(rename = "FilesTreeParams")]
@@ -181,15 +302,27 @@ pub struct TreeParams {
 }
 
 pub async fn tree(app: &App, params: TreeParams) -> Result<Vec<vm::TreeRow>, RequestError> {
+    let ticket = ticket(app, &params.key).await?;
+    // Several repos: `backend/src` is backend's `src`, its rows named across repos again.
+    let (repo, path) = in_ticket_repo(&ticket, &params.path)?;
+    let name = repo_name(&ticket, &params.path);
     match app
         .service
         .send(Request::FilesTree(FilesPathParams {
             key: params.key,
-            path: params.path,
+            path,
+            repo,
         }))
         .await?
     {
-        Reply::FilesTree(tree) => Ok(vm::tree_rows(&tree.source.key, &tree.entries, params.depth)),
+        Reply::FilesTree(tree) => Ok(match name {
+            Some(name) => vm::tree_rows(
+                &tree.source.key,
+                &repos_vm::entries_in(&name, &tree.entries),
+                params.depth,
+            ),
+            None => vm::tree_rows(&tree.source.key, &tree.entries, params.depth),
+        }),
         other => Err(unexpected("files.tree", &other)),
     }
 }
@@ -203,11 +336,16 @@ pub struct SearchParams {
 }
 
 pub async fn search(app: &App, params: SearchParams) -> Result<vm::SearchView, RequestError> {
+    let ticket = ticket(app, &params.key).await?;
+    if repos_vm::several(&ticket) {
+        return several_search(app, &ticket, &params.query).await;
+    }
     match app
         .service
         .send(Request::FilesSearch(FilesSearchParams {
             key: params.key,
             query: params.query.clone(),
+            repo: None,
         }))
         .await?
     {
@@ -221,19 +359,53 @@ pub async fn search(app: &App, params: SearchParams) -> Result<vm::SearchView, R
     }
 }
 
-/// All changes: the changed files without their lines (each comes from `files.diff` as it scrolls into view).
+/// A several-repo ticket's search: every repo's matches, each named across repos, in the repos' order.
+async fn several_search(
+    app: &App,
+    ticket: &Ticket,
+    query: &str,
+) -> Result<vm::SearchView, RequestError> {
+    let mut matches = Vec::new();
+    let mut total = 0u32;
+    for repo in &ticket.repos {
+        match app
+            .service
+            .send(Request::FilesSearch(FilesSearchParams {
+                key: ticket.key.to_string(),
+                query: query.to_owned(),
+                repo: Some(repo.repo.clone()),
+            }))
+            .await?
+        {
+            Reply::FilesSearch(found) => {
+                total = total.saturating_add(found.total);
+                matches.extend(repos_vm::matches_in(&repo.name, &found.matches));
+            }
+            other => return Err(unexpected("files.search", &other)),
+        }
+    }
+    matches.truncate(otaq_core::board::files::SEARCH_LIMIT);
+    Ok(vm::search_view(&ticket.key, query, &matches, total))
+}
+
+/// All changes: the changed files without their lines (each comes from `files.diff` as it scrolls into view). A
+/// several-repo ticket's are every changed repo's, grouped by repo (CH-1).
 pub async fn changes(app: &App, params: Params) -> Result<vm::ChangesView, RequestError> {
     let (ticket, changes) = tokio::join!(
         ticket(app, &params.key),
-        app.service.send(Request::FilesChanges(KeyParams {
+        app.service.send(Request::FilesChanges(otaq_core::protocol::KeyRepoParams { repo: None,
             key: params.key.clone(),
         })),
     );
     let ticket = ticket?;
+    let changed = changed_repos(app, &ticket).await?;
     match changes? {
         Reply::FilesChanges(changes) => {
             let memory = app.review.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(vm::changes_view(&ticket, &changes, &memory))
+            Ok(match &changed {
+                Some(changed) => repos_vm::changes_view(&ticket, changed, &changes, &memory),
+                None => vm::changes_view(&ticket, &changes, &memory),
+            })
         }
         other => Err(unexpected("files.changes", &other)),
     }
@@ -256,18 +428,25 @@ pub struct FileParams {
 
 /// A file as it is, highlighted off the runtime's threads (a long file takes a while); a deleted one says so.
 pub async fn read(app: &App, params: FileParams) -> Result<vm::FilePage, RequestError> {
+    let ticket = ticket(app, &params.key).await;
+    // Several repos: `backend/src/users.ts` is read from backend, and keeps that name on the page.
+    let (repo, path) = match &ticket {
+        Ok(t) => in_ticket_repo(t, &params.path)?,
+        Err(_) => (None, params.path.clone()),
+    };
     let request = Request::FilesRead(FilesPathParams {
         key: params.key.clone(),
-        path: params.path.clone(),
+        path,
+        repo: repo.clone(),
     });
     match app.service.send(request).await {
-        Ok(Reply::FileContent(content)) => {
+        Ok(Reply::FileContent(mut content)) => {
             let memory = app.review.lock().unwrap_or_else(|e| e.into_inner()).clone();
             // A file planning committed: which stage, and that it isn't on the base yet (`s30-02`).
-            let tag = match ticket(app, &params.key).await {
-                Ok(t) => match planning_facts(app, &t).await {
+            let tag = match &ticket {
+                Ok(t) => match planning_facts(app, t).await {
                     Some(p) => planning::file_tag(
-                        &t,
+                        t,
                         &p.flow,
                         &p.check,
                         &p.runs,
@@ -279,6 +458,9 @@ pub async fn read(app: &App, params: FileParams) -> Result<vm::FilePage, Request
                 },
                 Err(_) => None,
             };
+            if repo.is_some() {
+                content.path = params.path.clone();
+            }
             let mut page = tokio::task::spawn_blocking(move || vm::file_page(&content, &memory))
                 .await
                 .map_err(|e| RequestError::plain(e.to_string()))?;
@@ -295,7 +477,8 @@ pub async fn read(app: &App, params: FileParams) -> Result<vm::FilePage, Request
                 .send(Request::FilesTree(FilesPathParams {
                     key: params.key,
                     path: String::new(),
-                        }))
+                    repo,
+                }))
                 .await?
             {
                 Reply::FilesTree(tree) => tree.source,
@@ -312,24 +495,32 @@ pub async fn read(app: &App, params: FileParams) -> Result<vm::FilePage, Request
 }
 
 /// A file's hunks against the base (uncommitted edits included), or since the reviewed commit (up to `until` when
-/// given), highlighted.
+/// given), highlighted. A several-repo ticket's path names its repo first.
 pub async fn diff(app: &App, params: FileParams) -> Result<page::FileView, RequestError> {
+    let ticket = ticket(app, &params.key).await?;
+    let (repo, path) = in_ticket_repo(&ticket, &params.path)?;
+    let named = repo.is_some();
     let request = match params.since {
         Some(since) => Request::DiffFile(DiffFileParams {
             key: params.key,
-            path: params.path,
+            path,
             since: Some(since),
             until: params.until,
+            repo,
         }),
         None => Request::FilesDiff(FilesPathParams {
             key: params.key,
-            path: params.path,
+            path,
+            repo,
         }),
     };
-    let diff = match app.service.send(request).await? {
+    let mut diff = match app.service.send(request).await? {
         Reply::FileDiff(diff) => diff,
         other => return Err(unexpected("files.diff", &other)),
     };
+    if named {
+        diff.file.path = params.path.clone();
+    }
     tokio::task::spawn_blocking(move || page::file_view(&diff))
         .await
         .map_err(|e| RequestError::plain(e.to_string()))
@@ -489,40 +680,48 @@ pub async fn bar(app: &App, params: BarParams) -> Result<Option<vm::ReviewBar>, 
         .iter()
         .any(|h| h.ticket == ticket.key);
     if let (Some(bar), true) = (&bar, split)
-        && let Ok(Reply::FilesChanges(changes)) = app
-            .service
-            .send(Request::FilesChanges(KeyParams {
-                key: params.key.clone(),
-            }))
-            .await
+        && let Some((files, added, removed)) = totals(app, &ticket).await
     {
-        return Ok(Some(vm::whole_ticket_bar(
-            bar.clone(),
-            changes.files.len(),
-            changes.added,
-            changes.removed,
-        )));
+        return Ok(Some(vm::whole_ticket_bar(bar.clone(), files, added, removed)));
     }
     Ok(bar)
 }
 
 /// The bar with Approve named by its action and its menu, and the change's size beside it ([`vm::with_approve`]).
 async fn with_delivery(app: &App, ticket: &Ticket, bar: vm::ReviewBar, back_to: &str) -> vm::ReviewBar {
-    let k = KeyParams {
-        key: ticket.key.to_string(),
-    };
-    let (menu, changes) = tokio::join!(
+    let (menu, files) = tokio::join!(
         super::review::approve_menu_of(app, ticket),
-        app.service.send(Request::FilesChanges(k)),
+        totals(app, ticket),
     );
     let Some(menu) = menu else {
         return bar;
     };
-    let files = match changes {
+    vm::with_approve(bar, &menu, back_to, files)
+}
+
+/// The ticket's changed files and lines, every changed repo's for a several-repo ticket; `None` when unread.
+async fn totals(app: &App, ticket: &Ticket) -> Option<(usize, u32, u32)> {
+    if repos_vm::several(ticket) {
+        let changed = changed_repos(app, ticket).await.ok()??;
+        return Some(changed.repos.iter().fold((0, 0, 0), |(f, a, r), repo| {
+            (
+                f + repo.changes.files.len(),
+                a + repo.changes.added,
+                r + repo.changes.removed,
+            )
+        }));
+    }
+    match app
+        .service
+        .send(Request::FilesChanges(otaq_core::protocol::KeyRepoParams {
+            key: ticket.key.to_string(),
+            repo: None,
+        }))
+        .await
+    {
         Ok(Reply::FilesChanges(c)) => Some((c.files.len(), c.added, c.removed)),
         _ => None,
-    };
-    vm::with_approve(bar, &menu, back_to, files)
+    }
 }
 
 /// Unified or Split, for every ticket.
@@ -715,5 +914,95 @@ mod tests {
             .unwrap();
         assert_eq!(changes["side_by_side"], true);
         h.service.stop_all().await;
+    }
+
+    /// Windows repro (several-repos, TWO-5): the first clicks on Approve & open PR did nothing until the Changes tab
+    /// had loaded. The app's shared connection is answered one request at a time, and the Changes tab's reads of git
+    /// went on it, so the Approve dialog's requests waited behind them. The Files reads now have a connection of their
+    /// own: while a diff is held in git, Approve still answers at once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approve_answers_while_the_changes_tab_reads_git() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+
+        use otaq_core::domain::Status;
+        use otaq_core::git::testing::commit;
+        use otaq_core::service::testing::TestService;
+
+        use crate::service::testing::app_on;
+
+        // A `git` first on PATH that holds every command naming `card.ts` while `hold` exists.
+        let marks = tempfile::tempdir().unwrap();
+        let bin = marks.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let real = otaq_core::git::Git::find().unwrap().program().to_path_buf();
+        let (started, hold) = (marks.path().join("started"), marks.path().join("hold"));
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *card.ts) if [ -e '{hold}' ]; then \
+                 touch '{started}'; while [ -e '{hold}' ]; do sleep 0.05; done; fi;; esac; done\n\
+                 exec '{real}' \"$@\"\n",
+                hold = hold.display(),
+                started = started.display(),
+                real = real.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        // SAFETY: set before the service starts; each test runs in its own process.
+        unsafe { std::env::set_var("PATH", &path) };
+
+        let w = TestService::start().await;
+        w.add_project("shop-web").await;
+        let t = w.create("SHOP", "Card").await;
+        let wt = w.start_worktree(&t).await;
+        commit(&wt, "card.ts", "card\n");
+        w.force_status(&t, Status::WaitingForYou).await;
+        let app = app_on(w.data.clone());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !connected(&app.service.connection()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the app connects");
+
+        std::fs::write(&hold, "").unwrap();
+        let diff = table(&app, "files.diff", json!({ "key": "SHOP-1", "path": "card.ts" }));
+        let approve = async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the diff reached git");
+            let approve = tokio::time::timeout(
+                Duration::from_secs(5),
+                table(&app, "review.approve", json!({ "key": "SHOP-1" })),
+            )
+            .await
+            .expect("Approve waited behind the Changes tab's git")
+            .unwrap();
+            assert!(hold.exists(), "the diff is still held");
+            std::fs::remove_file(&hold).unwrap();
+            approve
+        };
+        let (diff, approve) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(diff, approve)
+        })
+        .await
+        .expect("the diff ends once released");
+        assert!(approve["confirm"].is_object(), "{approve}");
+        assert!(diff.is_ok(), "{diff:?}");
+        w.stop().await;
     }
 }

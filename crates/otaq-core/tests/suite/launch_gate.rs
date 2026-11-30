@@ -455,12 +455,7 @@ async fn a_tool_that_isnt_available_holds_only_its_tickets_until_it_is_back() {
         problem.message,
         "Codex isn\u{2019}t available \u{b7} hidden in Settings"
     );
-    assert!(
-        held.work
-            .as_ref()
-            .and_then(|w| w.worktree.as_ref())
-            .is_none()
-    );
+    assert!(held.worktree().is_none());
     let [hold] = &holds(w, &bill).await[..] else {
         panic!("one hold")
     };

@@ -14,6 +14,7 @@ import type { HookChangesView } from "../../generated/HookChangesView";
 import type { IconName } from "../../generated/IconName";
 import type { OnboardingStepId } from "../../generated/OnboardingStepId";
 import type { ReportOpenParams } from "../../generated/ReportOpenParams";
+import type { ReposGuideFrom } from "../../generated/ReposGuideFrom";
 import type { GlobalSection } from "./settings";
 
 /** A confirmation's texts, from the view models, and what its confirm button does. */
@@ -54,8 +55,9 @@ export interface OverlayParams {
   settings: { section?: GlobalSection; agent?: string } | undefined;
   /** The running processes (T-0232). */
   processes: undefined;
-  /** The run-command dialog of a project's first Run (T-0232); `ask`: Settings' Ask the agent was the click. */
-  run_command: { project: string; ticket?: string; ask?: boolean; app?: string | null };
+  /** The run-command dialog of a project's first Run (T-0232); `ask`: Settings' Ask the agent was the click; `repo`:
+   * with several repos, the repo whose settings page it was opened from, already chosen (tuq 143 refined). */
+  run_command: { project: string; ticket?: string; ask?: boolean; app?: string | null; repo?: string };
   /** Recovery and Cleanup (T-0235). */
   cleanup: undefined;
   /** The project's Terminals drawer: Project terminals only (T-0242, T-0331). */
@@ -128,6 +130,9 @@ export interface OverlayParams {
   report: ReportOpenParams;
   /** A comment's image full size over the sheet (tuq 004): its ticket, its comment's number and its thumbnail. */
   image: { ticket: string; n: number; thumbnail: CommentThumbnail };
+  /** The multi-repo setup guide (tuq 134): after a project got several repos (`added`; nothing shows for one repo),
+   * or from Settings → Repos → Shared docs (`settings`). */
+  repos_guide: { project: string; from: ReposGuideFrom };
 }
 
 export type OverlayId = keyof OverlayParams;
@@ -174,6 +179,7 @@ export const OVERLAY_MODAL: Record<OverlayId, boolean> = {
   apply_now: true,
   report: true,
   image: true,
+  repos_guide: true,
 };
 
 export const OVERLAY_IDS = Object.keys(OVERLAY_MODAL) as OverlayId[];

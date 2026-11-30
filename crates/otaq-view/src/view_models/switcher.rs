@@ -225,9 +225,9 @@ impl SwitcherModel {
                 RailItem {
                     key: p.key.clone(),
                     name: p.name.clone(),
-                    repo_path: p.repo_path.clone(),
+                    repo_path: p.folder(),
                     title: format!("{} · {}", p.name, p.key),
-                    path: tilde(&p.repo_path),
+                    path: tilde(&p.folder()),
                     agents_working: p.agents_working,
                     needs_you: p.needs_you,
                     selected: self.selected.as_deref() == Some(p.key.as_str()),
@@ -315,8 +315,10 @@ mod tests {
         ProjectInfo {
             key: key.into(),
             name: name.into(),
-            repo_path: format!("/code/{name}"),
-            base_branch: "main".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                format!("/code/{name}"),
+                "main",
+            )],
             agents_working: working,
             needs_you: needs,
             paused_since: None,

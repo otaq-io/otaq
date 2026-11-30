@@ -31,7 +31,10 @@ use crate::store::projects::Project;
 use crate::tools::Os;
 use crate::warm::seed::Seeder;
 
-/// The Merge check of `ticket`'s Local merge: `command` with the project's settings.
+/// The Merge check of `ticket`'s Local merge: `command` with the project's settings. With several repos, `project` is
+/// the project as seen from the repo checked ([`Project::for_repo`]) and `settings` that repo's: its env files, build
+/// and folder are the repo's. `seed`: the scratch worktree may get a build copied in; never a home's that holds the
+/// other repos' scratch worktrees (their folders are ignored there, and a copy would land on them).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_check(
     board: &Board,
@@ -42,6 +45,7 @@ pub(crate) fn merge_check(
     settings: &ProjectSettings,
     ticket: &Ticket,
     command: &str,
+    seed: bool,
 ) -> MergeCheck {
     let (board, data, seeder, git) = (board.clone(), data.clone(), seeder.clone(), git.clone());
     let (project, settings, ticket) = (project.clone(), settings.clone(), ticket.clone());
@@ -51,8 +55,9 @@ pub(crate) fn merge_check(
         let (project, settings, ticket) = (project.clone(), settings.clone(), ticket.clone());
         let command = command.clone();
         Box::pin(async move {
+            let seeder = seed.then_some(&seeder);
             run(
-                &board, &data, &seeder, &git, &project, &settings, &ticket, &command, &scratch,
+                &board, &data, seeder, &git, &project, &settings, &ticket, &command, &scratch,
             )
             .await
         })
@@ -63,7 +68,7 @@ pub(crate) fn merge_check(
 async fn run(
     board: &Board,
     data: &DataDir,
-    seeder: &Seeder,
+    seeder: Option<&Seeder>,
     git: &Git,
     project: &Project,
     settings: &ProjectSettings,
@@ -73,17 +78,31 @@ async fn run(
 ) -> Result<CheckRun, GitError> {
     let key = ticket.key.to_string();
     let (_running, mut stopped) = board.merge_checks().begin(ticket);
-    // The ticket's own build when it is in its worktree (not set aside at Review), else the warm build.
+    // The ticket's own build in this repo when it is in its worktree (not set aside at Review), else the warm build.
+    let repo_id = &project.one_repo().id;
     let own_build = ticket
         .work
         .as_ref()
         .filter(|w| w.build_state == BuildState::Present)
-        .and_then(|w| w.worktree.as_deref())
+        .and_then(|_| {
+            ticket
+                .repos
+                .iter()
+                .find(|r| &r.repo == repo_id)
+                // A one-repo ticket's one worktree; with several only this repo's own, never another's build.
+                .or(ticket.one_repo().filter(|_| ticket.repos.len() == 1))
+        })
+        .and_then(|r| r.worktree.as_deref())
         .map(Path::new);
-    let seeded = seeder
-        .seed_scratch(board, git, project, &key, own_build, scratch)
-        .await;
-    let repo = PathBuf::from(&project.repo_path);
+    let seeded = match seeder {
+        Some(seeder) => {
+            seeder
+                .seed_scratch(board, git, project, &key, own_build, scratch)
+                .await
+        }
+        None => None,
+    };
+    let repo = PathBuf::from(&project.one_repo().path);
     if let Err(e) = crate::start::setup::copy_env_files(&repo, scratch, &settings.env_files) {
         tracing::warn!(ticket = %key, error = %e, "can't copy the env files for the merge check");
     }

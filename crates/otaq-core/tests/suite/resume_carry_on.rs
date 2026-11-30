@@ -101,7 +101,7 @@ async fn args(w: &TestService, session: &SessionInfo) -> String {
 /// Sent back while its session was gone: the resumed conversation got `address-review` as its first prompt, and
 /// the restart came before the agent showed it got it, so the hand-off is still waiting.
 async fn sent_back_then_gone(w: &TestService, t: &Ticket, session: &SessionInfo) {
-    let worktree = PathBuf::from(t.work.as_ref().unwrap().worktree.clone().unwrap());
+    let worktree = PathBuf::from(t.worktree().unwrap().to_owned());
     commit(&worktree, "login.ts", "redirect\n");
     w.force_status(t, Status::Working).await;
     let key = t.key.to_string();

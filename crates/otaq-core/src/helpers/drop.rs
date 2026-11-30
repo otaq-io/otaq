@@ -3,12 +3,10 @@
 //! 1. Refused for an empty reason, a piece with no helper, a merged piece ("40.1 is merged already") and one dropped
 //!    already. Anyone but the agent in charge is refused, as for the other helper commands ([`Helpers::in_charge`]).
 //! 2. The helper is `dropped`, the reason its note; its open question closes and its port goes back to the pool.
-//! 3. The piece's helper session stops, if it runs; its worktree is removed (what it held is thrown away: the piece
-//!    is dropped) and its branch deleted. The ticket's History reads "Developer dropped 40.3" · the reason.
+//! 3. The piece's helper session stops, if it runs; its room is removed, every repo's worktree in it (what it held is
+//!    thrown away: the piece is dropped), and its branch deleted in every repo (122). The ticket's History reads "Developer dropped 40.3" · the reason.
 //!
 //! A dropped piece is never merged and can't start again. The agent in charge then takes it out of the Plan.
-
-use std::path::Path;
 
 use super::{HelperReply, HelperStatus, Helpers, dropped_already, store};
 use crate::board::questions::AnsweredVia;
@@ -88,23 +86,30 @@ impl Helpers {
         {
             tracing::warn!(helper = helper.id, error = %e, "can't stop a dropped helper's session");
         }
+        // The whole room (122): every repo's worktree, inside ones first, and the room's folder, then each repo's
+        // branch (tried again later while they can't go yet).
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.repo_path);
         let git = board.project_git(&project.key).await?;
-        let worktree = Path::new(&helper.worktree);
-        if worktree.is_dir()
-            && let Err(e) = git
-                .run(repo, &["worktree", "remove", "--force", &helper.worktree])
-                .await
-        {
-            tracing::warn!(helper = helper.id, error = %e, "can't remove a dropped helper's worktree");
-        }
-        if let Err(e) = git
-            .run(repo, &["branch", "--quiet", "-D", &helper.branch])
-            .await
-        {
-            tracing::warn!(branch = helper.branch, error = %e, "can't delete a dropped helper's branch");
-        }
+        let room = match self.room_of(&ticket, &helper).await {
+            Ok(room) => room.room,
+            Err(e) => {
+                tracing::warn!(helper = helper.id, error = %e, "can't find a dropped helper's room");
+                crate::repos::room::Room {
+                    root: helper.worktree.clone().into(),
+                    repos: Vec::new(),
+                }
+            }
+        };
+        self.remove_whole_room(
+            &git,
+            &room,
+            super::room::RoomRemoval {
+                helper: &helper.id,
+                branch: Some(&helper.branch),
+                force: true,
+            },
+        )
+        .await;
 
         let helper = self.piece(&ticket, piece).await?;
         self.record(&ticket, &helper, "dropped", Some(&reason))

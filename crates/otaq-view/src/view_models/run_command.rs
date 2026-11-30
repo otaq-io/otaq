@@ -1,7 +1,9 @@
 //! The run-command dialog (RUN-02; *13 · Run & Shell → 1 · Empty … 5 · Saved*): the first Run in a project asks
 //! "What command runs shop-web?" (with an optional Open URL); **Ask the agent** is a click that has the Project
 //! agent's named agent suggest one with a short why (d0086); the user confirms or edits it; Save stores it in the
-//! project's settings (never in the repo, d0023) and starts the Run. Nothing is saved without Save.
+//! project's settings (never in the repo, d0023) and starts the Run. Nothing is saved without Save. With several
+//! repos (tuq 143) a new app's form asks which repo it belongs to, and Save waits for the pick; an existing app stays
+//! in its repo.
 
 use otaq_core::domain::TicketKey;
 use otaq_core::terminals::run::RunInfo;
@@ -36,6 +38,25 @@ pub struct RunCommandModel {
     pub error: Option<String>,
     /// An agent tool is connected: Ask the agent is hidden only without one (RUN-02, d0086).
     pub tool_connected: bool,
+    /// With several repos (143), the project's repos in its order; empty for a one-repo project.
+    pub repos: Vec<RepoChoice>,
+    /// The app is new and the project has several repos: the dialog asks which repo it belongs to (143).
+    pub asks_repo: bool,
+    /// The repo the app is saved in and tried in: the user's pick, the one repo that can take it, or an existing
+    /// app's own (editing never moves it). `None` for a one-repo project, or before the pick.
+    pub repo: Option<String>,
+    /// With several repos (143), the app the dialog is for ([`Self::for_app`]): the title names it.
+    pub app: Option<String>,
+}
+
+/// One repo of the project in the Repo choice (143).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoChoice {
+    /// Its id (`ProjectInfo.repos`).
+    pub id: String,
+    pub name: String,
+    /// It can't take the app: the ticket started before it was added, so its room has no copy of it (133).
+    pub not_in_ticket: bool,
 }
 
 impl RunCommandModel {
@@ -60,7 +81,17 @@ impl RunCommandModel {
             },
             error: None,
             tool_connected: true,
+            repos: Vec::new(),
+            asks_repo: false,
+            repo: None,
+            app: None,
         }
+    }
+
+    /// The app the dialog is for, in a project with several repos (143 refined): the title names it.
+    pub fn for_app(mut self, name: &str) -> Self {
+        self.app = Some(name.to_owned());
+        self
     }
 
     /// The dialog with no agent tool connected: no Ask the agent.
@@ -69,8 +100,70 @@ impl RunCommandModel {
         self
     }
 
+    /// The project's repos (143), and the repo already holding the app (`existing`): that app stays in its repo; a
+    /// new one asks which repo, picked for the user only when one repo alone can take it. A one-repo project's
+    /// dialog is unchanged.
+    pub fn with_repos(mut self, repos: Vec<RepoChoice>, existing: Option<&str>) -> Self {
+        if repos.len() < 2 {
+            return self;
+        }
+        match existing.filter(|id| repos.iter().any(|r| r.id == *id)) {
+            Some(id) => {
+                self.repo = Some(id.to_owned());
+                self.asks_repo = false;
+            }
+            None => {
+                self.asks_repo = true;
+                let mut open = repos.iter().filter(|r| !r.not_in_ticket);
+                self.repo = match (open.next(), open.next()) {
+                    (Some(only), None) => Some(only.id.clone()),
+                    _ => None,
+                };
+            }
+        }
+        self.repos = repos;
+        self
+    }
+
+    /// The user picked a repo for the new app: `false` (nothing changes) for one it can't go in, or once saved.
+    pub fn pick_repo(&mut self, id: &str) -> bool {
+        if !self.asks_repo || matches!(self.phase, Phase::Saved { .. }) {
+            return false;
+        }
+        match self.repos.iter().find(|r| r.id == id) {
+            Some(r) if !r.not_in_ticket => {
+                self.repo = Some(r.id.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The repo the app is saved in, by name.
+    pub fn repo_name(&self) -> Option<&str> {
+        let id = self.repo.as_deref()?;
+        self.repos
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.name.as_str())
+    }
+
+    /// The project has several repos (143).
+    pub fn several_repos(&self) -> bool {
+        self.repos.len() > 1
+    }
+
+    /// "What command runs shop-web?". With several repos it names the app (143 refined): "What command runs
+    /// backend?"; a new app is named by the repo it goes in once that is chosen, else by the project.
     pub fn title(&self) -> String {
-        format!("What command runs {}?", self.project_name)
+        let runs = if !self.several_repos() {
+            None
+        } else if self.asks_repo {
+            self.repo_name()
+        } else {
+            self.app.as_deref()
+        };
+        format!("What command runs {}?", runs.unwrap_or(&self.project_name))
     }
 
     pub fn thinking(&self) -> bool {
@@ -148,9 +241,18 @@ impl RunCommandModel {
         }
     }
 
-    /// Save (& start) is enabled with a command, and not while the agent thinks.
+    /// Save (& start) is enabled with a command, and not while the agent thinks; a new app in a project with several
+    /// repos needs its repo picked first (143).
     pub fn can_save(&self, command: &str) -> bool {
-        !command.trim().is_empty() && !self.thinking() && !matches!(self.phase, Phase::Saved { .. })
+        !command.trim().is_empty()
+            && !self.thinking()
+            && !matches!(self.phase, Phase::Saved { .. })
+            && !self.needs_repo()
+    }
+
+    /// A new app's repo is still to be picked (143).
+    pub fn needs_repo(&self) -> bool {
+        self.asks_repo && self.repo.is_none()
     }
 
     pub fn save_label(&self) -> &'static str {
@@ -168,10 +270,13 @@ impl RunCommandModel {
             Some((key, None)) => format!(" Running {key}…"),
             None => String::new(),
         };
+        let saved_for = match self.repo_name().filter(|_| self.several_repos()) {
+            Some(repo) => format!("{} in {repo}", self.project_name),
+            None => self.project_name.clone(),
+        };
         self.phase = Phase::Saved {
             message: format!(
-                "Saved for {}.{running} Change it later in project settings.",
-                self.project_name
+                "Saved for {saved_for}.{running} Change it later in project settings."
             ),
         };
         self.error = None;
@@ -293,6 +398,117 @@ mod tests {
         m.phase = Phase::Thinking { lines: vec![] };
         m.cancel_ask("cargo run");
         assert_eq!(m.phase, Phase::Editing);
+        m.saved();
+        assert_eq!(
+            m.phase,
+            Phase::Saved {
+                message: "Saved for shop-web. Change it later in project settings.".into()
+            }
+        );
+    }
+
+    fn repos(frontend_in_ticket: bool) -> Vec<RepoChoice> {
+        vec![
+            RepoChoice {
+                id: "r-be".into(),
+                name: "backend".into(),
+                not_in_ticket: false,
+            },
+            RepoChoice {
+                id: "r-fe".into(),
+                name: "frontend".into(),
+                not_in_ticket: !frontend_in_ticket,
+            },
+        ]
+    }
+
+    /// tuq 143: a new app in a project with several repos needs its repo picked before Save; picking frontend saves
+    /// there.
+    #[test]
+    fn a_new_app_with_several_repos_waits_for_its_repo() {
+        let mut m = RunCommandModel::new("SHOP", "shop", "Strong", Some(&run()), "")
+            .with_repos(repos(true), None);
+        assert!(m.asks_repo);
+        assert_eq!(m.repo, None, "nothing picked for the user");
+        assert!(m.needs_repo());
+        assert!(!m.can_save("pnpm dev"), "no pick, no Save");
+        assert!(!m.pick_repo("r-nope"), "not one of the project's repos");
+        assert!(m.pick_repo("r-fe"));
+        assert_eq!(m.repo.as_deref(), Some("r-fe"));
+        assert_eq!(m.repo_name(), Some("frontend"));
+        assert!(m.can_save("pnpm dev"));
+        m.saved();
+        assert_eq!(
+            m.phase,
+            Phase::Saved {
+                message: "Saved for shop in frontend. Running SHOP-19 on :4020… Change it later in project settings."
+                    .into()
+            }
+        );
+        assert!(!m.pick_repo("r-be"), "saved: the pick stays");
+    }
+
+    /// tuq 143: from a ticket, a repo it has no copy of can't take the app; with one repo left it is picked.
+    #[test]
+    fn the_one_repo_that_can_take_the_app_is_picked() {
+        let mut m = RunCommandModel::new("SHOP", "shop", "Strong", Some(&run()), "")
+            .with_repos(repos(false), None);
+        assert!(m.asks_repo);
+        assert_eq!(m.repo.as_deref(), Some("r-be"));
+        assert!(m.can_save("cargo run"));
+        assert!(!m.pick_repo("r-fe"), "not in the ticket");
+        assert_eq!(m.repo.as_deref(), Some("r-be"));
+    }
+
+    /// tuq 143: an existing app keeps its repo; the dialog never asks for another.
+    #[test]
+    fn an_existing_app_keeps_its_repo() {
+        let mut m = RunCommandModel::new("SHOP", "shop", "Strong", None, "pnpm dev")
+            .with_repos(repos(true), Some("r-fe"));
+        assert!(!m.asks_repo);
+        assert_eq!(m.repo.as_deref(), Some("r-fe"));
+        assert!(m.can_save("pnpm dev --turbo"));
+        assert!(!m.pick_repo("r-be"), "editing never moves it");
+        assert_eq!(m.repo.as_deref(), Some("r-fe"));
+    }
+
+    /// tuq 143 refined (0.4 regression issue 7): with several repos the title names the app, not the project; a new
+    /// app's names the repo it goes in once chosen.
+    #[test]
+    fn with_several_repos_the_title_names_the_app() {
+        let existing = RunCommandModel::new("SHOP", "product", "Strong", None, "pnpm dev")
+            .with_repos(repos(true), Some("r-be"))
+            .for_app("backend");
+        assert_eq!(existing.title(), "What command runs backend?");
+        let mut new = RunCommandModel::new("SHOP", "product", "Strong", Some(&run()), "")
+            .with_repos(repos(true), None)
+            .for_app("app");
+        assert_eq!(
+            new.title(),
+            "What command runs product?",
+            "nothing chosen yet"
+        );
+        assert!(new.pick_repo("r-fe"));
+        assert_eq!(new.title(), "What command runs frontend?");
+        // One repo: the project, as before.
+        let one = RunCommandModel::new("SHOP", "shop-web", "Strong", None, "").for_app("app");
+        assert_eq!(one.title(), "What command runs shop-web?");
+    }
+
+    /// tuq 143: a one-repo project's dialog is unchanged: no Repo choice, Save as before.
+    #[test]
+    fn one_repo_is_unchanged() {
+        let one = vec![RepoChoice {
+            id: "r-be".into(),
+            name: "backend".into(),
+            not_in_ticket: false,
+        }];
+        let mut m =
+            RunCommandModel::new("SHOP", "shop-web", "Strong", None, "").with_repos(one, None);
+        assert!(!m.asks_repo);
+        assert!(m.repos.is_empty());
+        assert_eq!(m.repo, None);
+        assert!(m.can_save("pnpm dev"));
         m.saved();
         assert_eq!(
             m.phase,

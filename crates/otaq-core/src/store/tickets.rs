@@ -23,17 +23,10 @@ pub struct TicketRow {
     pub outcome: Option<String>,
     pub pinned_at: Option<i64>,
     pub parked: bool,
-    pub base_branch: Option<String>,
-    pub branch_name: Option<String>,
     pub branch_locked: bool,
-    pub base_sha: Option<String>,
-    pub review_head_sha: Option<String>,
     pub review_entered_at: Option<i64>,
-    pub worktree_path: Option<String>,
     pub agent_port: Option<i64>,
     pub run_port: Option<i64>,
-    pub pr_url: Option<String>,
-    pub pr_number: Option<i64>,
     pub sent_back_round: i64,
     pub created_by: String,
     pub updated_by: Option<String>,
@@ -50,7 +43,6 @@ pub struct TicketRow {
     pub last_signal_at: Option<i64>,
     pub state_since: Option<i64>,
     pub queued_at: Option<i64>,
-    pub merge_commit_sha: Option<String>,
     pub sent_back_at: Option<i64>,
     pub resume_skill: Option<String>,
     pub conflicts_with: Option<String>,
@@ -143,6 +135,7 @@ impl Store {
     pub async fn insert_ticket(&self, new: &NewTicket) -> Result<TicketRow, StoreError> {
         let id = new_id();
         let now = now_ms();
+        let mut tx = self.begin_write().await?;
         sqlx::query(
             "INSERT INTO tickets (id, project_id, number, title, body, stage_id, state, created_by, created_at,
                                   updated_at, state_since)
@@ -159,8 +152,10 @@ impl Store {
         .bind(now)
         .bind(now)
         .bind(now)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        crate::repos::tickets::insert_for_ticket_in(&mut tx, &id, &new.project_id, None).await?;
+        tx.commit().await?;
         self.ticket(&id)
             .await?
             .ok_or(StoreError::Database(sqlx::Error::RowNotFound))

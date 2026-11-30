@@ -41,14 +41,25 @@ function TextControl({ field, control }: { field: string; control: Of<"text"> })
   const { edit } = useSettings();
   const [draft, setDraft] = useState(control.value);
   const [base, setBase] = useState(control.value);
+  // The last value saved from here: when the service kept the old value and sent a problem, the problem is that
+  // value's refusal (a taken app name, tuq 137).
+  const [sent, setSent] = useState<string | null>(null);
   // A fresh value from the service (another window, a reload) replaces the draft.
   if (base !== control.value) {
     setBase(control.value);
     setDraft(control.value);
+    setSent(null);
   }
   const save = () => {
-    if (draft !== control.value) edit(field, draft);
+    if (draft !== control.value) {
+      setSent(draft);
+      edit(field, draft);
+    }
   };
+  // A refusal shows only while the refused value is in the field: it clears as the user types another (0.4
+  // regression issue 3). A problem of the saved value stays, as before.
+  const refusal = control.problem !== null && sent !== null && sent !== control.value;
+  const problem = refusal && draft !== sent ? null : control.problem;
   const onKeyDown = (e: KeyboardEvent) => {
     const submit = control.multiline ? e.key === "Enter" && (e.metaKey || e.ctrlKey) : e.key === "Enter";
     if (submit) {
@@ -63,12 +74,12 @@ function TextControl({ field, control }: { field: string; control: Of<"text"> })
     onBlur: save,
     placeholder: control.placeholder,
     mono: control.mono,
-    invalid: control.problem !== null,
+    invalid: problem !== null,
   };
   return (
     <div className="settings-field" onKeyDown={onKeyDown} role="presentation">
       {control.multiline ? <TextArea {...common} rows={3} /> : <TextInput {...common} />}
-      {control.problem !== null && <span className="settings-problem">{control.problem}</span>}
+      {problem !== null && <span className="settings-problem">{problem}</span>}
     </div>
   );
 }
@@ -170,7 +181,9 @@ function Branch({ control }: { control: Of<"branch"> }) {
   const [items, setItems] = useState<readonly MenuItem[] | null>(null);
   const open = () => {
     if (project === null) return;
-    void request("settings.branches", { project }).then(
+    // A repo's page asks for that repo's branches (several repos).
+    const params = control.repo === undefined ? { project } : { project, repo: control.repo };
+    void request("settings.branches", params).then(
       (list) => {
         setItems(list as MenuItem[]);
       },
@@ -235,8 +248,10 @@ function Themes() {
 /** Where a provider is set up on this computer: app Settings → Git & pull requests. */
 export const PROVIDER_SET_UP_SECTION = "git";
 
-/** The PR provider, detected when the page opens (it reads the remote and asks the CLI for its login). */
-function useProvider(project: string | null): SettingsProvider | null {
+/** The PR provider, detected when the page opens (it reads the remote and asks the CLI for its login), and again
+ * when a repo is added or removed (`repos`, the page's repo pages), so the line follows the project's repos (tuq 137;
+ * 0.4 regression issue 4). */
+function useProvider(project: string | null, repos: string): SettingsProvider | null {
   const [provider, setProvider] = useState<SettingsProvider | null>(null);
   useEffect(() => {
     if (project === null) return;
@@ -250,15 +265,21 @@ function useProvider(project: string | null): SettingsProvider | null {
     return () => {
       live = false;
     };
-  }, [project]);
+  }, [project, repos]);
   return provider;
 }
 
 /** "Pull requests through: GitHub · otaq-io/shop-web": the repository's provider, a fact of its remote, and how its
  * tool stands on this computer, with Set up… (app Settings) when it isn't ready here. */
 function ProviderRow({ row }: { row: SettingsRow }) {
-  const { project } = useSettings();
-  const provider = useProvider(project);
+  const { project, page } = useSettings();
+  // With several repos each has a page ("repo:<id>"); a one-repo project has none, so its line is asked for once.
+  const sections: readonly SettingsSection<string>[] = page.sections;
+  const repos = sections
+    .map((s) => s.id)
+    .filter((id) => id.startsWith("repo:"))
+    .join(" ");
+  const provider = useProvider(project, repos);
   return (
     <div className="settings-row">
       <div className="settings-row-text">
@@ -459,6 +480,9 @@ function Control({ row }: { row: SettingsRow }) {
     case "delivery":
       return <DeliveryControl row={row} control={c} />;
     case "about":
+      return null;
+    // Project settings → Repos draws its list itself (`project_settings/Repos.tsx`).
+    case "repos":
       return null;
   }
 }
@@ -664,9 +688,10 @@ export function CheckboxRow({ row, control }: { row: SettingsRow; control: Of<"c
   );
 }
 
-/** Run command's Ask the agent (T-0232, T-0342): the run-command dialog opens and the agent starts on this click (P1). */
+/** Run command's Ask the agent (T-0232, T-0342): the run-command dialog opens and the agent starts on this click (P1).
+ * On a repo's page (several repos) the dialog opens with that repo chosen (tuq 143 refined). */
 function RowButton({ button }: { button: SettingsRowButton }) {
-  const { project } = useSettings();
+  const { project, repo } = useSettings();
   if (project === null) return null;
   const shown = (
     <Button
@@ -675,7 +700,10 @@ function RowButton({ button }: { button: SettingsRowButton }) {
       icon={button.icon}
       label={button.label}
       onClick={() => {
-        openOverlay("run_command", { project, ask: true });
+        openOverlay(
+          "run_command",
+          repo === undefined ? { project, ask: true } : { project, ask: true, repo },
+        );
       }}
     />
   );

@@ -99,7 +99,7 @@ async fn confirmed_removal_takes_the_worktrees_and_copies_and_keeps_branches() {
     let w = TestService::start_with(sh_launch).await;
     let shop = w.add_project("shop-web").await;
     let pay = w.add_project("pay-api").await;
-    let repo = PathBuf::from(&shop.repo_path);
+    let repo = PathBuf::from(&shop.one_repo().path);
     let removed_log = w.home.path().join("removed.txt");
     w.board
         .set_project_settings(
@@ -152,7 +152,7 @@ async fn confirmed_removal_takes_the_worktrees_and_copies_and_keeps_branches() {
     std::fs::write(stray.join("todo.txt"), "x\n").unwrap();
     let pay_1 = w.create(&pay.key, "Refunds").await;
     let wt_pay = w.start_worktree(&pay_1).await;
-    std::fs::remove_dir_all(&pay.repo_path).unwrap();
+    std::fs::remove_dir_all(&pay.one_repo().path).unwrap();
     let scratch = w.data.scratch_path("shop-web").unwrap();
     git(
         &repo,
@@ -315,7 +315,7 @@ async fn confirmed_removal_takes_the_worktrees_and_copies_and_keeps_branches() {
 async fn a_clean_merge_worktree_needs_no_confirmation() {
     let w = TestService::start().await;
     let shop = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&shop.repo_path);
+    let repo = PathBuf::from(&shop.one_repo().path);
     let scratch = w.data.scratch_path("shop-web").unwrap();
     git(
         &repo,
@@ -341,7 +341,7 @@ async fn a_clean_merge_worktree_needs_no_confirmation() {
 async fn a_dirty_merge_worktree_needs_the_confirmation() {
     let w = TestService::start().await;
     let shop = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&shop.repo_path);
+    let repo = PathBuf::from(&shop.one_repo().path);
     let scratch = w.data.scratch_path("shop-web").unwrap();
     git(
         &repo,
@@ -363,4 +363,73 @@ async fn a_dirty_merge_worktree_needs_the_confirmation() {
         [("shop-web".into(), None)]
     );
     assert!(!scratch.exists());
+}
+
+/// A project with several repos (tuq 121): the scan lists every repo of it, and the skill copies an older Otaq left go
+/// from every repo's checkout, not only the first's.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_repos_checkout_of_a_project_loses_its_skill_copies() {
+    let w = TestService::start().await;
+    let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    let project = w
+        .board
+        .add_project(&otaq_core::board::projects::AddProject {
+            path: backend.display().to_string(),
+            key: Some("SHOP".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    otaq_core::repos::add(
+        w.board.store(),
+        &otaq_core::git::Git::find().unwrap(),
+        &project.id,
+        &frontend,
+    )
+    .await
+    .unwrap();
+    leftover_copy(&backend, "otaq-noyan");
+    leftover_copy(&frontend, "otaq-commit");
+
+    let scan = w.uninstall.scan().await.unwrap();
+    let listed: Vec<(&str, &str, bool)> = scan.projects[0]
+        .repos
+        .iter()
+        .map(|r| (r.name.as_str(), r.path.as_str(), r.exists))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("backend", backend.to_str().unwrap(), true),
+            ("frontend", frontend.to_str().unwrap(), true)
+        ]
+    );
+    assert!(scan.projects[0].repo_exists);
+
+    let outcome = w.uninstall.remove(false).await.unwrap();
+    let mut copies: Vec<(String, Option<String>)> = outcome
+        .removed
+        .iter()
+        .filter(|s| s.kind == StepKind::SkillCopy)
+        .map(|s| (s.path.clone(), s.project.clone()))
+        .collect();
+    copies.sort();
+    assert_eq!(
+        copies,
+        [
+            (
+                backend.join("otaq-noyan").display().to_string(),
+                Some("SHOP".into())
+            ),
+            (
+                frontend.join("otaq-commit").display().to_string(),
+                Some("SHOP".into())
+            )
+        ]
+    );
+    for skills in [".claude/skills", ".agents/skills"] {
+        assert!(!backend.join(skills).join("otaq-noyan").exists());
+        assert!(!frontend.join(skills).join("otaq-commit").exists());
+    }
 }

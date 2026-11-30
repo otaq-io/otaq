@@ -434,6 +434,8 @@ pub struct ProjectFacts<'a> {
     pub name: &'a str,
     pub repo_path: &'a str,
     pub base_branch: &'a str,
+    /// With several repos: each repo's own base, by repo id (137; [`board::BoardInput::repo_bases`]).
+    pub repo_bases: &'a [(String, String)],
     /// Its Project agents by id and name (cards name the one that created them).
     pub agent_names: &'a [(String, String)],
     /// Interrupted tickets that were validating when the service restarted (T-0244).
@@ -611,7 +613,8 @@ pub fn page(
         flow: project.flow,
         tickets,
         visible: visible.as_deref(),
-        project_base: Some(project.base_branch),
+        project_base: (!project.base_branch.is_empty()).then_some(project.base_branch),
+        repo_bases: project.repo_bases,
         now_ms,
         dev_budget: (!prefs.dev_unfolded).then(|| board::dev_budget(params.height)),
         folded: &prefs.folded_columns,
@@ -939,7 +942,8 @@ fn choice_icon(choice: ApproveChoice) -> IconName {
 }
 
 /// `commits`: the commits on the branch beyond its base, `None` when unknown; `delivers`: what the flow's delivery
-/// allows ([`approve::options`]).
+/// allows ([`approve::options`]). `target` is where the options say the merge goes: one repo's target, or with several
+/// repos the bases of the repos it lands, each once ([`approve::menu_target`]: "main and develop").
 pub fn approve_menu(
     ticket: &Ticket,
     target: &str,
@@ -1274,6 +1278,7 @@ pub fn gallery() -> Gallery {
         name: "shop-web",
         repo_path: "/Users/me/code/shop-web",
         base_branch: "main",
+        repo_bases: &[],
         agent_names: &[],
         was_validating: &[],
         agent_filter: None,
@@ -1394,6 +1399,7 @@ fn gallery_rails(flow: &Flow) -> Vec<GalleryColumn> {
         name: "shop-web",
         repo_path: "/Users/me/code/shop-web",
         base_branch: "main",
+        repo_bases: &[],
         agent_names: &[],
         was_validating: &[],
         agent_filter: None,
@@ -1690,6 +1696,7 @@ mod tests {
             name: "shop-web",
             repo_path: "/tmp/shop-web",
             base_branch: "main",
+            repo_bases: &[],
             agent_names: &[],
             was_validating: &[],
             agent_filter: None,
@@ -2459,9 +2466,9 @@ mod tests {
         let mut shop_20 = with("SHOP-20", "Checkout page", s20, &["SHOP-18", "SHOP-19"]);
         if s20 == Status::Working {
             shop_20.work = Some(otaq_core::board::tickets::Work {
-                base_sha: Some("3b7d0e1c9a".into()),
                 ..Default::default()
             });
+            shop_20.repos[0].base_sha = Some("3b7d0e1c9a".into());
         }
         vec![
             with("SHOP-17", "Add Stripe client", Status::Merged, &[]),

@@ -112,7 +112,7 @@ async fn turn_ended(w: &TestService, t: &Ticket, session: &str) {
 }
 
 fn worktree_of(t: &Ticket) -> std::path::PathBuf {
-    std::path::PathBuf::from(t.work.as_ref().unwrap().worktree.clone().unwrap())
+    std::path::PathBuf::from(t.worktree().unwrap().to_owned())
 }
 
 const PRODUCT_SPEC: &str = "Your stage's skill `/tuq:product-spec` hasn't run yet: end your turn now, and Otaq types \

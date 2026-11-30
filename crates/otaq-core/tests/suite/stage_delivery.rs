@@ -49,7 +49,10 @@ fn ticket(key: &str, place: Place, status: Status, minutes_ago: i64) -> Ticket {
         priority: Default::default(),
         place,
         status,
-        base: Base::Branch("main".into()),
+        repos: vec![otaq_core::board::tickets::TicketRepoInfo {
+            base: Base::Branch("main".into()),
+            ..Default::default()
+        }],
         base_locked: false,
         depends_on: Vec::new(),
         flags: Flags::default(),
@@ -215,7 +218,7 @@ async fn a_pr_open_ticket_keeps_its_worktree_until_merged_or_closed() {
 async fn a_delivery_conflict_is_fixed_in_the_agent_stage() {
     let w = world().await;
     let project = pocket_notes(&w).await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     w.board
         .edit_flow_for_tests(
             "NOTE",

@@ -189,10 +189,23 @@ impl Review {
             }
             // Stopped already, waiting To deliver with the refusal on it, as after the user's click.
             LocalMergeOutcome::HookRefused { .. } => Delivered::Stopped(AutoMergeStop::HookRefused),
+            // Some repos landed and the rest didn't: stopped already, To deliver with Retry on it (tuq 136).
+            LocalMergeOutcome::PartlyLanded { .. } => {
+                Delivered::Stopped(AutoMergeStop::PartlyLanded)
+            }
+            // A target moved while it merged, nothing landed: stopped as a base that moved is, Retry merge.
+            LocalMergeOutcome::TargetMoved { message } => {
+                board
+                    .delivery_stopped(&ticket.id, AutoMergeStop::BaseDiverged, &message, false)
+                    .await?;
+                Delivered::Stopped(AutoMergeStop::BaseDiverged)
+            }
             LocalMergeOutcome::RefusedUncommitted { message, .. } => {
                 tracing::warn!(ticket = %ticket.key, %message, "not merged automatically");
                 Delivered::Left
             }
+            // No repo changed: it ended Done · nothing to merge, as the Approve menu's Done ends it (tuq 136).
+            LocalMergeOutcome::NothingToMerge { .. } => Delivered::Left,
             LocalMergeOutcome::Changed { .. }
             | LocalMergeOutcome::CheckStopped { .. }
             | LocalMergeOutcome::Stopped { .. }
@@ -208,7 +221,7 @@ impl Review {
         target: &str,
         actor: &Actor,
     ) -> Result<Delivered, BoardError> {
-        self.hand_back(ticket, target, None, actor).await
+        self.hand_back(ticket, target, None, None, actor).await
     }
 
     /// The Merge check failed on the merged result (d0120), in either mode: as a conflict ([`Self::delivery_conflict`])
@@ -221,7 +234,15 @@ impl Review {
         actor: &Actor,
     ) -> Result<Delivered, BoardError> {
         let board = &self.inner.board;
-        let body = merge_check_failed(&failed.command, &failed.target, failed.exit);
+        let body = match &failed.repo {
+            Some(repo) => crate::domain::validation::merge_check_failed_in(
+                repo,
+                &failed.command,
+                &failed.target,
+                failed.exit,
+            ),
+            None => merge_check_failed(&failed.command, &failed.target, failed.exit),
+        };
         let report = match capped_output(&failed.output) {
             Ok(path) => vec![ReportSource::Path(path)],
             Err(e) => {
@@ -233,25 +254,34 @@ impl Review {
             name: actor.to_string(),
         };
         let hand_over = board.hand_over(ticket, author, &body, report).await?;
+        // Several repos: what goes back, the stop after the third and History name the repo.
         let result = self
-            .hand_back(ticket, &failed.target, hand_over.as_ref(), actor)
+            .hand_back(
+                ticket,
+                &failed.target,
+                failed.repo.as_deref(),
+                hand_over.as_ref(),
+                actor,
+            )
             .await;
         settled(board, hand_over.as_ref(), result).await
     }
 
     /// A conflict (`check` `None`) or a failed Merge check (`check`, its comment) goes back to the agent, or stops
     /// after the third in a row: both count toward the same limit (d0120), and so does the test merge's (d0127).
+    /// `repo` names the repo it happened in, for a ticket with several (tuq 137).
     pub(super) async fn hand_back(
         &self,
         ticket: &Ticket,
         target: &str,
+        repo: Option<&str>,
         check: Option<&HandOver>,
         actor: &Actor,
     ) -> Result<Delivered, BoardError> {
         let board = &self.inner.board;
         let ticket = board.ticket_by_id(&ticket.id).await?;
         if ticket.auto_merge_conflicts + 1 < DELIVERY_CONFLICT_LIMIT {
-            self.hand_conflict_to_agent(&ticket, target, check, actor)
+            self.hand_conflict_to_agent(&ticket, target, repo, check, actor)
                 .await?;
             return Ok(match check {
                 Some(_) => Delivered::CheckFailed,
@@ -264,7 +294,10 @@ impl Review {
         let (stop, text) = match check {
             Some(_) => (
                 AutoMergeStop::KeepsFailingMergeCheck,
-                keeps_failing_merge_check(target),
+                match repo {
+                    Some(repo) => format!("{} in {repo}", keeps_failing_merge_check(target)),
+                    None => keeps_failing_merge_check(target),
+                },
             ),
             None => (AutoMergeStop::KeepsConflicting, keeps_conflicting(target)),
         };
@@ -281,12 +314,14 @@ impl Review {
         &self,
         ticket: &Ticket,
         target: &str,
+        repo: Option<&str>,
         check: Option<&HandOver>,
         actor: &Actor,
     ) -> Result<(), BoardError> {
         let inner = &self.inner;
         let action = Return::Fix {
             target,
+            repo,
             hand_over: check,
         };
         let skill = super::RESTACK_SKILL;
@@ -302,7 +337,14 @@ impl Review {
                     .await;
                 self.record(ticket, &action, Status::Working, None, actor)
                     .await?;
-                let told = check.map(|_| merge_check_failed_told(&ticket.key, target));
+                let told = check.map(|_| match repo {
+                    Some(repo) => crate::domain::validation::merge_check_failed_told_in(
+                        &ticket.key,
+                        target,
+                        repo,
+                    ),
+                    None => merge_check_failed_told(&ticket.key, target),
+                });
                 let text = inner
                     .deliveries
                     .skill_text(&session.id, skill, told.as_deref());

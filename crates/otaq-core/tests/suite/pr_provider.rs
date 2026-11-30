@@ -75,7 +75,7 @@ async fn github_origin_with_gh_logged_in_then_other_remotes() {
     })
     .await;
     let project = w.add_project("shop-web").await;
-    let repo = Path::new(&project.repo_path);
+    let repo = Path::new(&project.one_repo().path);
 
     let none = provider(&w).await;
     assert_eq!(none.remote, None, "no origin");

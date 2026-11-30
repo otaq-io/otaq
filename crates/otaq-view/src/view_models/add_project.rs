@@ -7,7 +7,7 @@
 //! project is still added and the form says why, per tool, before it closes.
 
 use otaq_core::board::Refusal;
-use otaq_core::board::projects::FolderProbe;
+use otaq_core::board::projects::{FolderProbe, FoundRepo};
 use otaq_core::board::snapshot::ProjectInfo;
 use otaq_core::domain::ProjectKey;
 use otaq_core::naming;
@@ -47,6 +47,16 @@ pub struct AddProjectModel {
     /// The project was added, but these tools' trust couldn't be recorded for its folder: why (a sentence without
     /// its final period). The form waits for Continue.
     pub trust_failed: Vec<(Tool, String)>,
+    /// The git repos inside the picked folder (121): with some, the form offers the folder as the project's home.
+    pub found: Vec<FoundRepo>,
+    /// The user marked the picked folder as the home: the repos found inside it are added too, but those left out.
+    pub home: bool,
+    /// The found repos the user unticked, by path.
+    pub left_out: Vec<String>,
+    /// The picked folder isn't a git repo but holds the repos found (134, refined 2026-11-30): it is the repos' shared
+    /// folder. The ticked ones are the project's, the first of them added as its first repo, and the project is named
+    /// after the folder; with several, the guide then offers Otaq making the folder the home.
+    pub shared: bool,
 }
 
 impl AddProjectModel {
@@ -56,6 +66,9 @@ impl AddProjectModel {
         self.folder_error = None;
         self.add_error = None;
         self.probing = true;
+        self.found.clear();
+        self.home = false;
+        self.shared = false;
     }
 
     /// The probe's answer: the detected values, or the refusal (code and message) for the folder.
@@ -67,7 +80,15 @@ impl AddProjectModel {
     ) {
         self.probing = false;
         match result {
-            Ok(probe) => {
+            Ok(mut probe) => {
+                if self.shared {
+                    // The project is the shared folder's ("product"), not its first repo's (134).
+                    probe.name =
+                        otaq_core::repos::folder_name(self.folder.as_deref().unwrap_or_default());
+                    let taken: Vec<String> = projects.iter().map(|p| p.key.clone()).collect();
+                    probe.suggested_key =
+                        otaq_core::board::projects::suggest_key(&probe.name, &taken);
+                }
                 if !self.key_edited {
                     self.key = probe.suggested_key.clone();
                 }
@@ -85,6 +106,52 @@ impl AddProjectModel {
                 ));
             }
         }
+    }
+
+    /// The git repos found inside the picked folder (`project.repos_inside`).
+    pub fn found_inside(&mut self, found: Vec<FoundRepo>) {
+        self.found = found;
+    }
+
+    /// The picked folder isn't a git repo (the probe refused it) but holds these git repos (134): the refusal goes,
+    /// and the repos are the project's, these unticked. [`Self::first_shared`] is then probed as the project's first
+    /// repo; none found leaves the refusal.
+    pub fn found_shared(&mut self, found: Vec<FoundRepo>, left_out: Vec<String>) {
+        if found.is_empty() {
+            return;
+        }
+        self.found = found;
+        self.left_out = left_out;
+        self.shared = true;
+        self.folder_error = None;
+    }
+
+    /// The shared folder's first ticked repo: the project is added with it (134).
+    pub fn first_shared(&self) -> Option<&FoundRepo> {
+        if !self.shared {
+            return None;
+        }
+        self.found.iter().find(|f| !self.left_out.contains(&f.path))
+    }
+
+    /// The user's home choice: the picked folder is the home, with these found repos unticked. A shared folder that
+    /// isn't a git repo can't be marked: the guide offers making it the home (134).
+    pub fn set_home(&mut self, home: bool, left_out: Vec<String>) {
+        self.home = home && !self.found.is_empty() && !self.shared;
+        self.left_out = left_out;
+    }
+
+    /// The repos added with the project besides the picked folder: those found inside the home, ticked; for the
+    /// repos' shared folder, the ticked ones after the first (134). None without a home or a shared folder.
+    pub fn more_repos(&self) -> Vec<&FoundRepo> {
+        if !self.home && !self.shared {
+            return Vec::new();
+        }
+        let first = self.first_shared().map(|f| f.path.as_str());
+        self.found
+            .iter()
+            .filter(|f| !self.left_out.contains(&f.path) && Some(f.path.as_str()) != first)
+            .collect()
     }
 
     pub fn set_key(&mut self, key: &str) {
@@ -202,7 +269,8 @@ fn folder_error(
     }
     if code == Some(Refusal::AlreadyAdded.as_str()) {
         let found = projects.iter().enumerate().find(|(_, p)| {
-            folder.starts_with(&p.repo_path) || message.starts_with(&format!("{} ", p.name))
+            p.repos.iter().any(|r| folder.starts_with(&r.path))
+                || message.starts_with(&format!("{} ", p.name))
         });
         if let Some((i, p)) = found {
             let switch = (i < 9)
@@ -236,8 +304,7 @@ mod tests {
             ProjectInfo {
                 key: "SHOP".into(),
                 name: "shop-web".into(),
-                repo_path: "/code/shop-web".into(),
-                base_branch: "main".into(),
+                repos: vec![otaq_core::repos::RepoInfo::at("/code/shop-web", "main")],
                 agents_working: 0,
                 needs_you: 0,
                 paused_since: None,
@@ -246,8 +313,7 @@ mod tests {
             ProjectInfo {
                 key: "BILL".into(),
                 name: "billing-api".into(),
-                repo_path: "/code/billing-api".into(),
-                base_branch: "main".into(),
+                repos: vec![otaq_core::repos::RepoInfo::at("/code/billing-api", "main")],
                 agents_working: 0,
                 needs_you: 0,
                 paused_since: None,

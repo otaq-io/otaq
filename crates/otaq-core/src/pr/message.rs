@@ -409,17 +409,24 @@ impl Board {
         Ok(())
     }
 
-    /// The commit the ticket's branch points at now; `None` when it can't be read.
+    /// The commit the ticket's branch points at now; `None` when it can't be read. With several repos (tuq 122) the
+    /// heads of every repo (`{"<repo id>": "<sha>", …}`, [`crate::repos::Heads::to_json`]), so new work in any repo asks
+    /// for a new message.
     pub(crate) async fn branch_head(&self, ticket: &Ticket) -> Option<String> {
-        let branch = ticket.work.as_ref()?.branch.clone()?;
-        let repo = self
-            .project(ticket.key.project.as_str())
+        if ticket.repos.len() > 1 {
+            let heads = self.ticket_heads(ticket).await.ok()?;
+            return (!heads.is_empty()).then(|| heads.to_json());
+        }
+        let row = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
             .await
-            .ok()?
-            .repo_path;
+            .ok()??;
+        let branch = row.branch_name?;
         self.git()
             .ok()?
-            .resolve(std::path::Path::new(&repo), &format!("refs/heads/{branch}"))
+            .resolve(
+                std::path::Path::new(&row.path),
+                &format!("refs/heads/{branch}"),
+            )
             .await
             .ok()
             .flatten()

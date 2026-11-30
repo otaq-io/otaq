@@ -23,6 +23,10 @@
 //!    the hook does (an install that fails) doesn't change the outcome; the outcome keeps its output
 //!    ([`PostMergeHook`]) for the ticket's History.
 //!
+//! Steps 1–5 are [`Git::prepare`] and step 6 is [`Git::land`] (tuq 136; tech spec several-repos, decision 6): a
+//! ticket that changed several repos prepares every one of them before any target moves. Everything that can refuse
+//! is in `prepare`; `land` only moves a ref. [`Git::local_merge`] is the two in a row, for one repo.
+//!
 //! **Never pushes, never stashes, never commits in the user's folder.**
 
 use std::fmt;
@@ -117,9 +121,72 @@ pub struct HookChanges {
     pub reviewed: String,
     /// The commit that landed. Show changes is the difference from `reviewed` to it.
     pub landed: String,
+    /// A ticket with several repos (tuq 136): each repo whose hook changed what landed, with its own commits. `files`
+    /// then names every repo's files across repos (`frontend/src/Header.tsx`), and `reviewed` and `landed` are empty:
+    /// each file's lines are its repo's. Empty for one repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoHookChanges>,
+}
+
+/// One repo's [`HookChanges`] in a several-repo merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoHookChanges {
+    /// The repo's name: `frontend`.
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
+    /// Its files, named across repos: `frontend/src/Header.tsx`.
+    pub files: Vec<String>,
+    pub reviewed: String,
+    pub landed: String,
 }
 
 impl HookChanges {
+    /// Every repo's hook changes of a several-repo merge as one (tuq 136): `each` is the repo's name and what its hook
+    /// changed there. The hook is named when every repo's was the same. `None` when no hook changed anything.
+    pub fn across(each: Vec<(String, HookChanges)>) -> Option<HookChanges> {
+        if each.is_empty() {
+            return None;
+        }
+        let repos: Vec<RepoHookChanges> = each
+            .into_iter()
+            .map(|(repo, changes)| RepoHookChanges {
+                files: changes
+                    .files
+                    .iter()
+                    .map(|f| format!("{repo}/{f}"))
+                    .collect(),
+                repo,
+                hook: changes.hook,
+                reviewed: changes.reviewed,
+                landed: changes.landed,
+            })
+            .collect();
+        let hook = repos[0]
+            .hook
+            .clone()
+            .filter(|h| repos.iter().all(|r| r.hook.as_deref() == Some(h.as_str())));
+        Some(HookChanges {
+            hook,
+            files: repos.iter().flat_map(|r| r.files.clone()).collect(),
+            reviewed: String::new(),
+            landed: String::new(),
+            repos,
+        })
+    }
+
+    /// The commits a file's lines are read between: its repo's with several repos, else `reviewed` and `landed`.
+    pub fn range_of(&self, file: &str) -> (&str, &str) {
+        match self
+            .repos
+            .iter()
+            .find(|r| r.files.iter().any(|f| f == file))
+        {
+            Some(r) => (&r.reviewed, &r.landed),
+            None => (&self.reviewed, &self.landed),
+        }
+    }
+
     /// "Your pre-commit hook changed 2 files"; "A hook changed 1 file" when git didn't say which.
     pub fn sentence(&self) -> String {
         let files = match self.files.len() {
@@ -224,16 +291,56 @@ pub enum MergeOutcome {
     },
     /// The user stopped the Merge check: nothing was merged (Q475).
     CheckStopped,
+    /// [`Git::land`] found the target no longer where [`Git::prepare`] left it (someone moved it, or checked it out,
+    /// in between): nothing moved. Preparing again takes the new target in.
+    TargetMoved {
+        message: String,
+    },
+}
+
+/// A merge [`Git::prepare`] made ready: the squash commit, waiting for [`Git::land`] to move the target to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedMerge {
+    /// The squash commit, on top of `onto`.
+    pub commit: String,
+    /// The target's commit when it was prepared: `land` moves the target only from there.
+    pub onto: String,
+    pub brought_in: bool,
+    pub checked: bool,
+    pub fetch_failed: Option<FetchFailure>,
+    pub hook_changed: Option<HookChanges>,
+    /// The user's checkout of the target, found clean while preparing; `None` when the target isn't checked out
+    /// anywhere (only its ref moves).
+    pub checkout: Option<PathBuf>,
+}
+
+/// What [`Git::prepare`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prepared {
+    Ready(PreparedMerge),
+    /// Refused, conflicted, or the Merge check failed or was stopped: nothing moved (never [`MergeOutcome::Merged`]).
+    Refused(MergeOutcome),
 }
 
 impl Git {
-    /// Runs a Local merge (steps 1–4 above).
+    /// Runs a Local merge of one repo: [`Self::prepare`], then [`Self::land`].
     pub async fn local_merge(&self, m: &MergeRequest) -> Result<MergeOutcome, GitError> {
+        match self.prepare(m).await? {
+            Prepared::Ready(prepared) => self.land(m, &prepared).await,
+            Prepared::Refused(outcome) => Ok(outcome),
+        }
+    }
+
+    /// Steps 1–5 above: every refusal, the update of the ticket's branch, the squash commit in the scratch worktree
+    /// (with the user's hooks) and the Merge check when `m.check` is set and due. Nothing outside the ticket's own
+    /// branch and Otaq's scratch worktree moves.
+    pub async fn prepare(&self, m: &MergeRequest) -> Result<Prepared, GitError> {
+        let refused = |outcome| Ok(Prepared::Refused(outcome));
         // 1. Uncommitted files in the ticket's worktree.
         if let Some(worktree) = m.worktree.as_deref().filter(|w| w.is_dir()) {
             let files = self.uncommitted_files(worktree).await?;
             if !files.is_empty() {
-                return Ok(MergeOutcome::RefusedUncommitted {
+                return refused(MergeOutcome::RefusedUncommitted {
                     message: uncommitted_files_message(&m.key, files.len()),
                     files,
                 });
@@ -242,14 +349,11 @@ impl Git {
 
         // 2. The target: its checkout must be clean, and a base branch is brought up to date.
         let target_ref = format!("refs/heads/{}", m.target);
-        let checkout = self
-            .checkout_of(&m.repo, &target_ref)
-            .await?
-            .filter(|folder| !same_folder(folder, &m.scratch));
+        let checkout = self.target_checkout(m).await?;
         if let Some(folder) = &checkout
             && self.has_uncommitted_changes(folder).await?
         {
-            return Ok(MergeOutcome::RefusedDirtyCheckout {
+            return refused(MergeOutcome::RefusedDirtyCheckout {
                 message: dirty_checkout_message(&m.project_name, &m.target),
             });
         }
@@ -262,10 +366,10 @@ impl Git {
                 }
                 BaseSync::FetchFailed(failure) => return Err(failure.error()),
                 BaseSync::Diverged { message } => {
-                    return Ok(MergeOutcome::RefusedDiverged { message });
+                    return refused(MergeOutcome::RefusedDiverged { message });
                 }
                 BaseSync::CheckoutDirty { .. } => {
-                    return Ok(MergeOutcome::RefusedDirtyCheckout {
+                    return refused(MergeOutcome::RefusedDirtyCheckout {
                         message: dirty_checkout_message(&m.project_name, &m.target),
                     });
                 }
@@ -302,10 +406,10 @@ impl Git {
         };
         self.ensure_scratch(&m.repo, &m.scratch, &onto).await?;
         if let Some(files) = self.update_branch(m, &onto).await? {
-            return Ok(MergeOutcome::Conflict { files });
+            return refused(MergeOutcome::Conflict { files });
         }
 
-        // 4. Squash-merge in the scratch worktree, then move the target.
+        // 4. Squash-merge in the scratch worktree.
         let scratch = m.scratch.as_path();
         self.step(GitStep::PrepareScratch);
         self.run(
@@ -373,41 +477,90 @@ impl Git {
             files: changed.into_iter().map(|f| f.path).collect(),
             reviewed: squashed.clone(),
             landed: commit.clone(),
+            repos: Vec::new(),
         });
 
-        // 5. The Merge check on the merged result, before anything moves (d0120).
-        let checked = match &m.check {
-            Some(check) if brought_in || m.recheck => {
-                self.step(GitStep::MergeCheck);
-                let ran = (check.0)(m.scratch.clone()).await;
-                // Cleaned whatever happened: the seeded build and anything the command wrote go.
-                let at = match &ran {
-                    Ok(CheckRun::Passed) => commit.as_str(),
-                    _ => onto.as_str(),
-                };
-                let _ = self.run(scratch, &["reset", "--quiet", "--hard", at]).await;
-                let _ = self.run(scratch, &["clean", "--quiet", "-fdx"]).await;
-                match ran? {
-                    CheckRun::Passed => true,
-                    CheckRun::Failed { exit, output } => {
-                        return Ok(MergeOutcome::CheckFailed { exit, output });
-                    }
-                    CheckRun::Stopped => return Ok(MergeOutcome::CheckStopped),
-                }
-            }
-            _ => false,
+        let mut prepared = PreparedMerge {
+            commit,
+            onto,
+            brought_in,
+            checked: false,
+            fetch_failed,
+            hook_changed,
+            checkout,
         };
 
-        // 6. Move the target. A Stop that came after the last command (during the Merge check's end) still counts;
-        // once the target moves, nothing can be stopped.
+        // 5. The Merge check on the merged result, before anything moves (d0120).
+        if let Some(outcome) = self
+            .check_prepared(m, &mut prepared, brought_in || m.recheck)
+            .await?
+        {
+            return refused(outcome);
+        }
+        Ok(Prepared::Ready(prepared))
+    }
+
+    /// Step 5 on its own: `m.check`, when set and `due`, on the prepared commit in the scratch worktree, which is
+    /// cleaned afterwards whatever happened (left at the prepared commit when it passed, else at `onto`). `Some` when
+    /// it failed or was stopped: nothing may land then. A ticket with several repos runs it once every repo is
+    /// prepared, so each check sees the others' prepared commits (tuq 137).
+    pub async fn check_prepared(
+        &self,
+        m: &MergeRequest,
+        prepared: &mut PreparedMerge,
+        due: bool,
+    ) -> Result<Option<MergeOutcome>, GitError> {
+        let Some(check) = m.check.as_ref().filter(|_| due) else {
+            return Ok(None);
+        };
+        let scratch = m.scratch.as_path();
+        self.step(GitStep::MergeCheck);
+        let ran = (check.0)(m.scratch.clone()).await;
+        // Cleaned whatever happened: the seeded build and anything the command wrote go.
+        let at = match &ran {
+            Ok(CheckRun::Passed) => prepared.commit.as_str(),
+            _ => prepared.onto.as_str(),
+        };
+        let _ = self.run(scratch, &["reset", "--quiet", "--hard", at]).await;
+        let _ = self.run(scratch, &["clean", "--quiet", "-fdx"]).await;
+        match ran? {
+            CheckRun::Passed => {
+                prepared.checked = true;
+                Ok(None)
+            }
+            CheckRun::Failed { exit, output } => {
+                Ok(Some(MergeOutcome::CheckFailed { exit, output }))
+            }
+            CheckRun::Stopped => Ok(Some(MergeOutcome::CheckStopped)),
+        }
+    }
+
+    /// Step 6: moves the target to the prepared commit, and only that: no hook that can refuse it, no check, no
+    /// squash, no network.
+    /// - Checked out in the user's folder when prepared: `merge --ff-only` there, once [`Self::would_land`] finds it
+    ///   still clean and at `onto`. git then runs their post-merge hook, which only reports: the target has moved.
+    /// - Checked out nowhere: `update-ref <target> <commit> <onto>`, which git refuses if the target moved.
+    ///
+    /// Anything else is [`MergeOutcome::TargetMoved`] or [`MergeOutcome::RefusedDirtyCheckout`], nothing moved.
+    pub async fn land(
+        &self,
+        m: &MergeRequest,
+        prepared: &PreparedMerge,
+    ) -> Result<MergeOutcome, GitError> {
+        // A Stop that came after the last command (during the Merge check's end) still counts; once the target
+        // moves, nothing can be stopped.
         if let Err(stopped) = self.step_unstoppable(GitStep::MoveTarget) {
             let _ = self
-                .run(scratch, &["reset", "--quiet", "--hard", &onto])
+                .run(&m.scratch, &["reset", "--quiet", "--hard", &prepared.onto])
                 .await;
             return Err(stopped);
         }
+        if let Some(refused) = self.would_land(m, prepared).await? {
+            return Ok(refused);
+        }
+        let commit = prepared.commit.clone();
         let mut post_merge = None;
-        match &checkout {
+        match &prepared.checkout {
             Some(folder) => {
                 let (moved, hooks) = self
                     .run_with_hooks(folder, &["merge", "--quiet", "--ff-only", &commit], &[])
@@ -425,19 +578,104 @@ impl Git {
                     .map(|run| Box::new(PostMergeHook::of(run)));
             }
             None => {
-                self.run(&m.repo, &["update-ref", &target_ref, &commit, &onto])
-                    .await?;
+                let target_ref = format!("refs/heads/{}", m.target);
+                let moved = self
+                    .run(
+                        &m.repo,
+                        &["update-ref", &target_ref, &commit, &prepared.onto],
+                    )
+                    .await;
+                if let Err(e) = moved {
+                    // It moved between the look and the update: git left it where it was.
+                    let now = self.resolve(&m.repo, &target_ref).await?;
+                    if now.as_deref() != Some(prepared.onto.as_str()) {
+                        return Ok(MergeOutcome::TargetMoved {
+                            message: target_moved_message(&m.project_name, &m.target),
+                        });
+                    }
+                    return Err(e);
+                }
             }
         }
         Ok(MergeOutcome::Merged {
             commit,
-            onto,
-            brought_in,
-            checked,
-            fetch_failed,
-            hook_changed,
+            onto: prepared.onto.clone(),
+            brought_in: prepared.brought_in,
+            checked: prepared.checked,
+            fetch_failed: prepared.fetch_failed.clone(),
+            hook_changed: prepared.hook_changed.clone(),
             post_merge,
         })
+    }
+
+    /// Whether [`Self::land`] would move the target now, read only: `None` when the target is still at `onto` and
+    /// checked out where `prepare` found it (nowhere, or in a folder still clean with nothing untracked in the
+    /// fast-forward's way), else the refusal `land` gives. A ticket with several repos asks it of every repo before
+    /// landing any.
+    pub async fn would_land(
+        &self,
+        m: &MergeRequest,
+        prepared: &PreparedMerge,
+    ) -> Result<Option<MergeOutcome>, GitError> {
+        let target_ref = format!("refs/heads/{}", m.target);
+        let moved = || {
+            Some(MergeOutcome::TargetMoved {
+                message: target_moved_message(&m.project_name, &m.target),
+            })
+        };
+        if self.resolve(&m.repo, &target_ref).await?.as_deref() != Some(prepared.onto.as_str()) {
+            return Ok(moved());
+        }
+        let now = self.target_checkout(m).await?;
+        let Some(folder) = now else {
+            return Ok(prepared.checkout.is_some().then(moved).flatten());
+        };
+        if !prepared
+            .checkout
+            .as_deref()
+            .is_some_and(|then| same_folder(then, &folder))
+        {
+            return Ok(moved());
+        }
+        let dirty = || {
+            Some(MergeOutcome::RefusedDirtyCheckout {
+                message: dirty_checkout_message(&m.project_name, &m.target),
+            })
+        };
+        if self.has_uncommitted_changes(&folder).await? {
+            return Ok(dirty());
+        }
+        // A dry run of the fast-forward's checkout: an untracked file it would overwrite refuses it.
+        let probe = ["read-tree", "-n", "-m", "-u", "HEAD", &prepared.commit];
+        match self.run_with_code(&folder, &probe).await? {
+            (0, _) => Ok(None),
+            _ => Ok(dirty()),
+        }
+    }
+
+    /// The user's folder that has the target checked out, if any (Otaq's scratch worktree never counts).
+    async fn target_checkout(&self, m: &MergeRequest) -> Result<Option<PathBuf>, GitError> {
+        let target_ref = format!("refs/heads/{}", m.target);
+        Ok(self
+            .checkout_of(&m.repo, &target_ref)
+            .await?
+            .filter(|folder| !same_folder(folder, &m.scratch)))
+    }
+
+    /// Places a scratch worktree of `repo` at `scratch`, detached at `at` and clean: an unchanged repo's place in
+    /// the scratch room of a ticket with several repos (tuq 137). Every repo is placed before any is prepared, so a
+    /// home's worktree exists before the repos inside it.
+    pub async fn place_scratch(
+        &self,
+        repo: &Path,
+        scratch: &Path,
+        at: &str,
+    ) -> Result<(), GitError> {
+        self.ensure_scratch(repo, scratch, at).await?;
+        self.run(scratch, &["checkout", "--quiet", "--force", "--detach", at])
+            .await?;
+        self.run(scratch, &["clean", "--quiet", "-fdx"]).await?;
+        Ok(())
     }
 
     /// Whether `ancestor` is an ancestor of (or is) `of`.
@@ -583,6 +821,11 @@ pub fn uncommitted_files_message(key: &str, count: usize) -> String {
 /// "shop-web has uncommitted changes on main. Clean up and retry." (GIT-03).
 pub fn dirty_checkout_message(project: &str, branch: &str) -> String {
     format!("{project} has uncommitted changes on {branch}. Clean up and retry.")
+}
+
+/// "main moved in shop-web while it was merging. Retry." ([`MergeOutcome::TargetMoved`]).
+pub fn target_moved_message(project: &str, branch: &str) -> String {
+    format!("{branch} moved in {project} while it was merging. Retry.")
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {

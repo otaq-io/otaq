@@ -36,6 +36,7 @@ pub mod merge_into;
 pub mod park;
 pub mod pr_state;
 pub mod resume;
+mod several;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -131,9 +132,14 @@ pub enum LocalMergeOutcome {
     /// Done · Merged into `target`; `started` are the waiting tickets the scheduler started after it.
     Merged {
         ticket: Box<Ticket>,
+        /// One repo's target. With several repos it is empty, and `repos` names every repo that landed.
         target: String,
-        /// The squash commit on the target.
+        /// The squash commit on the target; empty with several repos (each is in `repos`).
         commit: String,
+        /// A ticket with several repos (tuq 136): every repo that landed, each with its target and squash commit, in
+        /// the room's order; empty for one repo.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repos: Vec<MergedRepo>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         started: Vec<TicketKey>,
         /// A hook changed the squash commit's files and it landed as the hook left it: "Your pre-commit hook changed
@@ -162,6 +168,10 @@ pub enum LocalMergeOutcome {
         /// The end of what the check printed, for the dialog; the whole output stays attached to the comment.
         #[serde(default)]
         output: String,
+        /// The repo whose check failed, when the ticket has several (tuq 137): the dialog, the comment and History
+        /// name it, and the dialog points at its worktree. `None` for one repo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
     },
     /// The user stopped the Merge check (Q475): nothing was merged and the ticket stays where it was.
     CheckStopped { target: String },
@@ -172,8 +182,20 @@ pub enum LocalMergeOutcome {
     /// back.
     Changed { check: ApproveCheck },
     /// git doesn't know the user's name and email, so it can't make the merge's commits: nothing was done. `has` is
-    /// what git has so far, to fill in; the user sets them and merges again.
-    NeedsIdentity { has: crate::git::Identity },
+    /// what git has so far, to fill in; the user sets them and merges again. With several repos, `repo` names the
+    /// repo where git has none (each repo's own config may set them); `None` for one repo.
+    NeedsIdentity {
+        has: crate::git::Identity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+    },
+    /// A ticket with several repos changed none of them (tuq 136): nothing landed anywhere, and the ticket ended as
+    /// Done · nothing to merge, as the Approve menu's Done ends it; `started` are the waiting tickets that started.
+    NothingToMerge {
+        ticket: Box<Ticket>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        started: Vec<TicketKey>,
+    },
     /// A project's git hook refused a step: nothing was merged and main, the branch and the worktree are as they were.
     /// The refusal is on the ticket, which stays where it was (the card's Needs you, the sheet's output, History),
     /// whether the user's click or the automatic delivery merged; `message` is "pre-commit hook refused the merge".
@@ -183,6 +205,29 @@ pub enum LocalMergeOutcome {
         step: Option<crate::git::GitStep>,
         message: String,
     },
+    /// Everything was prepared, but a target moved (or its checkout changed) before it could land, and nothing had
+    /// landed yet: nothing was merged, the ticket stays where it was, and merging again prepares the new target in.
+    /// "main moved in shop-web while it was merging. Retry."
+    TargetMoved { message: String },
+    /// Rare, with several repos (tuq 136): every changed repo was prepared and `landed` landed, but `left` didn't (a
+    /// target moved between preparing and landing). The landed repos stay landed; the ticket stays where it was with
+    /// Needs you and `message`, and Retry prepares and lands only `left`.
+    PartlyLanded {
+        landed: Vec<String>,
+        left: Vec<String>,
+        message: String,
+    },
+}
+
+/// One repo a several-repo ticket's Local merge landed ([`LocalMergeOutcome::Merged::repos`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergedRepo {
+    /// The repo's name: `frontend`.
+    pub repo: String,
+    /// The branch it landed on: `develop`.
+    pub target: String,
+    /// Its squash commit there.
+    pub commit: String,
 }
 
 /// Runs review actions. Cheap to clone.
@@ -306,7 +351,7 @@ impl Review {
         }
         if moved.start_check {
             // As a submit into an agent check: the round opens on the reviewed head, then its checker starts.
-            let head = board.submit_head(&ticket).await?;
+            let head = board.submit_heads(&ticket).await?;
             board.record_pass_runs(&ticket, &moved).await?;
             let into = Transition {
                 to: moved.status,
@@ -380,6 +425,71 @@ impl Review {
             _ => {}
         }
         Ok(outcome)
+    }
+
+    /// **A home without a remote in a PR delivery** (tuq 134, 136): on the user's confirm of Approve & open PR (or an
+    /// automatic Delivery's), before anything is pushed, the changed home that has no remote is merged locally through
+    /// the local merge's own path (prepare, merge check, land; [`several`]), with `message` (the PR's title and
+    /// description) as its squash message. `None` when there is none to merge (a one-repo ticket, a home with a
+    /// remote, or one merged already with nothing new since). A home that landed and got new commits afterwards (a
+    /// rework after Push to PR) is merged again: its new commits land, never dropped (134). A conflict or a failed
+    /// merge check goes to the agent, as a local merge's does;
+    /// any refusal lands nothing.
+    pub async fn merge_without_remote(
+        &self,
+        key: &str,
+        message: &str,
+        actor: &Actor,
+    ) -> Result<Option<LocalMergeOutcome>, BoardError> {
+        let inner = &self.inner;
+        let board = &inner.board;
+        let ticket = board.ticket(key).await?;
+        let Some(repos) = board.delivered_repos(&ticket).await? else {
+            return Ok(None);
+        };
+        let only: Vec<String> = repos
+            .iter()
+            .filter(|r| r.to_merge_locally())
+            .map(|r| r.row.repo_id.clone())
+            .collect();
+        if only.is_empty() {
+            return Ok(None);
+        }
+        let merged = {
+            let _one_at_a_time = inner.merging.lock().await;
+            let project = board.project(ticket.key.project.as_str()).await?;
+            let room = crate::repos::room::ticket_room(
+                board.store().pool(),
+                &inner.data,
+                &project,
+                &ticket.id,
+                &ticket.key.to_string(),
+            )
+            .await?;
+            match self
+                .merge_repos(&ticket, &project, &room, message, Some(&only), actor)
+                .await
+            {
+                Err(BoardError::Git(e)) if e.is_stopped() => {
+                    let target = board.merge_target(&ticket).await?.target;
+                    Ok(LocalMergeOutcome::Stopped { target }.into())
+                }
+                merged => merged,
+            }
+        };
+        let Merge { outcome, failed } = merged?;
+        match (&outcome, failed) {
+            (LocalMergeOutcome::Conflict { target, .. }, _) => {
+                let ticket = board.ticket(key).await?;
+                self.delivery_conflict(&ticket, target, actor).await?;
+            }
+            (_, Some(failed)) => {
+                let ticket = board.ticket(key).await?;
+                self.delivery_check_failed(&ticket, &failed, actor).await?;
+            }
+            _ => {}
+        }
+        Ok(Some(outcome))
     }
 
     /// Stops the Merge check `key`'s Local merge runs now (Q475): nothing is merged and the ticket stays where it
@@ -456,7 +566,27 @@ impl Review {
         }
         let target = board.merge_target(&ticket).await?;
         let project = board.project(ticket.key.project.as_str()).await?;
-        let repo = PathBuf::from(&project.repo_path);
+        // Several repos: every changed one is prepared before any target moves (tuq 136).
+        let room = crate::repos::room::ticket_room(
+            board.store().pool(),
+            &inner.data,
+            &project,
+            &ticket.id,
+            &ticket.key.to_string(),
+        )
+        .await?;
+        if room.repos.len() > 1 {
+            return self
+                .merge_repos(&ticket, &project, &room, message, None, actor)
+                .await;
+        }
+        // One repo: its room's, with that repo's own settings (137) and warm stock, whichever of the project's repos it is.
+        let in_repo = room
+            .repos
+            .first()
+            .and_then(|r| project.for_repo(&r.repo.id))
+            .unwrap_or_else(|| project.clone());
+        let repo = PathBuf::from(&in_repo.one_repo().path);
         let repo_name = repo
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -475,9 +605,11 @@ impl Review {
         // way with "Author identity unknown", so they are asked for first, in plain words.
         if let Some(has) = git.missing_identity(&repo).await? {
             tracing::warn!(ticket = %ticket.key, "not merged: git has no name and email for commits");
-            return Ok(LocalMergeOutcome::NeedsIdentity { has }.into());
+            return Ok(LocalMergeOutcome::NeedsIdentity { has, repo: None }.into());
         }
-        let settings = board.project_settings(&project.key).await?;
+        let settings = board
+            .settings_in_repo(&project.key, &in_repo.one_repo().id)
+            .await?;
         let command = settings.merge_check().map(str::to_owned);
         let check = command.as_deref().map(|command| {
             merge_check::merge_check(
@@ -485,10 +617,11 @@ impl Review {
                 &inner.data,
                 inner.ticket_env.seeder(),
                 git,
-                &project,
+                &in_repo,
                 &settings,
                 &ticket,
                 command,
+                true,
             )
         });
         let recheck = board.merge_check_due(&ticket.id).await?;
@@ -500,11 +633,7 @@ impl Review {
             project_name: project.name.clone(),
             key: ticket.key.to_string(),
             branch: target.branch.clone(),
-            worktree: ticket
-                .work
-                .as_ref()
-                .and_then(|w| w.worktree.as_ref())
-                .map(PathBuf::from),
+            worktree: ticket.worktree().map(PathBuf::from),
             target: target.target.clone(),
             sync_target: true,
             goes_on_without_remote: board.goes_on_without_remote(&ticket).await?,
@@ -596,6 +725,7 @@ impl Review {
                     ticket: Box::new(merged),
                     target: target.target,
                     commit,
+                    repos: Vec::new(),
                     started,
                     hook_changed,
                 }
@@ -642,6 +772,7 @@ impl Review {
                 let command = command.unwrap_or_default();
                 let tail = merge_check::output_tail(&output);
                 failed = Some(CheckFailure {
+                    repo: None,
                     target: target.target.clone(),
                     command: command.clone(),
                     exit,
@@ -652,11 +783,13 @@ impl Review {
                     command,
                     exit,
                     output: tail,
+                    repo: None,
                 }
             }
             MergeOutcome::CheckStopped => LocalMergeOutcome::CheckStopped {
                 target: target.target,
             },
+            MergeOutcome::TargetMoved { message } => LocalMergeOutcome::TargetMoved { message },
         };
         Ok(Merge { outcome, failed })
     }
@@ -712,8 +845,12 @@ impl Review {
                 .record_send_back(ticket, *hand_over, to, skill, actor)
                 .await
                 .map(|sent| sent.told),
-            Return::Fix { target, hand_over } => board
-                .record_conflict_fix(ticket, target, *hand_over, to, skill, actor)
+            Return::Fix {
+                target,
+                repo,
+                hand_over,
+            } => board
+                .record_conflict_fix(ticket, target, *repo, *hand_over, to, skill, actor)
                 .await
                 .map(|()| None),
             Return::PrComments { hand_over } => board
@@ -866,6 +1003,8 @@ impl From<LocalMergeOutcome> for Merge {
 
 /// A failed Merge check (d0120): the file holding its output.
 pub(crate) struct CheckFailure {
+    /// The repo whose check failed, when the ticket has several (tuq 137): named in the comment.
+    pub(crate) repo: Option<String>,
     pub(crate) target: String,
     pub(crate) command: String,
     pub(crate) exit: Option<i32>,
@@ -879,6 +1018,8 @@ enum Return<'a> {
     /// A Delivery's conflict (FLW-17), or its failed Merge check with the comment to post (d0120).
     Fix {
         target: &'a str,
+        /// The repo it happened in, for a ticket with several (tuq 137).
+        repo: Option<&'a str>,
         hand_over: Option<&'a HandOver>,
     },
     /// Send back with PR comments (FLW-16): the agent reads them with `otaq review feedback`.

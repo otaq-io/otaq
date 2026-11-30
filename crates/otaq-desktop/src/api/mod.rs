@@ -104,6 +104,8 @@ pub use report::OpenReports;
 #[cfg(test)]
 pub use report::export_types as export_report_types;
 #[cfg(test)]
+pub use repos_guide::export_types as export_repos_guide_types;
+#[cfg(test)]
 pub use review::{
     Available as ReviewAvailable, ChangeParams as DecisionChangeParams,
     ChangeViewParams as DecisionChangeViewParams, MergeIntoParams, MergeParams as LocalMergeParams,
@@ -113,8 +115,8 @@ pub use review::{
 pub use run::{
     CommandOpenParams as RunCommandOpenParams, CommandOpened as RunCommandOpened,
     CommandParams as RunCommandParams, OpenParams as RunOpenParams, Params as RunParams,
-    SaveParams as RunCommandSaveParams, ShellTabParams, Started as RunStarted,
-    SuggestionParams as RunCommandSuggestionParams,
+    RepoParams as RunCommandRepoParams, SaveParams as RunCommandSaveParams, ShellTabParams,
+    Started as RunStarted, SuggestionParams as RunCommandSuggestionParams,
 };
 #[cfg(test)]
 pub use sections::NoteRequest as CreateFromNoteParams;
@@ -209,6 +211,7 @@ areas! {
     board,
     settings,
     project_settings,
+    repos_guide,
     drawer,
     onboarding,
     tools,

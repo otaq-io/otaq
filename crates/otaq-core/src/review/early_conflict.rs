@@ -33,23 +33,24 @@ impl Review {
             if !waits_in_review(&ticket) {
                 continue;
             }
-            let Ok(merge) = board.merge_target(&ticket).await else {
+            // The ticket's branch in that repo (with several repos, each merges into its own repo's target).
+            let Some(merge) = in_repo(board, &ticket, repo).await else {
                 continue;
             };
             if merge.target != target {
                 continue;
             }
-            self.test_merge(&ticket, repo, target, &merge.branch)
+            self.test_merge(&ticket, repo, target, &merge.branch, &merge.folder)
                 .await?;
         }
         Ok(())
     }
 
     /// The hand-backs a pause held (d0127), on the project's Resume: each ticket still waiting in Review with the
-    /// test merge's flag is tested again; one that still conflicts goes back to its agent, a clean one loses the flag.
+    /// test merge's flag is tested again, in each of its repos; one that still conflicts goes back to its agent, a
+    /// clean one loses the flag.
     pub async fn hand_back_held(&self, project: &str) -> Result<(), BoardError> {
         let board = &self.inner.board;
-        let repo = PathBuf::from(board.project(project).await?.repo_path);
         for ticket in board.tickets(project).await? {
             if !waits_in_review(&ticket)
                 || board
@@ -59,32 +60,56 @@ impl Review {
             {
                 continue;
             }
-            let Ok(merge) = board.merge_target(&ticket).await else {
+            let Ok(targets) = board.merge_targets(&ticket).await else {
                 continue;
             };
-            self.test_merge(&ticket, &repo, &merge.target, &merge.branch)
-                .await?;
+            for t in targets {
+                let repo = PathBuf::from(&t.path);
+                let Some(merge) = in_repo(board, &ticket, &repo).await else {
+                    continue;
+                };
+                self.test_merge(&ticket, &repo, &merge.target, &merge.branch, &merge.folder)
+                    .await?;
+                // A conflict found in one repo stays: the others aren't tested over it.
+                if board
+                    .conflict(&ticket.id)
+                    .await?
+                    .is_some_and(|c| c.reason == ConflictReason::TestMerge)
+                {
+                    break;
+                }
+            }
         }
         Ok(())
     }
 
     /// One ticket's test merge of `branch` into `target`: the flag set or cleared, and a conflict handed back when
     /// [`Self::hands_back`] says so. A hand-back that fails is logged; the other tickets go on.
+    /// `folder` is where the repo sits in a several-repo ticket's room (`frontend`): its files are named from the
+    /// room's root, and a clean test merge clears only a conflict in that repo. Empty for one repo.
     async fn test_merge(
         &self,
         ticket: &Ticket,
         repo: &Path,
         target: &str,
         branch: &str,
+        folder: &str,
     ) -> Result<(), BoardError> {
         let board = &self.inner.board;
         let Some(files) = board.git()?.test_merge(repo, target, branch).await? else {
             if board.conflict(&ticket.id).await?.is_some_and(|c| {
                 matches!(c.reason, ConflictReason::Merge | ConflictReason::TestMerge)
+                    && (folder.is_empty()
+                        || (c.target == target
+                            && c.files.iter().all(|f| f.starts_with(&format!("{folder}/")))))
             }) {
                 board.clear_conflict(&ticket.id).await?;
             }
             return Ok(());
+        };
+        let files: Vec<String> = match folder {
+            "" => files,
+            folder => files.into_iter().map(|f| format!("{folder}/{f}")).collect(),
         };
         board
             .set_conflict(
@@ -101,7 +126,7 @@ impl Review {
         tracing::info!(ticket = %ticket.key, target, hands_back, "conflicts with the merged branch");
         if hands_back
             && let Err(e) = self
-                .hand_back(ticket, target, None, &Actor::current_user())
+                .hand_back(ticket, target, None, None, &Actor::current_user())
                 .await
         {
             tracing::warn!(ticket = %ticket.key, error = %e, "can't hand the conflict to the agent");
@@ -127,6 +152,48 @@ impl Review {
             _ => false,
         })
     }
+}
+
+/// Where `ticket` merges in the repo at `repo` (the user's checkout): its branch and target there, and where the repo
+/// sits in its room (empty for one repo, or the home at the root). `None` when it has no branch there.
+async fn in_repo(board: &crate::board::Board, ticket: &Ticket, repo: &Path) -> Option<InRepo> {
+    let targets = board.merge_targets(ticket).await.ok()?;
+    let found = targets
+        .into_iter()
+        .find(|t| same_folder(Path::new(&t.path), repo))?;
+    let folder = match (ticket.repos.len() > 1, ticket.room_root()) {
+        (true, Some(root)) => ticket
+            .repos
+            .iter()
+            .find(|r| r.repo == found.repo_id)
+            .and_then(|r| r.worktree.as_deref())
+            .and_then(|wt| {
+                Path::new(wt)
+                    .strip_prefix(&root)
+                    .ok()
+                    .map(Path::to_path_buf)
+            })
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    Some(InRepo {
+        branch: found.branch,
+        target: found.target,
+        folder,
+    })
+}
+
+struct InRepo {
+    branch: String,
+    target: String,
+    folder: String,
+}
+
+/// The same folder, however it is written (a trailing separator, a symlinked temp folder).
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Waiting in a human check or in its Delivery stage: what the test merge checks.

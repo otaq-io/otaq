@@ -543,6 +543,12 @@ pub(crate) fn ticket_chip(item: &NeedsYouItem, target: Target) -> Option<Chip> {
             {
                 (IconName::Hand, Tone::Attn, "sign in".to_owned())
             }
+            // Its tool stopped at its own folder-trust prompt (decision 142).
+            Status::NeedsYou | Status::CheckerNeedsYou
+                if otaq_core::signals::sign_in_screen::is_trust_prompt(&item.reason) =>
+            {
+                (IconName::Hand, Tone::Attn, "trust the folder".to_owned())
+            }
             Status::NeedsYou | Status::CheckerNeedsYou => {
                 (IconName::Hand, Tone::Attn, "allow a command".to_owned())
             }
@@ -969,6 +975,25 @@ mod tests {
         let chip = ticket_chip(&sign_in, item(sign_in.clone()).target()).unwrap();
         assert_eq!(chip.reason, "sign in");
         assert_eq!(chip.tone, Tone::Attn);
+        // Decision 142: one at its tool's own folder-trust prompt reads "trust the folder".
+        let trust = ticket(
+            "SHOP-24",
+            "Order email",
+            Status::NeedsYou,
+            "Claude Code needs you to trust this folder",
+        );
+        let chip = ticket_chip(&trust, item(trust.clone()).target()).unwrap();
+        assert_eq!(chip.reason, "trust the folder");
+        assert_eq!(chip.tone, Tone::Attn);
+        // The same for a checker (its line is the prompt itself, as an agent's).
+        let mut checker_trust = trust.clone();
+        checker_trust.status = Status::CheckerNeedsYou;
+        let chip = ticket_chip(&checker_trust, item(checker_trust.clone()).target()).unwrap();
+        assert_eq!(chip.reason, "trust the folder");
+        let mut checker_sign_in = sign_in.clone();
+        checker_sign_in.status = Status::CheckerNeedsYou;
+        let chip = ticket_chip(&checker_sign_in, item(checker_sign_in.clone()).target()).unwrap();
+        assert_eq!(chip.reason, "sign in");
 
         let short = ticket(
             "SHOP-22",

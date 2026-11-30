@@ -108,10 +108,9 @@ async fn resume_continues_the_stored_conversation_in_a_new_session() {
         .ticket("SHOP-1")
         .await
         .unwrap()
-        .work
+        .worktree()
         .unwrap()
-        .worktree
-        .unwrap();
+        .to_owned();
 
     let t = w.review.resume("SHOP-1", &me()).await.unwrap();
     assert_eq!(t.status, Status::Working);
@@ -130,7 +129,7 @@ async fn resume_continues_the_stored_conversation_in_a_new_session() {
     let out = w.wait_for_output(&resumed.id, "ARGS").await;
     assert!(out.contains(&format!("--resume {conversation}")), "{out}");
     let t = w.board.ticket("SHOP-1").await.unwrap();
-    assert_eq!(t.work.unwrap().worktree.unwrap(), worktree, "same worktree");
+    assert_eq!(t.worktree().unwrap().to_owned(), worktree, "same worktree");
     assert!(!t.flags.resuming_conversation, "the start ran");
     assert_eq!(events(&w, "SHOP-1", EventKind::Resumed).await.len(), 1);
 

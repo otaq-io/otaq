@@ -10,7 +10,9 @@
 //! work (the data folder variable, `OTAQ_TICKET`, the role variables, `PORT`, `TERM`, `COLORTERM`,
 //! `COLORFGBG` (the theme's kind, d0117), and for setup on Windows the variable carrying the command). The one exception is `PATH`: a `PATH` row replaces
 //! the service's `PATH`, and where Otaq puts its bin folder in front of `PATH` (sessions), it puts it in front
-//! of the row's value instead, so `otaq` still resolves. Names compare as the OS does: ignoring case on Windows.
+//! of the row's value instead, so `otaq` still resolves. Git config entries Otaq gives a session
+//! (`GIT_CONFIG_COUNT` and its `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`, [`git_config_env`]) are added after the
+//! rows' own entries, never in their place. Names compare as the OS does: ignoring case on Windows.
 //!
 //! **When a change applies.** The rows are read at every spawn, setup and git command, never cached: a change
 //! reaches what starts (or resumes) after it. A running session keeps the values it started with; nothing
@@ -62,6 +64,7 @@ pub fn layered(
     inherited_path: Option<&OsStr>,
     os: Os,
 ) -> Vec<(String, String)> {
+    let own = &after_rows_git_config(rows, own, os);
     let rows = substitute(rows, own, os);
     let is_path = |name: &str| same_env_name(name, "PATH", os);
     let row_path = rows.iter().find(|(name, _)| is_path(name));
@@ -160,6 +163,104 @@ fn split(path: &OsStr) -> Vec<PathBuf> {
     } else {
         std::env::split_paths(path).collect()
     }
+}
+
+/// How many git config entries the environment gives (git's `GIT_CONFIG_COUNT`, with `GIT_CONFIG_KEY_<n>` and
+/// `GIT_CONFIG_VALUE_<n>` for each `n` below it): config for every git command a program runs, on top of the user's
+/// files, which stay as they are.
+const GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
+const GIT_CONFIG_KEY: &str = "GIT_CONFIG_KEY_";
+const GIT_CONFIG_VALUE: &str = "GIT_CONFIG_VALUE_";
+
+/// Otaq's own variables that give `entries` to every git command of what it starts, after the `GIT_CONFIG_*` entries
+/// the service's environment already has (they are kept: the count goes up, theirs stay where they are). When the
+/// project's variables set `GIT_CONFIG_COUNT` too, [`layered`] numbers Otaq's after theirs.
+pub fn git_config_env(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+    let inherited = std::env::var(GIT_CONFIG_COUNT).ok();
+    git_config_env_after(inherited.as_deref(), entries)
+}
+
+/// [`git_config_env`] after `inherited`, the service's `GIT_CONFIG_COUNT` (none, or one that isn't a number, is 0).
+pub fn git_config_env_after(
+    inherited: Option<&str>,
+    entries: &[(&str, &str)],
+) -> Vec<(String, String)> {
+    let first = inherited
+        .and_then(|c| c.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut env = vec![(
+        GIT_CONFIG_COUNT.to_owned(),
+        (first + entries.len()).to_string(),
+    )];
+    for (i, (key, value)) in entries.iter().enumerate() {
+        env.push((format!("{GIT_CONFIG_KEY}{}", first + i), (*key).to_owned()));
+        env.push((
+            format!("{GIT_CONFIG_VALUE}{}", first + i),
+            (*value).to_owned(),
+        ));
+    }
+    env
+}
+
+/// `own` with its git config entries ([`git_config_env`]) numbered after the project's when a row sets
+/// `GIT_CONFIG_COUNT`: Otaq's own win over a row of the same name, which would otherwise drop the rows' entries or
+/// leave git a count with entries missing. Unchanged otherwise.
+fn after_rows_git_config(
+    rows: &[(String, String)],
+    own: &[(String, String)],
+    os: Os,
+) -> Vec<(String, String)> {
+    let is_count = |name: &str| same_env_name(name, GIT_CONFIG_COUNT, os);
+    let rows_count = rows
+        .iter()
+        .find(|(name, _)| is_count(name))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok());
+    let (Some(rows_count), Some(own_count)) = (
+        rows_count,
+        own.iter()
+            .find(|(name, _)| is_count(name))
+            .and_then(|(_, value)| value.trim().parse::<usize>().ok()),
+    ) else {
+        return own.to_vec();
+    };
+    // The index of an entry variable, `GIT_CONFIG_KEY_3` → (key, 3).
+    let entry = |name: &str| {
+        let name = if os == Os::Windows {
+            name.to_ascii_uppercase()
+        } else {
+            name.to_owned()
+        };
+        [(GIT_CONFIG_KEY, true), (GIT_CONFIG_VALUE, false)]
+            .iter()
+            .find_map(|(prefix, key)| {
+                Some((*key, name.strip_prefix(prefix)?.parse::<usize>().ok()?))
+            })
+    };
+    let mut indices: Vec<usize> = own
+        .iter()
+        .filter_map(|(name, _)| entry(name).map(|(_, n)| n))
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+    let added = indices.len().min(own_count);
+    let renumbered = |n: usize| {
+        indices
+            .iter()
+            .position(|i| *i == n)
+            .map(|at| rows_count + at)
+    };
+    own.iter()
+        .map(|(name, value)| {
+            if is_count(name) {
+                return (name.clone(), (rows_count + added).to_string());
+            }
+            match entry(name).and_then(|(key, n)| Some((key, renumbered(n)?))) {
+                Some((true, n)) => (format!("{GIT_CONFIG_KEY}{n}"), value.clone()),
+                Some((false, n)) => (format!("{GIT_CONFIG_VALUE}{n}"), value.clone()),
+                None => (name.clone(), value.clone()),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -430,6 +531,80 @@ mod tests {
         assert_eq!(
             layered(&[], &own, Some(OsStr::new(&service)), Os::Linux),
             own
+        );
+    }
+
+    /// Otaq's git config entries come after the ones already given: the service's (the count goes up) and a project's
+    /// (renumbered after its rows), so none of the user's is dropped and git never sees a missing entry.
+    #[test]
+    fn git_config_entries_are_added_after_the_users() {
+        let ours = [("maintenance.auto", "false"), ("gc.auto", "0")];
+        let fresh = git_config_env_after(None, &ours);
+        assert_eq!(
+            fresh,
+            pairs(&[
+                ("GIT_CONFIG_COUNT", "2"),
+                ("GIT_CONFIG_KEY_0", "maintenance.auto"),
+                ("GIT_CONFIG_VALUE_0", "false"),
+                ("GIT_CONFIG_KEY_1", "gc.auto"),
+                ("GIT_CONFIG_VALUE_1", "0"),
+            ])
+        );
+        // The service already gives one entry: ours are the second and third.
+        let after_one = git_config_env_after(Some("1"), &ours);
+        assert_eq!(after_one[0], ("GIT_CONFIG_COUNT".into(), "3".into()));
+        assert_eq!(
+            after_one[1],
+            ("GIT_CONFIG_KEY_1".into(), "maintenance.auto".into())
+        );
+        assert_eq!(git_config_env_after(Some("x"), &ours), fresh);
+
+        // A project's rows give two entries of their own: ours follow them.
+        let rows = pairs(&[
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "Ada"),
+            ("GIT_CONFIG_KEY_1", "core.autocrlf"),
+            ("GIT_CONFIG_VALUE_1", "false"),
+            ("A", "1"),
+        ]);
+        let mut own = pairs(&[("PORT", "4020")]);
+        own.extend(after_one);
+        let env = layered(&rows, &own, None, Os::Linux);
+        let get = |name: &str| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("GIT_CONFIG_COUNT"), Some("4"));
+        assert_eq!(get("GIT_CONFIG_KEY_0"), Some("user.name"));
+        assert_eq!(get("GIT_CONFIG_KEY_1"), Some("core.autocrlf"));
+        assert_eq!(get("GIT_CONFIG_KEY_2"), Some("maintenance.auto"));
+        assert_eq!(get("GIT_CONFIG_VALUE_2"), Some("false"));
+        assert_eq!(get("GIT_CONFIG_KEY_3"), Some("gc.auto"));
+        assert_eq!(get("GIT_CONFIG_VALUE_3"), Some("0"));
+        assert_eq!(get("A"), Some("1"));
+        assert_eq!(get("PORT"), Some("4020"));
+        assert_eq!(
+            env.iter().filter(|(n, _)| n == "GIT_CONFIG_COUNT").count(),
+            1
+        );
+        // Without Otaq's entries, the rows' are as written.
+        assert_eq!(layered(&rows, &[], None, Os::Linux), rows);
+        // Names in any case on Windows.
+        let lower = pairs(&[
+            ("git_config_count", "1"),
+            ("git_config_key_0", "a.b"),
+            ("git_config_value_0", "c"),
+        ]);
+        let env = layered(&lower, &fresh, None, Os::Windows);
+        assert!(
+            env.contains(&("GIT_CONFIG_COUNT".into(), "3".into())),
+            "{env:?}"
+        );
+        assert!(
+            env.contains(&("GIT_CONFIG_KEY_1".into(), "maintenance.auto".into())),
+            "{env:?}"
+        );
+        assert!(
+            env.contains(&("git_config_key_0".into(), "a.b".into())),
+            "{env:?}"
         );
     }
 }

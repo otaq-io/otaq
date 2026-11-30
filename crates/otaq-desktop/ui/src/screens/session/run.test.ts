@@ -14,7 +14,7 @@ import { session } from ".";
 import { afterStart, pressOf, suggestionFor } from "./logic";
 import { ProcessesBody } from "./Processes";
 import { RunCommandBody } from "./RunCommand";
-import { RunTabBody } from "./RunTab";
+import { RunTabBody, RunTabsBody } from "./RunTab";
 import { ShellTabBody } from "./ShellTab";
 
 afterEach(() => {
@@ -65,6 +65,7 @@ const COMMAND: RunCommandView = {
   project: "SHOP",
   title: "What command runs shop-web?",
   intro: "Runs in the ticket’s worktree when you press Run.",
+  repo: null,
   command_placeholder: "e.g. pnpm dev",
   url_label: "Open URL",
   optional: "optional",
@@ -169,6 +170,37 @@ describe("the Run & Shell screen", () => {
     const one = renderToStaticMarkup(createElement(RunTabBody, { ticket: "SHOP-22", view: RUNNING }));
     expect(one).not.toContain("run-app-name");
     expect(one).not.toContain("data-app");
+  });
+
+  it("lists the apps under their repo with several repos, and a repo without any says so (137)", () => {
+    const html = renderToStaticMarkup(
+      createElement(RunTabsBody, {
+        ticket: "SHOP-22",
+        view: {
+          key: "SHOP-22",
+          tabs: [
+            { ...RUNNING, app: "api" },
+            { ...RUNNING, app: "web" },
+          ],
+          groups: [
+            { repo: "shop", home: "home", apps: [], empty: "No apps" },
+            { repo: "backend", home: null, apps: ["api"], empty: null },
+            { repo: "frontend", home: null, apps: ["web"], empty: null },
+          ],
+        },
+      }),
+    );
+    expect(html).toMatch(/run-repo-name">shop<span class="run-repo-home">home<\/span>.*No apps/);
+    expect(html).toMatch(/aria-label="backend".*data-app="api".*aria-label="frontend".*data-app="web"/);
+    // One repo: today's Run, with no repo names.
+    const one = renderToStaticMarkup(
+      createElement(RunTabsBody, {
+        ticket: "SHOP-22",
+        view: { key: "SHOP-22", tabs: [RUNNING], groups: [] },
+      }),
+    );
+    expect(one).not.toContain("run-repo");
+    expect(one).toBe(renderToStaticMarkup(createElement(RunTabBody, { ticket: "SHOP-22", view: RUNNING })));
   });
 
   it("says each state in the line's words: Run when stopped, the reason under the line, the backend's note", () => {

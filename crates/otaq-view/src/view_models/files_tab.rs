@@ -284,6 +284,9 @@ pub struct TreeRow {
     pub branch: Option<String>,
     /// A deleted file, struck through (FIL-05).
     pub struck: bool,
+    /// A repo at the top of a several-repo ticket's tree (D6-3): its home badge and base; `None` for every other row.
+    #[ts(optional = nullable)]
+    pub repo: Option<crate::view_models::ticket_repos::RepoNode>,
 }
 
 /// A ticket's chip on a file of the project Files view: its key in the ticket's colour, the colour of its bar beside
@@ -314,6 +317,7 @@ pub fn tree_rows(key: &TicketKey, entries: &[TreeEntry], depth: u32) -> Vec<Tree
             changed_below: None,
             branch: None,
             struck: false,
+            repo: None,
         })
         .collect()
 }
@@ -354,6 +358,7 @@ pub fn changed_tree(key: &TicketKey, files: &[ChangedEntry]) -> Vec<TreeRow> {
                 changed_below: None,
                 branch: None,
                 struck: false,
+                repo: None,
             });
             walk(key, inner, &format!("{path}/"), depth + 1, rows);
         }
@@ -372,6 +377,7 @@ pub fn changed_tree(key: &TicketKey, files: &[ChangedEntry]) -> Vec<TreeRow> {
                 changed_below: None,
                 branch: None,
                 struck: false,
+                repo: None,
             });
         }
     }
@@ -693,6 +699,9 @@ pub struct ChangesView {
     pub files: Vec<ChangeRow>,
     /// A ticket that split its work: the piece filter and By file · By piece (d0133); `None` otherwise.
     pub pieces: Option<PiecesView>,
+    /// A several-repo ticket: By repo · All files and each changed repo's rows (CH-1, tuq 122); `None` for one repo.
+    #[ts(optional = nullable)]
+    pub repos: Option<crate::view_models::ticket_repos::RepoGroups>,
     /// The left column under the Changed filter.
     pub tree: Vec<TreeRow>,
     pub empty: Option<EmptyView>,
@@ -816,6 +825,7 @@ pub fn changes_view(ticket: &Ticket, changes: &FilesChanges, memory: &ReviewMemo
         side_by_side: memory.side_by_side,
         side_by_side_from: vm::SIDE_BY_SIDE_FROM,
         pieces: pieces_view(&files),
+        repos: None,
         files,
         tree: changed_tree(&source.key, &changes.files),
         empty,

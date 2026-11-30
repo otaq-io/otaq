@@ -21,6 +21,38 @@ use crate::board::settings::same_env_name;
 use crate::skills::found::{self, FoundSkill, Homes, PROJECT, ProjectFolders};
 use crate::tools::Os;
 
+/// A repo's skill (`backend:run-tests`, tuq 135) as the finder lists one: every tool has it, since each is told to
+/// read its file ([`crate::skills::in_repos::follow_prompt`]); its place is its folder in the repo.
+fn repo_skill_found(
+    name: &str,
+    repo: &str,
+    skill: crate::skills::in_repos::RepoSkill,
+    start: &Path,
+) -> FoundSkill {
+    let file = start.join(&skill.file);
+    let path = file
+        .parent()
+        .map_or_else(|| file.clone(), Path::to_path_buf);
+    let folder = path
+        .parent()
+        .map_or_else(|| path.clone(), Path::to_path_buf);
+    FoundSkill {
+        name: name.to_owned(),
+        description: skill.description,
+        otaq: false,
+        places: vec![found::SkillPlace {
+            scope: found::SkillScope::Project,
+            folder,
+            path,
+            real: None,
+            tools: Tool::ALL.to_vec(),
+        }],
+        tools: Tool::ALL.to_vec(),
+        skipped: Vec::new(),
+        repo: Some(repo.to_owned()),
+    }
+}
+
 /// The History note of tuq installed or updated for a ticket ([`crate::tuq::Updated`]).
 const TUQ_UPDATED: &str = "tuq_updated";
 /// The History note of tuq's installer leaving a ticket's stage without its skill ([`crate::tuq::Missing`]).
@@ -29,8 +61,38 @@ const TUQ_MISSING: &str = "tuq_missing";
 impl Board {
     /// Every skill the user already has for `project` plus Otaq's own, read only, each with the tools that have it
     /// for the project's tickets ([`found::list_in`]): its project skills count when committed at the project's base.
+    /// In a several-repo project, each repo's skills follow, by `<repo>:<skill>` and read in the user's checkout of
+    /// that repo (tuq 135: Pick a skill… lists them by repo), but the project's own skills' repo's and a repo named
+    /// `otaq` or `tuq`; a one-repo project has none.
     pub async fn found_skills(&self, project: &str) -> Result<Vec<FoundSkill>, BoardError> {
-        self.found_skills_for(project, None).await
+        let mut skills = self.found_skills_for(project, None).await?;
+        let Ok(found) = self.project(project).await else {
+            return Ok(skills);
+        };
+        if let Some(section) = self.checkout_repos(&found).await {
+            let start = crate::repos::room::project_agent_folder(&found);
+            // The repo whose skills already show as the project's own (the home, or with no home the repo
+            // `skill_folders` reads) gets no group, nor does a repo named as Otaq's or tuq's namespace, which a
+            // `<repo>:` skill never names (135, refined 2026-11-30).
+            let plain = found
+                .repos
+                .iter()
+                .find(|r| Path::new(&r.path) == start)
+                .map(|r| r.name.as_str());
+            for repo in section.repos {
+                if Some(repo.name.as_str()) == plain
+                    || repo.name == crate::skills::OTAQ_NAMESPACE
+                    || repo.name == crate::skills::TUQ_NAMESPACE
+                {
+                    continue;
+                }
+                skills.extend(repo.skills.into_iter().map(|skill| {
+                    let name = format!("{}:{}", repo.name, skill.name);
+                    repo_skill_found(&name, &repo.name, skill, &start)
+                }));
+            }
+        }
+        Ok(skills)
     }
 
     /// Every skill the user already has plus Otaq's own, each with the tools that have it for `ticket` (a key) of
@@ -70,6 +132,10 @@ impl Board {
         ticket: Option<&str>,
         name: &str,
     ) -> Option<FoundSkill> {
+        // A repo's skill named `<repo>:<skill>` (tuq 135): every tool has it, by reading its file where it is.
+        if let Some((repo, skill, start)) = self.repo_skill(project, ticket, name).await {
+            return Some(repo_skill_found(name, &repo, skill, &start));
+        }
         let (homes, folders) = match self.skill_folders(project, ticket).await {
             Ok(found) => found,
             Err(e) => {
@@ -264,16 +330,20 @@ impl Board {
     ) -> Result<(Homes, ProjectFolders), BoardError> {
         let project = self.project(project).await?;
         let homes = self.skill_homes(Some(&project.id)).await;
-        let checkout = PathBuf::from(&project.repo_path);
-        let mut base = project.base_branch.clone();
+        // The project's skills are where its agent works (a one-repo project's checkout; with several repos the home's,
+        // else the first repo's), read at that repo's base.
+        let checkout = crate::repos::room::project_agent_folder(&project);
+        let skills_repo = project
+            .repos
+            .iter()
+            .find(|r| Path::new(&r.path) == checkout);
+        let mut base = skills_repo
+            .map(|r| r.base_branch.clone())
+            .unwrap_or_default();
         if let Some(key) = ticket {
             let ticket = self.ticket(key).await?;
-            let worktree = ticket
-                .work
-                .as_ref()
-                .and_then(|work| work.worktree.as_deref())
-                .map(PathBuf::from)
-                .filter(|path| path.is_dir());
+            // Where its sessions start: the room's root (a one-repo ticket's worktree).
+            let worktree = ticket.room_root().filter(|path| path.is_dir());
             if let Some(worktree) = worktree {
                 return Ok((
                     homes,
@@ -284,7 +354,12 @@ impl Board {
                     },
                 ));
             }
-            ticket.base.branch().clone_into(&mut base);
+            // The ticket's base in that repo.
+            if let Some(row) =
+                skills_repo.and_then(|r| ticket.repos.iter().find(|t| t.repo == r.id))
+            {
+                row.base.branch().clone_into(&mut base);
+            }
         }
         let committed = self.committed_skills(&checkout, &base).await;
         Ok((

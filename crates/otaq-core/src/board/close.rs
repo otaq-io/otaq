@@ -17,15 +17,11 @@ impl Board {
         if ticket.has_started() {
             return Ok(true);
         }
-        let traces: i64 = sqlx::query_scalar(
-            "SELECT (SELECT COUNT(*) FROM sessions WHERE ticket_id = ?)
-                  + (SELECT COUNT(*) FROM tickets WHERE id = ? AND (branch_name IS NOT NULL OR worktree_path IS NOT NULL))",
-        )
-        .bind(&ticket.id)
-        .bind(&ticket.id)
-        .fetch_one(self.store.pool())
-        .await?;
-        Ok(traces > 0)
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE ticket_id = ?")
+            .bind(&ticket.id)
+            .fetch_one(self.store.pool())
+            .await?;
+        Ok(sessions > 0 || crate::repos::tickets::has_work(self.store.pool(), &ticket.id).await?)
     }
 }
 

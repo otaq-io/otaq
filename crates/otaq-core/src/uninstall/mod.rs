@@ -284,9 +284,21 @@ pub struct MergeWorktree {
 pub struct UninstallProject {
     pub key: String,
     pub name: String,
-    pub repo_path: String,
-    /// The repository folder is still there (moved or deleted otherwise).
+    /// Every repo of the project (tuq 121), in the project's order: one for a one-repo project.
+    pub repos: Vec<UninstallProjectRepo>,
+    /// Every repo's folder is still there (one moved or deleted otherwise).
     pub repo_exists: bool,
+}
+
+/// One repo of an [`UninstallProject`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallProjectRepo {
+    /// The repo's name: `frontend`.
+    pub name: String,
+    /// The user's checkout.
+    pub path: String,
+    /// The folder is still there (moved or deleted otherwise).
+    pub exists: bool,
 }
 
 /// The sessions that end when the service stops (UNI-04).
@@ -481,11 +493,14 @@ impl Uninstall {
 
         // The skill copies an older Otaq left, as the service's start removes them: in each checkout, and in each
         // worktree and merge worktree still there (left for the data folder, not confirmed, or git's removal failed).
-        let checkouts = scan
-            .projects
-            .iter()
-            .filter(|p| p.repo_exists)
-            .map(|p| (PathBuf::from(&p.repo_path), Some(p.key.clone()), None));
+        // Every repo's checkout of every project (tuq 121), not only a project's first.
+        let mut every_checkout: Vec<(PathBuf, Option<String>, Option<TicketKey>)> = Vec::new();
+        for p in &scan.projects {
+            for r in p.repos.iter().filter(|r| r.exists) {
+                every_checkout.push((PathBuf::from(&r.path), Some(p.key.clone()), None));
+            }
+        }
+        let checkouts = every_checkout.into_iter();
         let worktrees = scan
             .worktrees
             .iter()
@@ -567,23 +582,21 @@ impl Uninstall {
             tickets.extend(self.board.tickets(&project.key).await?);
         }
         let git = self.board.git()?;
-        let existing: Vec<&Project> = projects
-            .iter()
-            .filter(|p| Path::new(&p.repo_path).is_dir())
-            .collect();
 
-        // The worktrees git knows, by folder, with their project.
+        // The worktrees git knows, by folder, with their project and the repo that lists them: every repo of every
+        // project (tuq 121), whose own folder is still there.
         let mut registered: HashMap<PathBuf, &Project> = HashMap::new();
-        for &project in &existing {
-            let list = git
-                .run(
-                    Path::new(&project.repo_path),
-                    &["worktree", "list", "--porcelain"],
-                )
-                .await
-                .unwrap_or_default();
-            for path in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
-                registered.insert(normalized(path), project);
+        let mut in_repo: HashMap<PathBuf, &crate::repos::Repo> = HashMap::new();
+        for project in &projects {
+            for repo in project.repos.iter().filter(|r| Path::new(&r.path).is_dir()) {
+                let list = git
+                    .run(Path::new(&repo.path), &["worktree", "list", "--porcelain"])
+                    .await
+                    .unwrap_or_default();
+                for path in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+                    registered.entry(normalized(path)).or_insert(project);
+                    in_repo.entry(normalized(path)).or_insert(repo);
+                }
             }
         }
         let by_repo_name = |name: &str| -> Option<&Project> {
@@ -613,7 +626,23 @@ impl Uninstall {
                 path: folder.display().to_string(),
                 repo,
                 project: project.map(|p| p.key.clone()),
-                repo_path: project.map(|p| p.repo_path.clone()),
+                // The repo git lists it in (a home's worktree is the home's); else the ticket's repo whose worktree it is (a
+                // room has one per repo); else a one-repo project's only one.
+                repo_path: in_repo
+                    .get(&normalized(&folder.display().to_string()))
+                    .map(|r| r.path.clone())
+                    .or_else(|| {
+                        let (p, t) = (project?, owner.ticket()?);
+                        let shown = normalized(&folder.display().to_string());
+                        let row = t.repos.iter().find(|r| {
+                            r.worktree.as_deref().map(normalized) == Some(shown.clone())
+                        })?;
+                        p.repos
+                            .iter()
+                            .find(|r| r.id == row.repo)
+                            .map(|r| r.path.clone())
+                    })
+                    .or_else(|| only_repo(project)),
                 ticket,
                 owner: match owner {
                     WorktreeOwner::Ticket(_) => WorktreeOwnerKind::Ticket,
@@ -628,7 +657,13 @@ impl Uninstall {
         }
 
         let mut merge_worktrees = Vec::new();
+        let scratch_rooms = self.data.root().join("scratch").join("rooms");
         for folder in subfolders(&self.data.root().join("scratch")) {
+            // A several-repo project's scratch room (tuq 136): its repos' scratch worktrees, each listed as the
+            // others are, below.
+            if folder == scratch_rooms {
+                continue;
+            }
             let repo = folder
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -639,35 +674,117 @@ impl Uninstall {
             let project = known.or_else(|| by_repo_name(&repo));
             merge_worktrees.push(MergeWorktree {
                 path: folder.display().to_string(),
-                repo,
+                repo: repo.clone(),
                 project: project.map(|p| p.key.clone()),
-                repo_path: project.map(|p| p.repo_path.clone()),
+                // The repo git lists it in; else the project's repo of that folder name; else a one-repo project's.
+                repo_path: in_repo
+                    .get(&normalized(&folder.display().to_string()))
+                    .map(|r| r.path.clone())
+                    .or_else(|| {
+                        project?
+                            .repos
+                            .iter()
+                            .find(|r| crate::repos::folder_name(&r.path) == repo)
+                            .map(|r| r.path.clone())
+                    })
+                    .or_else(|| only_repo(project)),
                 registered: known.is_some(),
                 dirty: dirty(git, &folder).await,
                 size_bytes: size(folder.clone()).await,
             });
         }
 
+        // Each project's scratch room, `scratch/rooms/<PROJECT>`: a scratch worktree per repo, laid out as a ticket's
+        // room (the home's at the root, the others inside it). Each is listed with its repo, inside ones first, so
+        // removing them in order never removes a folder another is in; a room git knows nothing in goes with the data
+        // folder.
+        for room in subfolders(&scratch_rooms) {
+            let key = room
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let room_at = normalized(&room.display().to_string());
+            let mut inside: Vec<(PathBuf, &crate::repos::Repo)> = in_repo
+                .iter()
+                .filter(|(path, _)| path.starts_with(&room_at))
+                .map(|(path, repo)| (path.clone(), *repo))
+                .collect();
+            if inside.is_empty() {
+                merge_worktrees.push(MergeWorktree {
+                    path: room.display().to_string(),
+                    repo: key.clone(),
+                    project: projects
+                        .iter()
+                        .find(|p| p.key == key)
+                        .map(|p| p.key.clone()),
+                    repo_path: None,
+                    registered: false,
+                    dirty: dirty(git, &room).await,
+                    size_bytes: size(room.clone()).await,
+                });
+                continue;
+            }
+            // Deepest first: a repo inside the home's worktree goes before the home's.
+            inside.sort_by(|(a, _), (b, _)| {
+                b.components()
+                    .count()
+                    .cmp(&a.components().count())
+                    .then_with(|| a.cmp(b))
+            });
+            let all: Vec<PathBuf> = inside.iter().map(|(p, _)| p.clone()).collect();
+            for (path, repo) in &inside {
+                let project = registered.get(path).copied();
+                // The other repos' scratch worktrees inside this one are never its own changes.
+                let nested: Vec<String> = all
+                    .iter()
+                    .filter(|other| *other != path && other.starts_with(path))
+                    .filter_map(|other| other.strip_prefix(path).ok())
+                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                    .collect();
+                let dirty = match nested.is_empty() {
+                    true => dirty(git, path).await,
+                    false => crate::helpers::room::uncommitted(git, path, &nested)
+                        .await
+                        .map_or(true, |files| !files.is_empty()),
+                };
+                merge_worktrees.push(MergeWorktree {
+                    path: path.display().to_string(),
+                    repo: repo.name.clone(),
+                    project: project.map(|p| p.key.clone()),
+                    repo_path: Some(repo.path.clone()),
+                    registered: true,
+                    dirty,
+                    size_bytes: size(path.clone()).await,
+                });
+            }
+        }
+
         let mut branches = Vec::new();
         let prefix = naming::branch_prefix();
-        for &project in &existing {
-            let refs = git
-                .run(
-                    Path::new(&project.repo_path),
-                    &[
-                        "for-each-ref",
-                        "--format=%(refname:short)",
-                        &format!("refs/heads/{prefix}"),
-                    ],
-                )
-                .await
-                .unwrap_or_default();
-            branches.push(KeptBranches {
-                project: project.key.clone(),
-                repo: crate::warm::store::repo_name(project),
-                repo_path: project.repo_path.clone(),
-                count: refs.lines().filter(|l| l.starts_with(&prefix)).count() as u32,
-            });
+        // Every repo of every project whose folder is still there; a one-repo project's reads as before.
+        for project in &projects {
+            for repo in project.repos.iter().filter(|r| Path::new(&r.path).is_dir()) {
+                let refs = git
+                    .run(
+                        Path::new(&repo.path),
+                        &[
+                            "for-each-ref",
+                            "--format=%(refname:short)",
+                            &format!("refs/heads/{prefix}"),
+                        ],
+                    )
+                    .await
+                    .unwrap_or_default();
+                branches.push(KeptBranches {
+                    project: project.key.clone(),
+                    repo: match project.repos.len() {
+                        1 => crate::warm::store::repo_name(project),
+                        _ => repo.name.clone(),
+                    },
+                    repo_path: repo.path.clone(),
+                    count: refs.lines().filter(|l| l.starts_with(&prefix)).count() as u32,
+                });
+            }
         }
 
         let mut running = Running::default();
@@ -687,11 +804,22 @@ impl Uninstall {
             merge_worktrees,
             projects: projects
                 .iter()
-                .map(|p| UninstallProject {
-                    key: p.key.clone(),
-                    name: p.name.clone(),
-                    repo_path: p.repo_path.clone(),
-                    repo_exists: Path::new(&p.repo_path).is_dir(),
+                .map(|p| {
+                    let repos: Vec<UninstallProjectRepo> = p
+                        .repos
+                        .iter()
+                        .map(|r| UninstallProjectRepo {
+                            name: r.name.clone(),
+                            path: r.path.clone(),
+                            exists: Path::new(&r.path).is_dir(),
+                        })
+                        .collect();
+                    UninstallProject {
+                        key: p.key.clone(),
+                        name: p.name.clone(),
+                        repo_exists: repos.iter().all(|r| r.exists),
+                        repos,
+                    }
                 })
                 .collect(),
             tickets: tickets.len() as u64,
@@ -802,6 +930,14 @@ async fn size(folder: PathBuf) -> u64 {
     tokio::task::spawn_blocking(move || folder_size(&folder))
         .await
         .unwrap_or_default()
+}
+
+/// A one-repo project's checkout; `None` with several repos, where a folder's repo is told by git or its ticket.
+fn only_repo(project: Option<&Project>) -> Option<String> {
+    match project?.repos.as_slice() {
+        [only] => Some(only.path.clone()),
+        _ => None,
+    }
 }
 
 fn parent_name(folder: &Path) -> String {

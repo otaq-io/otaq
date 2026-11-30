@@ -8,8 +8,9 @@
 // The dialog of a project added after the first has a light Flow choice: Otaq default, Same as <project>, Suggest one.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { Button, Radio, Select, TextInput } from "../../components";
+import { Button, Checkbox, Radio, Select, TextInput } from "../../components";
 import type { AddProjectFlow } from "../../generated/AddProjectFlow";
+import type { AddProjectHome } from "../../generated/AddProjectHome";
 import type { AddProjectFlowPick } from "../../generated/AddProjectFlowPick";
 import type { AddProjectOutcome } from "../../generated/AddProjectOutcome";
 import type { AddProjectParams } from "../../generated/AddProjectParams";
@@ -23,10 +24,12 @@ import {
   baseLabel,
   flowPicked,
   keyText,
+  markHome,
   newForm,
   pickFlow,
   pickFolder,
   sameFlowPick,
+  tickFound,
   typeBase,
   typeKey,
 } from "./logic";
@@ -194,6 +197,45 @@ function FlowChoice({
   );
 }
 
+/** A folder with git repos inside (121; frame D5-A3): "<folder> is the home", and while it is on the repos found
+ * inside it, ticked; an unticked one is left out. The repos' shared folder that isn't a git repo (134) has no box to
+ * tick: its repos are listed at once. */
+function HomeChoice({
+  home,
+  onHome,
+  onTick,
+}: {
+  home: AddProjectHome;
+  onHome: (on: boolean) => void;
+  onTick: (path: string, ticked: boolean) => void;
+}) {
+  return (
+    <fieldset className="add-project-home">
+      {home.toggle && <Checkbox checked={home.on} label={home.label} onChange={onHome} />}
+      <span className="add-project-detected-note">{home.note}</span>
+      {home.on && (
+        <div className="add-project-home-found">
+          <span className="add-project-key-title">{home.found_title}</span>
+          {home.found.map((repo) => (
+            <div key={repo.path} className="add-project-home-repo">
+              <Checkbox
+                checked={repo.ticked}
+                label={repo.name}
+                onChange={(on) => {
+                  onTick(repo.path, on);
+                }}
+              />
+              <span className="add-project-path">{repo.folder}</span>
+              <span className="add-project-detected-note">{repo.base_branch}</span>
+            </div>
+          ))}
+          <span className="add-project-detected-note">{home.foot}</span>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
 /** The fields under the folder: the error, the detected values, the key. */
 export function AddProjectFields({ state }: { state: AddProjectState }) {
   const { view, form, setForm, add } = state;
@@ -300,6 +342,17 @@ export function AddProjectFields({ state }: { state: AddProjectState }) {
       {/* The onboarding card shows what was detected, then the key; the dialog leads with the key. */}
       {view.first_run ? detectedBox : keyField}
       {view.first_run ? keyField : detectedBox}
+      {view.home && (
+        <HomeChoice
+          home={view.home}
+          onHome={(on) => {
+            setForm((f) => markHome(f, on));
+          }}
+          onTick={(path, ticked) => {
+            setForm((f) => tickFound(f, path, ticked));
+          }}
+        />
+      )}
       {view.flow && (
         <FlowChoice
           flow={view.flow}

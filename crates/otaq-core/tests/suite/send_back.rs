@@ -298,7 +298,7 @@ async fn a_merge_conflict_goes_to_the_agent_with_the_restack_skill() {
 
     let world = TestService::start().await;
     let project = world.add_project("shop-web").await;
-    let repo = std::path::PathBuf::from(&project.repo_path);
+    let repo = std::path::PathBuf::from(&project.one_repo().path);
     let t = world.create("SHOP", "Pricing").await;
     let wt = world.start_worktree(&t).await;
     commit(&wt, "lib.ts", "ticket\n");
@@ -379,7 +379,7 @@ async fn a_live_session_gets_the_build_back_then_the_skill() {
     let key = t.key.to_string();
     assert_eq!(freed::entries(&w, &project), [0]);
     let agent = w.agent_shell(&t).await;
-    let worktree = t.work.clone().unwrap().worktree;
+    let worktree = t.worktree().map(str::to_owned);
 
     // A line comment: a code review, so the skill goes (d0131 Q514).
     crate::common::line_comment(&w.board, &key).await;
@@ -398,7 +398,11 @@ async fn a_live_session_gets_the_build_back_then_the_skill() {
         Vec::<u64>::new(),
         "its build left the stock"
     );
-    assert_eq!(after.work.unwrap().worktree, worktree, "the same worktree");
+    assert_eq!(
+        after.worktree().map(str::to_owned),
+        worktree,
+        "the same worktree"
+    );
     assert_eq!(
         w.sessions
             .running_of(&t.id, SessionKind::Agent)
@@ -443,8 +447,8 @@ async fn a_gone_session_is_resumed_with_its_build() {
         .running_of(&t.id, SessionKind::Agent)
         .expect("resumed");
     assert_eq!(
-        after.work.unwrap().worktree,
-        t.work.clone().unwrap().worktree,
+        after.worktree().map(str::to_owned),
+        t.worktree().map(str::to_owned),
         "in the same worktree"
     );
     let out = w.wait_for_output(&session.id, "ARGS").await;
@@ -520,7 +524,7 @@ async fn a_merge_conflict_brings_the_build_back() {
 
     let w = freed::world().await;
     let project = freed::shop_web(&w, |_| {}).await;
-    let repo = std::path::PathBuf::from(&project.repo_path);
+    let repo = std::path::PathBuf::from(&project.one_repo().path);
     let (t, wt) = freed::freed(&w, "Pricing", "lib.ts").await;
     let key = t.key.to_string();
     otaq_core::git::testing::commit(&repo, "lib.ts", "main\n");

@@ -82,7 +82,7 @@ async fn in_review(w: &TestService, pr: Option<i64>) -> (Ticket, AgentShell) {
     let worktree = w.start_worktree(&t).await;
     commit(&worktree, "api.ts", "retry\n");
     if let Some(n) = pr {
-        sqlx::query("UPDATE tickets SET pr_number = ? WHERE id = ?")
+        sqlx::query("UPDATE ticket_repos SET pr_number = ? WHERE ticket_id = ?")
             .bind(n)
             .bind(&t.id)
             .execute(w.board.store().pool())
@@ -443,5 +443,75 @@ async fn the_writers_prompt_under_an_open_pr_dialog_stays_in_the_dialog() {
     let flow = pr_flow(&w, &t).await;
     assert_eq!(flow.asks_in.as_deref(), Some(writer.id.as_str()));
     assert_eq!(flow.waits, None);
+    w.stop().await;
+}
+
+/// Whether SHOP-1 counts as running: in the Running list, the header's count, the tray's count and the running items
+/// beside Needs you.
+async fn running(w: &TestService, t: &Ticket) -> [bool; 4] {
+    let prompts = w.board.session_prompts();
+    let listed = otaq_core::usage::activity::working(w.board.store(), prompts)
+        .await
+        .unwrap()
+        .iter()
+        .any(|a| a.key == t.key.to_string());
+    let header = w
+        .board
+        .project_info_of("SHOP")
+        .await
+        .unwrap()
+        .agents_working
+        == 1;
+    let tray = w.board.store().agent_counts(prompts).await.unwrap().working == 1;
+    let (_, running_items) = w.board.needs_you_and_running(0).await.unwrap();
+    let item = running_items.iter().any(|i| i.key == t.key);
+    [listed, header, tray, item]
+}
+
+/// Windows repro (several-repos, TWO-3 and TWO-5): a delivery skill turn waiting at its prompt read as running for
+/// hours. While the prompt reads Needs you the agent waits for the user, so nothing counts it as running. A Cancel
+/// while the PR is pushed only stops the dialog waiting: the agent still waits at the prompt, which keeps reading
+/// Needs you until it is answered in the terminal, and reads as before after that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_turns_prompt_isnt_running_and_outlasts_a_cancel() {
+    let w = world().await;
+    let (t, shell) = in_review(&w, Some(481)).await;
+    push_started(&w, &t).await;
+    assert_eq!(running(&w, &t).await, [true; 4], "the push skill works");
+
+    codex_asks(&w, &t, &shell.session, PUSH_COMMAND).await;
+    assert_eq!(running(&w, &t).await, [false; 4], "it waits for you");
+    let counts = w
+        .board
+        .store()
+        .agent_counts(w.board.session_prompts())
+        .await
+        .unwrap();
+    assert_eq!(counts.waiting, 1, "the tray counts it as waiting");
+
+    let k = t.key.to_string();
+    w.prs.cancel(&k, &me()).await.unwrap();
+    assert!(w.board.pr_flow(&t.id).await.unwrap().is_none());
+    let ticket = w.board.ticket(&k).await.unwrap();
+    let waiting = ticket.session_prompt().expect("still Needs you");
+    assert_eq!(waiting.turn, PromptTurn::PushToPr);
+    assert_eq!(waiting.prompt, PUSH);
+    assert_eq!(ticket.status, Status::WaitingForYou);
+    assert_eq!(
+        items(&w, &t).await,
+        [(
+            NeedsYouGroup::Family,
+            Status::NeedsYou,
+            format!("permission: {PUSH}")
+        )]
+    );
+    assert_eq!(running(&w, &t).await, [false; 4]);
+
+    key(&w, &shell.session, b"y").await;
+    let ticket = w.board.ticket(&k).await.unwrap();
+    assert_eq!(ticket.session_prompt(), None, "answered: as before");
+    let calm = items(&w, &t).await;
+    assert_eq!(calm.len(), 1);
+    assert_eq!(calm[0].0, NeedsYouGroup::Review);
     w.stop().await;
 }

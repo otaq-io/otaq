@@ -81,6 +81,49 @@ pub fn card_line(progress: &GitProgress, now_ms: i64) -> String {
     }
 }
 
+/// "preparing backend, frontend" while Approve & merge of a ticket with several repos prepares them, "landing backend,
+/// frontend" once the targets move (tuq 136, E4-A: no order, no count of landed repos); `None` for one repo.
+pub fn repos_words(ticket: &otaq_core::board::tickets::Ticket) -> Option<String> {
+    let progress = ticket
+        .flags
+        .git
+        .as_ref()
+        .filter(|g| g.operation == GitOperation::Merge)?;
+    let names: Vec<&str> = ticket
+        .repos
+        .iter()
+        .filter(|r| r.merge_step.is_some())
+        .map(|r| r.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    use otaq_core::domain::RepoMergeStep as Step;
+    let landing = ticket
+        .repos
+        .iter()
+        .any(|r| matches!(r.merge_step, Some(Step::Landing | Step::Landed)));
+    let verb = match progress.step {
+        Some(GitStep::MoveTarget) => "landing",
+        _ if landing => "landing",
+        _ => "preparing",
+    };
+    Some(format!("{verb} {}", names.join(", ")))
+}
+
+/// [`card_line`] for `ticket`: with several repos, "Merging · preparing backend, frontend" in place of the step (a
+/// running hook still says which), else the one repo's line as today.
+pub fn ticket_line(
+    ticket: &otaq_core::board::tickets::Ticket,
+    progress: &GitProgress,
+    now_ms: i64,
+) -> String {
+    match repos_words(ticket) {
+        Some(words) if progress.hook.is_none() => format!("{} \u{b7} {words}", head(progress)),
+        _ => card_line(progress, now_ms),
+    }
+}
+
 /// Whether a running hook's time shows: the page asks again every second meanwhile.
 pub fn shows_seconds(progress: Option<&GitProgress>) -> bool {
     progress.is_some_and(|p| p.hook.is_some())
@@ -130,6 +173,51 @@ mod tests {
             ..merging(None, None)
         };
         assert_eq!(card_line(&start, 0), "Starting \u{b7} making its worktree");
+    }
+
+    /// Several repos (tuq 136, E4-A): "Merging · preparing backend, frontend", then "landing" once the targets move;
+    /// a running hook still says which. One repo reads as today.
+    #[test]
+    fn a_merge_across_repos_names_the_repos_it_prepares() {
+        use otaq_core::board::tickets::TicketRepoInfo;
+        let mut t = crate::view_models::card_fixtures::ticket(
+            "SHOP-40",
+            "Avatar",
+            otaq_core::domain::Status::WaitingForYou,
+        );
+        let repo = |name: &str, preparing: bool| TicketRepoInfo {
+            repo: name.into(),
+            name: name.into(),
+            merge_step: preparing.then_some(otaq_core::domain::RepoMergeStep::Preparing),
+            ..Default::default()
+        };
+        t.repos = vec![
+            repo("backend", true),
+            repo("frontend", true),
+            repo("admin", false),
+        ];
+        let p = merging(Some(GitStep::Squash), None);
+        t.flags.git = Some(p.clone());
+        assert_eq!(
+            ticket_line(&t, &p, 0),
+            "Merging \u{b7} preparing backend, frontend"
+        );
+        let landing = merging(Some(GitStep::MoveTarget), None);
+        t.flags.git = Some(landing.clone());
+        assert_eq!(
+            ticket_line(&t, &landing, 0),
+            "Merging \u{b7} landing backend, frontend"
+        );
+        let hook = merging(Some(GitStep::Commit), Some("pre-commit"));
+        t.flags.git = Some(hook.clone());
+        assert!(ticket_line(&t, &hook, 41_000).contains("pre-commit hook"));
+
+        let one = crate::view_models::card_fixtures::ticket(
+            "SHOP-1",
+            "Calc",
+            otaq_core::domain::Status::WaitingForYou,
+        );
+        assert_eq!(ticket_line(&one, &p, 0), card_line(&p, 0));
     }
 
     #[test]

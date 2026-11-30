@@ -539,11 +539,46 @@ fn render_pr_comments(pr: &otaq_core::pr::comments::PrFeedback) -> String {
 ///   12: Use the page size from settings.
 ///   40 (removed line): Why was this removed?
 /// ```
+/// A several-repo ticket's PR comments (tuq 136): each PR that has unresolved comments (or a note why they couldn't be
+/// read), headed by its repo; the PRs with none are named on one line.
+///
+/// ```text
+/// frontend PR #31 · unresolved comments
+///
+/// src/Header.tsx
+///   42 (aylin): Use the design system's Avatar.
+///
+/// No unresolved comments on backend PR #12.
+/// ```
+fn render_repo_pr_comments(prs: &[otaq_core::pr::comments::RepoPrFeedback]) -> String {
+    let mut out = String::new();
+    let mut none = Vec::new();
+    for pr in prs {
+        let f = &pr.feedback;
+        if f.comments.is_empty() && f.note.is_none() {
+            none.push(format!("{} PR #{}", pr.repo, f.number));
+            continue;
+        }
+        let one = render_pr_comments(f);
+        out.push_str(&one.replacen("\n\nPR #", &format!("\n\n{} PR #", pr.repo), 1));
+    }
+    if !none.is_empty() {
+        // Under the last PR's comments (which end their line), or on its own after the line comments.
+        let gap = if out.is_empty() { "\n\n" } else { "\n" };
+        out.push_str(&format!(
+            "{gap}No unresolved comments on {}.\n",
+            none.join(", ")
+        ));
+    }
+    out
+}
+
 pub fn render_feedback(f: &otaq_core::board::comments::ReviewFeedback) -> String {
     let mut out = render_review_feedback(f);
     if let Some(pr) = &f.pr {
         out.push_str(&render_pr_comments(pr));
     }
+    out.push_str(&render_repo_pr_comments(&f.prs));
     out.trim_end().to_owned()
 }
 
@@ -693,6 +728,7 @@ mod tests {
             round: 0,
             comments: Vec::new(),
             pr,
+            prs: Vec::new(),
         }
     }
 
@@ -836,5 +872,40 @@ mod tests {
             "{text}"
         );
         assert!(!render_feedback(&feedback(None)).contains("PR #"));
+    }
+
+    /// Several repos (tuq 136): each PR with comments under its repo's name; the PRs with none on one line.
+    #[test]
+    fn several_repos_pr_comments_come_per_repo() {
+        use otaq_core::pr::comments::RepoPrFeedback;
+        let mut f = feedback(None);
+        f.prs = vec![
+            RepoPrFeedback {
+                repo: "backend".into(),
+                feedback: PrFeedback {
+                    number: 12,
+                    comments: Vec::new(),
+                    note: None,
+                },
+            },
+            RepoPrFeedback {
+                repo: "frontend".into(),
+                feedback: PrFeedback {
+                    number: 31,
+                    comments: vec![PrComment {
+                        file: Some("src/Header.tsx".into()),
+                        line: Some(42),
+                        author: "aylin".into(),
+                        text: "Use the design system's Avatar.".into(),
+                    }],
+                    note: None,
+                },
+            },
+        ];
+        assert_eq!(
+            render_feedback(&f),
+            "SHOP-26 has no review feedback: it was never sent back.\n\nfrontend PR #31 · unresolved comments\n\n\
+             src/Header.tsx\n  42 (aylin): Use the design system's Avatar.\n\nNo unresolved comments on backend PR #12."
+        );
     }
 }

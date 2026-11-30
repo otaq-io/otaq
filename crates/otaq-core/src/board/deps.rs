@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::tickets::{Base, EventKind, Ticket, record_event};
+use super::tickets::{EventKind, Ticket, record_event};
 use super::{Board, BoardError, Refusal};
 use crate::domain::{Actor, Status, TicketKey};
 
@@ -160,41 +160,40 @@ impl Board {
         Ok(find_cycles(&tickets))
     }
 
-    /// Refuses a base change while the ticket has links to tickets on another base (DEP-02).
-    pub(crate) async fn check_base_change(
+    /// Refuses a base change while the ticket has links to tickets on another base (DEP-02): `moved` is the ticket
+    /// with its new bases, per repo.
+    pub(crate) async fn check_bases_change(
         &self,
         ticket: &Ticket,
-        new_base: &Base,
+        moved: &Ticket,
     ) -> Result<(), BoardError> {
         let tickets = self.tickets(ticket.key.project.as_str()).await?;
-        let moved = Ticket {
-            base: new_base.clone(),
-            ..ticket.clone()
-        };
         for other in &tickets {
             let linked =
                 ticket.depends_on.contains(&other.key) || other.depends_on.contains(&ticket.key);
             if linked {
-                check_same_base(&moved, other)?;
+                check_same_base(moved, other)?;
             }
         }
         Ok(())
     }
 }
 
-/// Refuses a link between tickets with different bases, naming both (d0051).
+/// Refuses a link between tickets with different bases, naming both (d0051); with several repos, in the first repo
+/// where they differ ("SHOP-1 merges into `main` in frontend, SHOP-2 into `develop`.").
 pub(crate) fn check_same_base(a: &Ticket, b: &Ticket) -> Result<(), BoardError> {
-    if a.base == b.base {
+    let Some((repo, mine, theirs)) = a.base_apart(b) else {
         return Ok(());
-    }
+    };
+    let place = repo.map(|r| format!(" in {}", r.name)).unwrap_or_default();
     Err(BoardError::refused(
         Refusal::CrossBase,
         format!(
-            "{} merges into {}, {} into {}. Linked tickets must use the same base branch.",
+            "{} merges into {}{place}, {} into {}. Linked tickets must use the same base branch.",
             a.key,
-            a.base.describe(),
+            mine.describe(),
             b.key,
-            b.base.describe()
+            theirs.describe()
         ),
     ))
 }

@@ -28,6 +28,7 @@ use crate::domain::{
 };
 use crate::flow::engine::{self, At, Counters, Move, RunResult};
 use crate::flow::{Flow, Stage};
+use crate::repos::Heads;
 use crate::store::tickets::{set_queued, set_state_since};
 use crate::store::{new_id, now_ms};
 
@@ -394,7 +395,7 @@ impl Board {
         &self,
         ticket: &Ticket,
         step: &Transition,
-        head: &str,
+        heads: &Heads,
         summary: &str,
         hand_over: Option<&HandOver>,
         trigger: ValidationTrigger,
@@ -410,7 +411,7 @@ impl Board {
         };
         // Into an agent check: "Finished Dev", not "Submitted for review" (Q263).
         let flow = self.effective_flow(ticket.key.project.as_str()).await?;
-        let finished = super::review::stage_finished(&flow, ticket, summary, head);
+        let finished = super::review::stage_finished(&flow, ticket, summary, heads);
         let mut tx = self.store.begin_write().await?;
         let posted = match hand_over {
             Some(h) => Some(h.post(&mut tx, &ticket.id, actor).await?),
@@ -446,17 +447,7 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO validations (id, ticket_id, round, trigger, started_at, head_sha) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(new_id())
-        .bind(&ticket.id)
-        .bind(i64::from(counted + 1))
-        .bind(trigger.as_str())
-        .bind(now)
-        .bind(head)
-        .execute(&mut *tx)
-        .await?;
+        insert_round(&mut tx, &ticket.id, counted + 1, trigger, now, heads).await?;
         record_event(
             &mut tx,
             &ticket.id,
@@ -569,6 +560,49 @@ impl Board {
         }
     }
 
+    /// What a round judged, in each repo of the ticket (tuq 129), from its row's `heads_json`; a row with only
+    /// `head_sha` (written before rounds had heads per repo) is the head of the ticket's one repo. `None` for a round
+    /// with no head.
+    async fn round_heads(
+        &self,
+        ticket_id: &str,
+        heads_json: Option<&str>,
+        head_sha: Option<&str>,
+    ) -> Result<Option<Heads>, BoardError> {
+        let rows = crate::repos::tickets::of_ticket(self.store.pool(), ticket_id).await?;
+        let order: Vec<&str> = rows.iter().map(|r| r.repo_id.as_str()).collect();
+        if let Some(heads) = heads_json
+            .and_then(|json| Heads::from_json(json, &order))
+            .filter(|h| !h.is_empty())
+        {
+            return Ok(Some(heads));
+        }
+        Ok(match (head_sha, rows.as_slice()) {
+            (Some(sha), [only]) => Some(Heads::one(&only.repo_id, sha)),
+            _ => None,
+        })
+    }
+
+    /// The heads the ticket's newest round judged ([`Self::round_heads`]): what the review starts from after a check
+    /// it moved past, and the next check's round, which judges the same work.
+    pub(crate) async fn last_round_heads(
+        &self,
+        ticket_id: &str,
+    ) -> Result<Option<Heads>, BoardError> {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT heads_json, head_sha FROM validations WHERE ticket_id = ?
+             ORDER BY started_at DESC, id DESC LIMIT 1",
+        )
+        .bind(ticket_id)
+        .fetch_optional(self.store.pool())
+        .await?;
+        let Some((heads_json, head_sha)) = row else {
+            return Ok(None);
+        };
+        self.round_heads(ticket_id, heads_json.as_deref(), head_sha.as_deref())
+            .await
+    }
+
     /// The round `round_id` of the ticket, its rows oldest first (one row, or a row per check agent for a round stored
     /// from when a check could have several).
     pub(crate) async fn round(
@@ -584,9 +618,10 @@ impl Board {
             Option<String>,
             Option<i64>,
             Option<String>,
+            Option<String>,
         );
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, round, agent, session_id, outcome, ended_at, head_sha FROM validations
+            "SELECT id, round, agent, session_id, outcome, ended_at, heads_json, head_sha FROM validations
              WHERE ticket_id = ? AND COALESCE(round_id, id) = ? ORDER BY started_at, rowid",
         )
         .bind(ticket_id)
@@ -596,19 +631,24 @@ impl Board {
         let Some(first) = rows.first() else {
             return Ok(None);
         };
+        let heads = self
+            .round_heads(ticket_id, first.6.as_deref(), first.7.as_deref())
+            .await?;
         Ok(Some(OpenRound {
             id: round_id.to_owned(),
             round: u32::try_from(first.1).unwrap_or(0),
-            head: first.6.clone(),
+            heads,
             rows: rows
                 .into_iter()
-                .map(|(id, _, agent, session, outcome, ended_at, _)| RoundRow {
-                    id,
-                    agent,
-                    session,
-                    outcome: outcome.and_then(|o| o.parse().ok()),
-                    open: ended_at.is_none(),
-                })
+                .map(
+                    |(id, _, agent, session, outcome, ended_at, _, _)| RoundRow {
+                        id,
+                        agent,
+                        session,
+                        outcome: outcome.and_then(|o| o.parse().ok()),
+                        open: ended_at.is_none(),
+                    },
+                )
                 .collect(),
         }))
     }
@@ -776,7 +816,7 @@ impl Board {
             "UPDATE tickets SET stage_id = ?, state = ?, review_entry = ?, interrupted_from = NULL,
                                 ",
             set_queued!(),
-            ", review_head_sha = CASE WHEN ? THEN ? ELSE review_head_sha END,
+            ",
                                 review_entered_at = CASE WHEN ? THEN ? ELSE review_entered_at END,
                                 sent_back_at = CASE WHEN ? THEN NULL ELSE sent_back_at END,
                                 pr_rework = CASE WHEN ? THEN FALSE ELSE pr_rework END,
@@ -793,8 +833,6 @@ impl Board {
             WaitKind::after(ticket.status, Cause::Flow),
         )
         .bind(review)
-        .bind(round.head.as_deref())
-        .bind(review)
         .bind(now)
         .bind(review)
         .bind(review)
@@ -806,6 +844,29 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut **tx)
         .await?;
+        if review {
+            // What the round judged, in every repo, is what the user reviews from (tuq 129).
+            match &round.heads {
+                Some(heads) => {
+                    crate::repos::tickets::set_heads(
+                        tx,
+                        &ticket.id,
+                        crate::repos::tickets::Field::ReviewHead,
+                        heads,
+                    )
+                    .await?;
+                }
+                None => {
+                    crate::repos::tickets::set_all(
+                        &mut **tx,
+                        &ticket.id,
+                        crate::repos::tickets::Field::ReviewHead,
+                        None,
+                    )
+                    .await?;
+                }
+            }
+        }
         // The Agent stage it went back to resumes with the findings in a comment: its agent primes again (CMT-08).
         if close.resumed {
             stage_runs::mark_handed_over(tx, &ticket.id).await?;
@@ -822,26 +883,37 @@ impl Board {
         Ok(())
     }
 
-    /// Whether tracked files or the head of the ticket's worktree differ from `head` (VAL-02, VAL-08). Files ignored
-    /// by `.gitignore` and untracked files don't count; nothing in the worktree is touched (never a stash).
+    /// Whether tracked files or the head of the ticket's worktree differ from `heads` (VAL-02, VAL-08), in any repo
+    /// the round judged (tuq 129). Files ignored by `.gitignore` and untracked files don't count (the other repos'
+    /// worktrees inside a home's are untracked there); nothing in a worktree is touched (never a stash).
     pub(crate) async fn worktree_changed(
         &self,
         ticket: &Ticket,
-        head: &str,
+        heads: &Heads,
     ) -> Result<bool, BoardError> {
-        let Some(worktree) = ticket.work.as_ref().and_then(|w| w.worktree.clone()) else {
-            return Ok(false);
-        };
         let git = self.git()?;
-        let dir = std::path::Path::new(&worktree);
-        let now = git.run(dir, &["rev-parse", "HEAD"]).await?;
-        if now.trim() != head {
-            return Ok(true);
+        for head in heads.iter() {
+            let Some(worktree) = ticket
+                .repos
+                .iter()
+                .find(|r| r.repo == head.repo)
+                .and_then(|r| r.worktree.as_deref())
+            else {
+                continue;
+            };
+            let dir = std::path::Path::new(worktree);
+            let now = git.run(dir, &["rev-parse", "HEAD"]).await?;
+            if now.trim() != head.sha {
+                return Ok(true);
+            }
+            let tracked = git
+                .run(dir, &["status", "--porcelain", "--untracked-files=no"])
+                .await?;
+            if !tracked.trim().is_empty() {
+                return Ok(true);
+            }
         }
-        let tracked = git
-            .run(dir, &["status", "--porcelain", "--untracked-files=no"])
-            .await?;
-        Ok(!tracked.trim().is_empty())
+        Ok(false)
     }
 
     /// Moves a validating ticket between the states its validator's hooks set (VAL-07, VAL-11), only if it is
@@ -916,17 +988,12 @@ impl Board {
             .and_then(|id| engine::next_human_check(&flow, id))
             .or_else(|| flow.stages.iter().rev().find(|s| s.is_human_check()))
             .map(|s| s.id.clone());
-        let head: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT head_sha FROM validations WHERE ticket_id = ? ORDER BY started_at DESC, id DESC LIMIT 1",
-        )
-        .bind(&ticket.id)
-        .fetch_optional(self.store.pool())
-        .await?;
+        let heads = self.last_round_heads(&ticket.id).await?;
         let now = now_ms();
         let to = Status::WaitingForYou;
         let mut tx = self.store.begin_write().await?;
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = ?, state = ?, review_head_sha = COALESCE(?, review_head_sha),
+            "UPDATE tickets SET stage_id = ?, state = ?,
                                 review_entered_at = ?, review_entry = COALESCE(?, review_entry),
                                 sent_back_at = NULL, pr_rework = FALSE, auto_merge_stop = NULL,
                                 signal_text = NULL, signal_since = NULL, updated_by = ?, updated_at = ?, ",
@@ -935,7 +1002,6 @@ impl Board {
         ))
         .bind(stage)
         .bind(to.as_str())
-        .bind(head.flatten())
         .bind(now)
         .bind(entry.map(|e| e.as_str()))
         .bind(actor.to_string())
@@ -945,6 +1011,15 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
+        if let Some(heads) = &heads {
+            crate::repos::tickets::set_heads(
+                &mut tx,
+                &ticket.id,
+                crate::repos::tickets::Field::ReviewHead,
+                heads,
+            )
+            .await?;
+        }
         record_event(
             &mut tx,
             &ticket.id,
@@ -1063,7 +1138,7 @@ impl Board {
     pub(crate) async fn reopen_round(
         &self,
         ticket: &Ticket,
-        head: &str,
+        heads: &Heads,
         actor: &Actor,
     ) -> Result<(), BoardError> {
         let now = now_ms();
@@ -1083,16 +1158,14 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO validations (id, ticket_id, round, trigger, started_at, head_sha) VALUES (?, ?, ?, ?, ?, ?)",
+        insert_round(
+            &mut tx,
+            &ticket.id,
+            ticket.validation_round + 1,
+            ValidationTrigger::User,
+            now,
+            heads,
         )
-        .bind(new_id())
-        .bind(&ticket.id)
-        .bind(i64::from(ticket.validation_round + 1))
-        .bind(ValidationTrigger::User.as_str())
-        .bind(now)
-        .bind(head)
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(())
@@ -1459,30 +1532,14 @@ impl Board {
         let Some(check) = ticket.place.stage() else {
             return Ok(());
         };
-        let head: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT head_sha FROM validations WHERE ticket_id = ? ORDER BY started_at DESC, id DESC LIMIT 1",
-        )
-        .bind(&ticket.id)
-        .fetch_optional(self.store.pool())
-        .await?;
-        let head = match head.flatten() {
-            Some(head) => head,
-            None => self.submit_head(ticket).await?,
+        let heads = match self.last_round_heads(&ticket.id).await? {
+            Some(heads) => heads,
+            None => self.submit_heads(ticket).await?,
         };
         let now = now_ms();
         let mut tx = self.store.begin_write().await?;
         let fails = enter_check(&mut tx, &ticket.id, check).await?;
-        sqlx::query(
-            "INSERT INTO validations (id, ticket_id, round, trigger, started_at, head_sha) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(new_id())
-        .bind(&ticket.id)
-        .bind(i64::from(fails + 1))
-        .bind(trigger.as_str())
-        .bind(now)
-        .bind(&head)
-        .execute(&mut *tx)
-        .await?;
+        insert_round(&mut tx, &ticket.id, fails + 1, trigger, now, &heads).await?;
         tx.commit().await?;
         tracing::info!(key = %ticket.key, check, round = fails + 1, "next check opened");
         Ok(())
@@ -1572,6 +1629,32 @@ pub fn note_of(line: &str) -> Option<&str> {
     (!note.is_empty()).then_some(note)
 }
 
+/// Opens a round's row on `heads`, what its checker judges (tuq 129): `heads_json` holds every repo's head, and
+/// `head_sha` the one repo's head of a one-repo ticket, as before (`NULL` with several).
+pub(crate) async fn insert_round(
+    tx: &mut Transaction<'_, Sqlite>,
+    ticket_id: &str,
+    round: u32,
+    trigger: ValidationTrigger,
+    at: i64,
+    heads: &Heads,
+) -> Result<(), BoardError> {
+    sqlx::query(
+        "INSERT INTO validations (id, ticket_id, round, trigger, started_at, head_sha, heads_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(new_id())
+    .bind(ticket_id)
+    .bind(i64::from(round))
+    .bind(trigger.as_str())
+    .bind(at)
+    .bind(heads.single())
+    .bind((!heads.is_empty()).then(|| heads.to_json()))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// A ticket's validation round: its checker's row. A round stored from when a check could have several agents has a
 /// row per check agent, sharing the round's number and head; such a round still reads as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1579,8 +1662,9 @@ pub(crate) struct OpenRound {
     /// The round's id (its first row's).
     pub id: String,
     pub round: u32,
-    /// The worktree's head when it opened (VAL-02).
-    pub head: Option<String>,
+    /// The worktree's head when it opened (VAL-02), in each repo of the ticket (tuq 129); `None` for a round opened
+    /// with no head.
+    pub heads: Option<Heads>,
     /// Its rows, oldest first.
     pub rows: Vec<RoundRow>,
 }
@@ -1737,7 +1821,10 @@ mod tests {
             priority: Default::default(),
             place: Place::stage_of(crate::flow::default::REVIEW),
             status: Status::WaitingForYou,
-            base: crate::board::tickets::Base::Branch("main".into()),
+            repos: vec![crate::board::tickets::TicketRepoInfo {
+                base: crate::board::tickets::Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: true,
             depends_on: vec![],
             flags: crate::domain::Flags::default(),

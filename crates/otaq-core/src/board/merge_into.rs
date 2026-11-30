@@ -3,7 +3,8 @@
 //!
 //! - **Who can be merged in**: a ticket whose Approve menu shows, waiting in the human check whose Pass offers the
 //!   Delivery or at the Delivery, with a branch and no PR open (a ticket with an open PR only pushes to it).
-//! - **Who can take it** (the host): a ticket of the same project and base that isn't Done, has a branch, and has no
+//! - **Who can take it** (the host): a ticket of the same project and base (in every repo both have) that isn't Done,
+//!   has a branch, and has no
 //!   agent at work: it waits in the human check before its Delivery, at its Delivery, or with a PR open, and no
 //!   automatic Delivery is under way. A ticket in an earlier check of yours (a Spec review before any code) can't. A
 //!   host at its Delivery needs a human check before the Delivery to go back to; in a flow without one, a host waits
@@ -25,6 +26,7 @@ use super::{Board, BoardError, Refusal};
 use crate::domain::{Actor, Outcome, Status};
 use crate::flow::Flow;
 use crate::flow::engine::{self, Move};
+use crate::repos::Heads;
 use crate::store::merged_into::{self, MergedIn};
 use crate::store::now_ms;
 use crate::store::tickets::set_state_since;
@@ -43,7 +45,7 @@ pub fn can_take(ticket: &Ticket, host: &Ticket, flow: &Flow) -> bool {
     let back_to_review = engine::human_check_before_delivery(flow).is_some();
     host.id != ticket.id
         && host.key.project == ticket.key.project
-        && host.base.branch() == ticket.base.branch()
+        && same_bases(ticket, host)
         && (in_final_review(host, flow) || host.status == Status::PrOpen)
         && (back_to_review || host.status == Status::WaitingForYou)
         && !host.flags.delivering_automatically
@@ -66,7 +68,28 @@ fn in_final_review(ticket: &Ticket, flow: &Flow) -> bool {
 }
 
 fn branch_of(ticket: &Ticket) -> Option<&str> {
-    ticket.work.as_ref().and_then(|w| w.branch.as_deref())
+    ticket.branch()
+}
+
+/// Whether `host` merges into the same base as `ticket` in every repo both have (one repo: the same base branch).
+fn same_bases(ticket: &Ticket, host: &Ticket) -> bool {
+    if ticket.repos.len() <= 1 && host.repos.len() <= 1 {
+        return host.base().branch() == ticket.base().branch();
+    }
+    ticket.repos.iter().all(|mine| {
+        host.repos
+            .iter()
+            .find(|theirs| theirs.repo == mine.repo)
+            .is_none_or(|theirs| theirs.base.branch() == mine.base.branch())
+    })
+}
+
+/// A merge's commits in a History payload: `commit` for one repo, as always, `commits` (repo id → commit) for several.
+fn put_commits(payload: &mut serde_json::Value, commits: &Heads) {
+    match commits.single() {
+        Some(commit) => payload["commit"] = json!(commit),
+        None => payload["commits"] = serde_json::from_str(&commits.to_json()).unwrap_or_default(),
+    }
 }
 
 impl Board {
@@ -120,11 +143,19 @@ impl Board {
     ) -> Result<Ticket, BoardError> {
         let now = now_ms();
         let to = Status::Merged;
-        let (outcome, commit): (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT outcome, merge_commit_sha FROM tickets WHERE id = ?")
+        let outcome: Option<String> =
+            sqlx::query_scalar("SELECT outcome FROM tickets WHERE id = ?")
                 .bind(&host.id)
                 .fetch_one(self.store().pool())
                 .await?;
+        let host_rows = crate::repos::tickets::of_ticket(self.store().pool(), &host.id).await?;
+        let commit = host_rows.first().and_then(|r| r.merge_commit_sha.clone());
+        // With several repos it lands in each repo it was merged into, as the host landed there (tuq 122, 136).
+        let several = ticket.repos.len() > 1 || host_rows.len() > 1;
+        let merged_in = match several {
+            true => merged_into::of_ticket(self.store().pool(), &ticket.id).await?,
+            false => None,
+        };
         // The Delivery it waited in finished.
         let moved = self
             .moved(ticket, ticket.status, Move::Delivered)
@@ -135,7 +166,7 @@ impl Board {
             moved.record(&mut tx, &ticket.id, None).await?;
         }
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = ?, merge_commit_sha = ?, nothing_to_merge = NULL,
+            "UPDATE tickets SET stage_id = NULL, state = ?, outcome = ?, nothing_to_merge = NULL,
                                 sent_back_at = NULL, resume_skill = NULL, conflicts_with = NULL, conflict_files = NULL,
                                 conflict_reason = NULL, signal_text = NULL, signal_since = NULL, wakeup_at = NULL,
                                 merge_check_due = FALSE, updated_by = ?, updated_at = ?, ",
@@ -144,7 +175,6 @@ impl Board {
         ))
         .bind(to.as_str())
         .bind(&outcome)
-        .bind(&commit)
         .bind(actor.to_string())
         .bind(now)
         .bind(to.as_str())
@@ -153,8 +183,45 @@ impl Board {
         .execute(&mut *tx)
         .await?;
         let mut payload = json!({ "from": ticket.status, "with": host.key });
-        if let Some(commit) = &commit {
-            payload["commit"] = json!(commit);
+        if several {
+            let mut landed_at = Vec::new();
+            for repo in merged_in.iter().flat_map(|m| m.commits.iter()) {
+                let Some(host_row) = host_rows.iter().find(|r| r.repo_id == repo.repo) else {
+                    continue;
+                };
+                crate::repos::tickets::set_landed(
+                    &mut *tx,
+                    &ticket.id,
+                    &repo.repo,
+                    host_row.landed,
+                    host_row.merge_commit_sha.as_deref(),
+                )
+                .await?;
+                if let Some(commit) = &host_row.merge_commit_sha {
+                    landed_at.push(crate::repos::RepoHead {
+                        repo: repo.repo.clone(),
+                        sha: commit.clone(),
+                    });
+                }
+            }
+            if !landed_at.is_empty() {
+                put_commits(&mut payload, &Heads::new(landed_at));
+            }
+        } else {
+            if let Some(repo) = ticket.one_repo() {
+                let landed = outcome.as_deref() == Some(Outcome::Merged.as_str());
+                crate::repos::tickets::set_landed(
+                    &mut *tx,
+                    &ticket.id,
+                    &repo.repo,
+                    landed,
+                    commit.as_deref(),
+                )
+                .await?;
+            }
+            if let Some(commit) = &commit {
+                payload["commit"] = json!(commit);
+            }
         }
         if outcome.as_deref() == Some(Outcome::DoneWithoutMerge.as_str()) {
             payload["not_merged"] = json!(true);
@@ -165,14 +232,14 @@ impl Board {
         self.ticket_by_id(&ticket.id).await
     }
 
-    /// After the squash landed on `host`'s branch as `commit` (its head now): `ticket` waits as Merged into `host`,
-    /// and `host` goes back to its review with its review starting again at `commit`. One transaction; the ticket's
-    /// cleanup (its worktree goes, its branch stays) is the caller's.
+    /// After the squash landed on `host`'s branch as `commits`, one per repo the ticket changed (its head there now):
+    /// `ticket` waits as Merged into `host`, and `host` goes back to its review with its review starting again at
+    /// those commits. One transaction; the ticket's cleanup (its worktrees go, its branches stay) is the caller's.
     pub(crate) async fn record_merged_into(
         &self,
         ticket: &Ticket,
         host: &Ticket,
-        commit: &str,
+        commits: &Heads,
         actor: &Actor,
     ) -> Result<(Ticket, Ticket), BoardError> {
         let into = self.moved(ticket, ticket.status, Move::MergedInto).await?;
@@ -202,18 +269,13 @@ impl Board {
         .bind(&ticket.id)
         .execute(&mut *tx)
         .await?;
-        merged_into::record(&mut tx, &ticket.id, &host.id, commit, now).await?;
-        record_event(
-            &mut tx,
-            &ticket.id,
-            EventKind::MergedInto,
-            actor,
-            json!({ "from": ticket.status, "into": host.key, "commit": commit }),
-        )
-        .await?;
+        merged_into::record(&mut tx, &ticket.id, &host.id, commits, now).await?;
+        let mut payload = json!({ "from": ticket.status, "into": host.key });
+        put_commits(&mut payload, commits);
+        record_event(&mut tx, &ticket.id, EventKind::MergedInto, actor, payload).await?;
         back.record(&mut tx, &host.id, None).await?;
         sqlx::query(concat!(
-            "UPDATE tickets SET stage_id = ?, state = ?, review_head_sha = ?, review_entered_at = ?,
+            "UPDATE tickets SET stage_id = ?, state = ?, review_entered_at = ?,
                                 conflicts_with = NULL, conflict_files = NULL, conflict_reason = NULL,
                                 auto_merge_stop = NULL, hook_refusal = NULL, updated_by = ?, updated_at = ?, ",
             set_state_since!(),
@@ -221,7 +283,6 @@ impl Board {
         ))
         .bind(back.place.stage_id())
         .bind(back.status.as_str())
-        .bind(commit)
         .bind(now)
         .bind(actor.to_string())
         .bind(now)
@@ -230,21 +291,23 @@ impl Board {
         .bind(&host.id)
         .execute(&mut *tx)
         .await?;
-        record_event(
+        // Its review starts again at the squash in each repo that took one; its other repos are as reviewed.
+        crate::repos::tickets::set_heads(
             &mut tx,
             &host.id,
-            EventKind::MergedIn,
-            actor,
-            json!({
-                "from": host.status,
-                "ticket": ticket.key,
-                "title": ticket.title,
-                "commit": commit,
-            }),
+            crate::repos::tickets::Field::ReviewHead,
+            commits,
         )
         .await?;
+        let mut payload = json!({
+            "from": host.status,
+            "ticket": ticket.key,
+            "title": ticket.title,
+        });
+        put_commits(&mut payload, commits);
+        record_event(&mut tx, &host.id, EventKind::MergedIn, actor, payload).await?;
         tx.commit().await?;
-        tracing::info!(key = %ticket.key, into = %host.key, commit, "merged into another ticket");
+        tracing::info!(key = %ticket.key, into = %host.key, commits = %commits.to_json(), "merged into another ticket");
         Ok((
             self.ticket_by_id(&ticket.id).await?,
             self.ticket_by_id(&host.id).await?,

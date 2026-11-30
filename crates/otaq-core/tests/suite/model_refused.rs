@@ -252,7 +252,7 @@ async fn a_developers_first_turn_refused_is_start_failed_not_started_and_never_r
         None
     );
     // The worktree stays for the retry.
-    assert!(std::path::Path::new(after.work.as_ref().unwrap().worktree.as_ref().unwrap()).is_dir());
+    assert!(std::path::Path::new(after.worktree().unwrap()).is_dir());
     // The agent is marked with the model passed (no exact model was reported).
     assert_eq!(
         mark_text(&w, &w.fable).await.as_deref(),

@@ -94,13 +94,20 @@ pub enum GlobalSection {
     About,
 }
 
-/// A card of the project's Settings page ([`super::project_settings`]), in the page's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(rename = "ProjectSectionId")]
+/// A card of the project's Settings page ([`super::project_settings`]), in the page's order. On the wire a word
+/// (`"flow"`), and a repo's page `"repo:<id>"`, so the page keys, finds and scrolls to every card the same way.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(
+    rename = "ProjectSectionId",
+    type = "\"flow\" | \"repos\" | \"repository\" | \"run\" | \"workspace\" | \"project_notes\" | \"remove_project\" | `repo:${string}`"
+)]
 pub enum ProjectSection {
     /// The project's flow: drawn from `settings.flow` ([`super::flow_settings`]), no rows here.
     Flow,
+    /// The project's repos with several (133, frame E2-A): the list, the home, Add repo, Remove.
+    Repos,
+    /// One repo's own page, by the repo's id (137, frame E2-A: a page per repo); its rows are piece 4's.
+    Repo(String),
     /// Name, base branch, the flow's delivery, the PR provider, the merge check.
     Repository,
     /// The apps: run commands and Open URLs.
@@ -110,6 +117,56 @@ pub enum ProjectSection {
     /// The notes every agent in the project gets (AGM-02).
     ProjectNotes,
     RemoveProject,
+}
+
+/// The prefix of a repo page's id on the wire: `repo:<id>`.
+const REPO_SECTION: &str = "repo:";
+
+impl ProjectSection {
+    /// The id on the wire.
+    pub fn id(&self) -> String {
+        match self {
+            Self::Flow => "flow".to_owned(),
+            Self::Repos => "repos".to_owned(),
+            Self::Repo(id) => format!("{REPO_SECTION}{id}"),
+            Self::Repository => "repository".to_owned(),
+            Self::Run => "run".to_owned(),
+            Self::Workspace => "workspace".to_owned(),
+            Self::ProjectNotes => "project_notes".to_owned(),
+            Self::RemoveProject => "remove_project".to_owned(),
+        }
+    }
+
+    /// The section of a wire id.
+    pub fn from_id(id: &str) -> Option<Self> {
+        if let Some(repo) = id.strip_prefix(REPO_SECTION) {
+            return Some(Self::Repo(repo.to_owned()));
+        }
+        Some(match id {
+            "flow" => Self::Flow,
+            "repos" => Self::Repos,
+            "repository" => Self::Repository,
+            "run" => Self::Run,
+            "workspace" => Self::Workspace,
+            "project_notes" => Self::ProjectNotes,
+            "remove_project" => Self::RemoveProject,
+            _ => return None,
+        })
+    }
+}
+
+impl Serialize for ProjectSection {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectSection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::from_id(&id)
+            .ok_or_else(|| serde::de::Error::custom(format!("not a project section: {id}")))
+    }
 }
 
 /// Where a nav row goes: one topic of the global page. A global topic is its own page: the window shows only its
@@ -270,9 +327,13 @@ pub enum Control {
         /// What turning it off asks (*Warm build · turning off · confirm (0082)*).
         confirm: Option<WarmConfirmPage>,
     },
-    /// The base branch: a dropdown of the repository's branches (`settings.branches`).
+    /// The base branch: a dropdown of the repository's branches (`settings.branches`); on a repo's page (several
+    /// repos) that repo's, by its id.
     Branch {
         value: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        repo: Option<String>,
         /// The dropdown's search field.
         search: MenuSearch,
     },
@@ -295,6 +356,47 @@ pub enum Control {
     },
     /// The About section (`settings.about`; d0071): the page draws it whole.
     About,
+    /// A project's repos (Project settings → Repos, 133; frame E2-A): a row per repo with its folder, base branch and
+    /// whether it is the home, each with Mark as home and Remove, then Add repo. Drawn across the card's width.
+    Repos {
+        /// "Repo", "Folder", "Base branch".
+        columns: Vec<String>,
+        repos: Vec<RepoRow>,
+        add: AddRepoButton,
+    },
+}
+
+/// One repo in Project settings → Repos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "SettingsRepoRow")]
+pub struct RepoRow {
+    pub id: String,
+    pub name: String,
+    /// "~/code/shop/backend".
+    pub folder: String,
+    pub base_branch: String,
+    /// "home" on the project's home.
+    pub home: Option<String>,
+    /// "Mark as home", or "Not the home" on the home.
+    pub home_action: String,
+    /// "Remove…".
+    pub remove: String,
+    /// The Remove button's name: "Remove backend".
+    pub remove_label: String,
+    /// "also in FE" on a repo other projects have too (138); `None` otherwise.
+    pub also_in: Option<String>,
+}
+
+/// Add repo: a folder picker for any git repo on the machine (133; another project having it is fine, 138).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "SettingsAddRepo")]
+pub struct AddRepoButton {
+    /// "Add repo…".
+    pub label: String,
+    /// "Pick any git repository on your machine, even one in another project."
+    pub hint: String,
+    /// The folder picker's title.
+    pub picker_title: String,
 }
 
 /// What the OS allows Otaq's notifications, as one line with the one action that fits (ATT-14, d0090).
@@ -1124,6 +1226,19 @@ pub(crate) fn app_rows(
     tool_connected: bool,
     project_agent: &str,
 ) -> Vec<Row> {
+    app_rows_in(s, p, tool_connected, project_agent, false)
+}
+
+/// [`app_rows`], `named`: a repo's page in a project with several repos (137), where even one app shows its name (it is
+/// unique across the project, and other repos' apps reach it as `OTAQ_PORT_<NAME>`); with none yet it reads as a
+/// one-app project's.
+pub(crate) fn app_rows_in(
+    s: &ProjectSettings,
+    p: &[SettingProblem],
+    tool_connected: bool,
+    project_agent: &str,
+    named: bool,
+) -> Vec<Row> {
     use crate::view_models::run_page::{ASK_LABEL, ask_tooltip, set_by_view};
     use otaq_core::board::settings::app_field;
     let add = Row {
@@ -1144,7 +1259,7 @@ pub(crate) fn app_rows(
             },
         )
     };
-    if s.apps.len() <= 1 {
+    if s.apps.is_empty() || (s.apps.len() == 1 && !named) {
         let only = s.apps.first();
         let mut rows = vec![
             Row {
@@ -1196,7 +1311,7 @@ pub(crate) fn app_rows(
             format!(
                 "Its port is $PORT in its own command and {} in every app\u{2019}s.",
                 otaq_core::naming::app_port_env_var(&app.name)
-            ),
+            ) + if named { UNIQUE_APP_NAMES } else { "" },
             text(
                 &app.name,
                 "web",
@@ -1283,11 +1398,29 @@ pub fn env_vars_row(s: &ProjectSettings, problems: &[SettingProblem]) -> Row {
 /// handed over (renamed) to the next ticket instead. Turning it off asks only when it would delete the project's warm
 /// build; while that Clear waits for a seed, the row says so. It names no build tool.
 pub fn warm_builds_row(info: &ProjectInfo, s: &ProjectSettings, warm: Option<WarmInputs>) -> Row {
+    warm_builds_row_in(info, None, s, warm)
+}
+
+/// The pages' unique-names line under an app's name on a repo's page (137).
+pub const UNIQUE_APP_NAMES: &str = " Names are unique across the project.";
+
+/// [`warm_builds_row`] on a repo's page (137): `repo` is the repo's name, whose own warm build (`warm/<KEY>/<repo>`) the
+/// switch keeps and the confirmation names; `None`: the project's.
+pub fn warm_builds_row_in(
+    info: &ProjectInfo,
+    repo: Option<&str>,
+    s: &ProjectSettings,
+    warm: Option<WarmInputs>,
+) -> Row {
+    let stock = repo.map(|name| format!("{}/{name}", info.key));
     let build = warm.and_then(|w| {
         w.list
             .builds
             .iter()
-            .find(|b| b.project.as_deref() == Some(info.key.as_str()))
+            .find(|b| match &stock {
+                Some(stock) => b.repo == *stock,
+                None => b.project.as_deref() == Some(info.key.as_str()),
+            })
             .map(|b| (b, w.now))
     });
     let clearing = build
@@ -1299,7 +1432,7 @@ pub fn warm_builds_row(info: &ProjectInfo, s: &ProjectSettings, warm: Option<War
         reason: None,
         confirm: build
             .filter(|_| s.warm_builds && clearing.is_none())
-            .map(|(b, now)| turn_off_confirm(&info.name, b, now)),
+            .map(|(b, now)| turn_off_confirm(repo.unwrap_or(&info.name), b, now)),
         clearing,
     };
     let description = match warm {
@@ -1584,8 +1717,7 @@ pub fn warm_switch_gallery() -> WarmSwitchGallery {
                 let info = ProjectInfo {
                     key: "SHOP".into(),
                     name: project.to_owned(),
-                    repo_path: String::new(),
-                    base_branch: "main".into(),
+                    repos: vec![otaq_core::repos::RepoInfo::at(String::new(), "main")],
                     agents_working: 0,
                     needs_you: 0,
                     paused_since: None,
@@ -2027,6 +2159,8 @@ pub fn edit_project(
         "resource_create" => s.resource_create = value.text()?.to_owned(),
         "resource_remove" => s.resource_remove = value.text()?.to_owned(),
         "resource_template_refresh" => s.resource_template_refresh = value.text()?.to_owned(),
+        // Ticket resources' "Runs in" with several repos (137): a repo's id.
+        "resources_run_in" => s.resources_run_in = Some(value.text()?.to_owned()),
         // One glob per line; empty lines are dropped.
         "schema_paths" => {
             s.schema_paths = value
@@ -2085,8 +2219,10 @@ mod tests {
         ProjectInfo {
             key: "BILL".into(),
             name: "billing-api".into(),
-            repo_path: "/code/billing-api".into(),
-            base_branch: "develop".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                "/code/billing-api",
+                "develop",
+            )],
             agents_working: 1,
             needs_you: 0,
             paused_since: None,
@@ -2561,7 +2697,7 @@ mod tests {
         }) else {
             panic!()
         };
-        let ids: Vec<ProjectSection> = sections.iter().map(|s| s.id).collect();
+        let ids: Vec<ProjectSection> = sections.iter().map(|s| s.id.clone()).collect();
         assert_eq!(
             ids,
             [

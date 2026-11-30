@@ -29,6 +29,7 @@ pub mod process;
 pub mod project_agents;
 pub mod protocol;
 pub mod recovery;
+pub mod repos;
 pub mod review;
 pub mod runtime;
 pub mod scheduler;

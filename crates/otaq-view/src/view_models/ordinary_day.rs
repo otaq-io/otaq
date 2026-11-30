@@ -225,6 +225,7 @@ mod tests {
                 name: "shop-web",
                 repo_path: "/Users/me/code/shop-web",
                 base_branch: "main",
+                repo_bases: &[],
                 agent_names: &[],
                 was_validating: &[],
                 agent_filter: None,

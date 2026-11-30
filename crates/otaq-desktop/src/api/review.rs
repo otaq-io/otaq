@@ -141,9 +141,7 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
         tickets(app, &project),
         app.service.send(Request::TicketMergeProposal(k())),
         app.service.send(Request::TicketApproveCheck(k())),
-        app.service.send(Request::ProjectPrProvider(ProjectParams {
-            project: project.clone(),
-        })),
+        app.service.send(Request::TicketPrProvider(k())),
         app.service.send(Request::ProjectList),
         app.service.send(Request::ProjectSettingsGet(ProjectParams {
             project: project.clone(),
@@ -167,12 +165,43 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
         Ok(Reply::Projects(list)) => list.into_iter().find(|p| p.key == project),
         _ => None,
     };
-    let (repo, project_base) = info.map_or_else(Default::default, |p| (p.repo_path, p.base_branch));
-    // The Merge check the merge would run (d0120); unread, the dialog says there is none.
-    let merge_check = match settings {
-        Ok(Reply::ProjectSettings(reply)) => reply.settings.merge_check().map(str::to_owned),
-        _ => None,
+    // One repo's folder and base; several repos' shared base, if they share one (the lead names each repo's).
+    let (repo, project_base) = info.map_or_else(Default::default, |p| match p.repos.as_slice() {
+        [only] => (only.path.clone(), only.base_branch.clone()),
+        several => (
+            String::new(),
+            otaq_view::view_models::ticket_repos::project_one_base(several)
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+    });
+    // The Merge check the merge would run (d0120); unread, the dialog says there is none. With several repos each
+    // repo's own (137), beside its base in the project, which the lock compares the ticket's base there with.
+    let (merge_check, repo_checks) = match settings {
+        Ok(Reply::ProjectSettings(reply)) => (
+            reply.settings.merge_check().map(str::to_owned),
+            reply
+                .repos
+                .iter()
+                .map(|r| {
+                    (
+                        r.repo.clone(),
+                        r.settings.merge_check().map(str::to_owned),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ),
+        _ => (None, Vec::new()),
     };
+    let repos: Vec<page::ApproveRepo> = repo_checks
+        .iter()
+        .map(|(repo, check)| page::ApproveRepo {
+            id: &repo.id,
+            name: &repo.name,
+            base: &repo.base_branch,
+            merge_check: check.as_deref(),
+        })
+        .collect();
     Ok(page::approve_view(ApproveFacts {
         ticket: &ticket,
         tickets: &all,
@@ -181,13 +210,16 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
         edited: proposal.edited.as_deref(),
         repo: &repo,
         project_base: &project_base,
+        repos: &repos,
+        // Each repo marked whether the merge lands it, read from git by the service as the merge reads it.
+        landing: &proposal.repos,
         check: &check,
         menu: board_page::approve_menu(
             &ticket,
-            &proposal.target,
+            &approve::menu_target(&proposal.target, &proposal.repos),
             &all,
             provider.as_ref(),
-            Some(proposal.commits),
+            Some(approve::menu_commits(proposal.commits, &proposal.repos)),
             &super::board::flow(app, &project).await,
         ),
         merge_check: merge_check.as_deref(),
@@ -212,10 +244,8 @@ pub(super) async fn approve_menu_of(app: &App, ticket: &Ticket) -> Option<board_
     };
     let (all, proposal, provider, flow) = tokio::join!(
         tickets(app, &project),
-        app.service.send(Request::TicketMergeProposal(k)),
-        app.service.send(Request::ProjectPrProvider(ProjectParams {
-            project: project.clone(),
-        })),
+        app.service.send(Request::TicketMergeProposal(k.clone())),
+        app.service.send(Request::TicketPrProvider(k)),
         super::board::flow(app, &project),
     );
     let Ok(Reply::MergeProposal(proposal)) = proposal else {
@@ -227,10 +257,10 @@ pub(super) async fn approve_menu_of(app: &App, ticket: &Ticket) -> Option<board_
     };
     Some(board_page::approve_menu(
         ticket,
-        &proposal.target,
+        &approve::menu_target(&proposal.target, &proposal.repos),
         &all.unwrap_or_default(),
         provider.as_ref(),
-        Some(proposal.commits),
+        Some(approve::menu_commits(proposal.commits, &proposal.repos)),
         &flow,
     ))
 }
@@ -319,8 +349,11 @@ pub async fn local_merge(app: &App, params: MergeParams) -> Result<page::MergeRe
         }
     };
     let target = match &outcome {
-        otaq_core::review::LocalMergeOutcome::Merged { target, .. }
-        | otaq_core::review::LocalMergeOutcome::Conflict { target, .. } => target.clone(),
+        // Several repos: every landed repo's (tuq 136).
+        otaq_core::review::LocalMergeOutcome::Merged { target, repos, .. } => {
+            approve::landed_into(target, repos)
+        }
+        otaq_core::review::LocalMergeOutcome::Conflict { target, .. } => target.clone(),
         _ => match app
             .service
             .send(Request::TicketMergeProposal(KeyParams {
@@ -382,11 +415,12 @@ pub async fn done_not_merged_view(
         Reply::MergeProposal(p) => p,
         other => return Err(unexpected("ticket.merge_proposal", &other)),
     };
-    Ok(approve::done_not_merged_view(
-        &ticket,
-        &proposal.target,
-        proposal.commits,
-    ))
+    let mut view = approve::done_not_merged_view(&ticket, &proposal.target, proposal.commits);
+    // Several repos: the commits of each repo that has some (tuq 136).
+    if !proposal.repos.is_empty() {
+        view.message = approve::not_merged_in_repos(&ticket.key, &proposal.repos);
+    }
+    Ok(view)
 }
 
 /// "Done, don't merge", confirmed: the ticket finishes as Done does, counting as merged, with its commits left on

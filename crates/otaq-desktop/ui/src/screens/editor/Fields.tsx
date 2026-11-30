@@ -160,6 +160,10 @@ export function WaitsForField({
   );
 }
 
+/**
+ * The base branch: one dropdown for a one-repo ticket; with several repos one per repo, each named and listing that
+ * repo's branches, and a pick moves that repo's base alone (`repo_bases`).
+ */
 export function BaseSelect({
   view,
   form,
@@ -169,23 +173,74 @@ export function BaseSelect({
   form: EditorForm;
   onChange: (f: EditorForm) => void;
 }) {
+  const repos = form.repo_bases ?? [];
+  if (repos.length === 0) {
+    return (
+      <BranchSelect
+        view={view}
+        repo={null}
+        label={view.texts.base}
+        value={form.base_branch ?? ""}
+        onPick={(id) => {
+          onChange({ ...form, base_branch: id });
+        }}
+      />
+    );
+  }
+  return (
+    <div className="editor-repo-bases">
+      {repos.map((r) => (
+        <div key={r.repo} className="editor-repo-base">
+          <span className="editor-repo-base-name">{r.name}</span>
+          <BranchSelect
+            view={view}
+            repo={r.repo}
+            label={`${view.texts.base} · ${r.name}`}
+            value={r.base_branch}
+            onPick={(id) => {
+              onChange({
+                ...form,
+                repo_bases: repos.map((o) => (o.repo === r.repo ? { ...o, base_branch: id } : o)),
+              });
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BranchSelect({
+  view,
+  repo,
+  label,
+  value,
+  onPick,
+}: {
+  view: EditorView;
+  repo: string | null;
+  label: string;
+  value: string;
+  onPick: (id: string) => void;
+}) {
   const [items, setItems] = useState<readonly MenuItem[]>([]);
   const editable = view.base.kind === "editable";
   useEffect(() => {
     if (!editable) return;
     let live = true;
-    (request("editor.branches", { project: view.project }) as Promise<MenuItem[]>).then((list) => {
+    const params = repo === null ? { project: view.project } : { project: view.project, repo };
+    (request("editor.branches", params) as Promise<MenuItem[]>).then((list) => {
       if (live) setItems(list);
     }, ignore);
     return () => {
       live = false;
     };
-  }, [editable, view.project]);
+  }, [editable, view.project, repo]);
   if (view.base.kind !== "editable") {
     return (
       <Select
-        label={view.texts.base}
-        value={`${form.base_branch ?? ""} · ${view.base.text}`}
+        label={label}
+        value={`${value} · ${view.base.text}`}
         icon="git-branch"
         mono
         trailing="lock"
@@ -195,19 +250,17 @@ export function BaseSelect({
       />
     );
   }
-  const shown = items.find((i) => i.id === form.base_branch)?.label ?? form.base_branch ?? "";
+  const shown = items.find((i) => i.id === value)?.label ?? value;
   return (
     <Select
-      label={view.texts.base}
+      label={label}
       value={shown}
       icon="git-branch"
       mono
       trailing="chevrons-up-down"
       search={view.texts.base_search}
-      items={items.map((i) => ({ ...i, checked: !i.header && i.id === form.base_branch }))}
-      onChange={(id) => {
-        onChange({ ...form, base_branch: id });
-      }}
+      items={items.map((i) => ({ ...i, checked: !i.header && i.id === value }))}
+      onChange={onPick}
     />
   );
 }

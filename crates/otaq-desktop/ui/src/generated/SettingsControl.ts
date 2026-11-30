@@ -2,11 +2,13 @@
 import type { CleanupWarmConfirm } from "./CleanupWarmConfirm";
 import type { IconName } from "./IconName";
 import type { MenuSearch } from "./MenuSearch";
+import type { SettingsAddRepo } from "./SettingsAddRepo";
 import type { SettingsButtonAction } from "./SettingsButtonAction";
 import type { SettingsChoice } from "./SettingsChoice";
 import type { SettingsEnvFile } from "./SettingsEnvFile";
 import type { SettingsEnvVar } from "./SettingsEnvVar";
 import type { SettingsOsStatus } from "./SettingsOsStatus";
+import type { SettingsRepoRow } from "./SettingsRepoRow";
 import type { SettingsReveal } from "./SettingsReveal";
 
 /**
@@ -50,7 +52,7 @@ clearing: string | null,
 /**
  * What turning it off asks (*Warm build · turning off · confirm (0082)*).
  */
-confirm: CleanupWarmConfirm | null, } | { "kind": "branch", value: string, 
+confirm: CleanupWarmConfirm | null, } | { "kind": "branch", value: string, repo?: string, 
 /**
  * The dropdown's search field.
  */
@@ -58,4 +60,8 @@ search: MenuSearch, } | { "kind": "themes" } | { "kind": "provider" } | { "kind"
 /**
  * "This is the flow's setting: changing it here changes the flow, and the flow file."
  */
-note: string, } | { "kind": "about" };
+note: string, } | { "kind": "about" } | { "kind": "repos", 
+/**
+ * "Repo", "Folder", "Base branch".
+ */
+columns: Array<string>, repos: Array<SettingsRepoRow>, add: SettingsAddRepo, };

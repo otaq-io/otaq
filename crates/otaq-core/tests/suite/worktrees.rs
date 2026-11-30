@@ -67,10 +67,14 @@ async fn fresh_start_creates_branch_and_worktree_outside_the_repo() {
     );
 
     let row = f.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.branch_name.as_deref(), Some("otaq/SHOP-1"));
-    assert_eq!(row.base_sha.as_deref(), Some(main.as_str()));
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(f.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.branch_name.as_deref(), Some("otaq/SHOP-1"));
+    assert_eq!(row_repo.base_sha.as_deref(), Some(main.as_str()));
     assert_eq!(
-        row.worktree_path.as_deref(),
+        row_repo.worktree_path.as_deref(),
         Some(expected.display().to_string().as_str())
     );
     assert!(row.branch_locked);
@@ -116,11 +120,13 @@ async fn rerunning_converges_from_any_partial_state() {
     // The worktree is gone entirely, only the branch exists; and base_sha was never stored.
     let path = first.path.display().to_string();
     git(&repo(&f), &["worktree", "remove", "--force", &path]);
-    sqlx::query("UPDATE tickets SET base_sha = NULL, worktree_path = NULL WHERE id = ?")
-        .bind(&t.id)
-        .execute(f.board.store().pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE ticket_repos SET base_sha = NULL, worktree_path = NULL WHERE ticket_id = ?",
+    )
+    .bind(&t.id)
+    .execute(f.board.store().pool())
+    .await
+    .unwrap();
     // The base moved on meanwhile: base_sha stays where the branch left it.
     commit(&repo(&f), "later.txt", "later\n");
     let again = prepare_worktree(&f.board, &data(&f), &key).await.unwrap();
@@ -208,8 +214,11 @@ async fn a_branch_the_ticket_didnt_make_is_never_taken_over() {
         theirs,
         "the other branch is left as it was"
     );
-    let row = f.board.store().ticket(&t.id).await.unwrap().unwrap();
-    assert_eq!(row.branch_name.as_deref(), Some("otaq/SHOP-1-3"));
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(f.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_repo.branch_name.as_deref(), Some("otaq/SHOP-1-3"));
     // A start after keeps the ticket's own branch.
     assert_eq!(
         place(prepare_worktree(&f.board, &data(&f), &key).await.unwrap()),

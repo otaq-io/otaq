@@ -160,38 +160,96 @@ impl Board {
         if conflict.files.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(branch) = ticket.work.as_ref().and_then(|w| w.branch.clone()) else {
-            return Ok(Vec::new());
-        };
         let Some(row) = self.store.ticket(&ticket.id).await? else {
             return Ok(Vec::new());
         };
         let project = self.project(ticket.key.project.as_str()).await?;
-        let repo = Path::new(&project.repo_path);
+        // Each repo of the ticket with a branch: its checkout, branch, and where its worktree sits in the room (a
+        // several-repo conflict names its files from the room's root, `frontend/profile.js`; a one-repo one from the
+        // repo's, with no prefix).
+        let root = ticket.room_root().filter(|_| ticket.repos.len() > 1);
+        let mut repos: Vec<(&str, &str, String)> = ticket
+            .repos
+            .iter()
+            .filter_map(|r| {
+                let branch = r.branch.as_deref()?;
+                let checkout = project.repos.iter().find(|p| p.id == r.repo)?;
+                let prefix = match (&root, r.worktree.as_deref()) {
+                    (Some(root), Some(wt)) => Path::new(wt)
+                        .strip_prefix(root)
+                        .ok()
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .filter(|p| !p.is_empty())
+                        .map(|p| format!("{p}/"))
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                Some((checkout.path.as_str(), branch, prefix))
+            })
+            .collect();
+        // The innermost repo first, so a home (no prefix) keeps only the files no other repo holds.
+        repos.sort_by_key(|(_, _, prefix)| std::cmp::Reverse(prefix.len()));
         let git = self.git()?;
-        let base = git
-            .run(repo, &["merge-base", &conflict.target, &branch])
-            .await?;
-        let range = format!("{}..{}", base.trim(), conflict.target);
-        let mut args = vec![
-            "log",
-            "--reverse",
-            "--format=%x00%H",
-            "--name-only",
-            range.as_str(),
-            "--",
-        ];
-        args.extend(conflict.files.iter().map(String::as_str));
-        let log = git.run(repo, &args).await?;
+        let mut taken: Vec<&str> = Vec::new();
         let mut moved: Vec<Moved> = Vec::new();
-        for (sha, files) in parse_log(&log) {
-            let merged: Option<(i64,)> = sqlx::query_as(
-                "SELECT number FROM tickets WHERE project_id = ? AND merge_commit_sha = ?",
+        for (checkout, branch, prefix) in &repos {
+            let files: Vec<&str> = conflict
+                .files
+                .iter()
+                .map(String::as_str)
+                .filter(|f| f.starts_with(prefix.as_str()) && !taken.contains(f))
+                .collect();
+            if files.is_empty() {
+                continue;
+            }
+            taken.extend(&files);
+            let repo = Path::new(checkout);
+            let base = git
+                .run(repo, &["merge-base", &conflict.target, branch])
+                .await?;
+            let range = format!("{}..{}", base.trim(), conflict.target);
+            let mut args = vec![
+                "log",
+                "--reverse",
+                "--format=%x00%H",
+                "--name-only",
+                range.as_str(),
+                "--",
+            ];
+            args.extend(files.iter().map(|f| &f[prefix.len()..]));
+            let log = git.run(repo, &args).await?;
+            self.group_moves(ticket, &row.project_id, &log, prefix, &mut moved)
+                .await?;
+        }
+        Ok(moved)
+    }
+
+    /// Adds `log`'s commits to `moved`, each under the ticket whose merge made it (else its short sha), its files named
+    /// with `prefix` (their repo's place in the room).
+    async fn group_moves(
+        &self,
+        ticket: &Ticket,
+        project_id: &str,
+        log: &str,
+        prefix: &str,
+        moved: &mut Vec<Moved>,
+    ) -> Result<(), BoardError> {
+        for (sha, files) in parse_log(log) {
+            let merged: Option<(i64,)> = match crate::repos::tickets::ticket_with_merge_commit(
+                self.store.pool(),
+                project_id,
+                &sha,
             )
-            .bind(&row.project_id)
-            .bind(&sha)
-            .fetch_optional(self.store.pool())
-            .await?;
+            .await?
+            {
+                Some(id) => {
+                    sqlx::query_as("SELECT number FROM tickets WHERE id = ?")
+                        .bind(id)
+                        .fetch_optional(self.store.pool())
+                        .await?
+                }
+                None => None,
+            };
             let by = match merged {
                 Some((number,)) => format!("{}-{number}", ticket.key.project),
                 None => sha.chars().take(7).collect(),
@@ -207,11 +265,12 @@ impl Board {
                 }
             };
             for file in files {
+                let file = format!("{prefix}{file}");
                 if !moved[i].files.contains(&file) {
                     moved[i].files.push(file);
                 }
             }
         }
-        Ok(moved)
+        Ok(())
     }
 }

@@ -94,7 +94,7 @@ fn seconds(line: &str) -> u64 {
 async fn a_running_hook_shows_on_the_card_and_in_the_merging_dialog() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let t = w.create("SHOP", "Card").await;
     let wt = w.start_worktree(&t).await;
     commit(&wt, "card.ts", "card\n");
@@ -205,7 +205,7 @@ async fn a_running_hook_shows_on_the_card_and_in_the_merging_dialog() {
 async fn the_cards_stop_ends_a_hanging_hook_and_nothing_is_merged() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let t = w.create("SHOP", "Card").await;
     let wt = w.start_worktree(&t).await;
     commit(&wt, "card.ts", "card\n");
@@ -295,7 +295,7 @@ async fn the_post_merge_hook_in_the_users_folder_shows_and_its_output_stays_in_h
     for exit in [0, 1] {
         let w = TestService::start().await;
         let project = w.add_project("shop-web").await;
-        let repo = PathBuf::from(&project.repo_path);
+        let repo = PathBuf::from(&project.one_repo().path);
         let t = w.create("SHOP", "Card").await;
         let wt = w.start_worktree(&t).await;
         commit(&wt, "card.ts", "card\n");

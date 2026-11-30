@@ -799,7 +799,7 @@ async fn a_full_run_records_every_stage() {
         .expect("the agent runs");
     let t = w.board.ticket(key).await.unwrap();
     assert_eq!(t.place, Place::stage_of(DEV));
-    let worktree = t.work.as_ref().unwrap().worktree.clone().unwrap();
+    let worktree = t.worktree().unwrap().to_owned();
     commit(Path::new(&worktree), "search.ts", "search\n");
 
     let validating = w

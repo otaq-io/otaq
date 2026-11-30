@@ -1,0 +1,505 @@
+diff --git a/crates/otaq-core/src/pr/service.rs b/crates/otaq-core/src/pr/service.rs
+index dfb07234..2b51782b 100644
+--- a/crates/otaq-core/src/pr/service.rs
++++ b/crates/otaq-core/src/pr/service.rs
+@@ -882,11 +882,11 @@ impl Prs {
+         // The Delivery's own skill (`skill: my-pr`) runs only on a tool that has it.
+         self.refuse_missing_skill(ticket, runs_on.tool, &first_prompt)
+             .await?;
+-        let launched = self.inner.adapters.launch(
++        let mut launched = self.inner.adapters.launch(
+             runs_on.tool,
+             &LaunchRequest {
+                 role: LaunchRole::Delivery,
+-                cwd: worktree,
++                cwd: worktree.clone(),
+                 project: ticket.key.project.to_string(),
+                 ticket: Some(ticket.key.clone()),
+                 port: 0,
+@@ -898,6 +898,8 @@ impl Prs {
+                 theme: self.inner.board.theme_in_use().await,
+             },
+         )?;
++        self.add_room_to_launch(ticket, SessionKind::Delivery, &mut launched, &worktree)
++            .await?;
+         let session = self
+             .spawn(ticket, SessionKind::Delivery, launched, &runs_on, start)
+             .await?;
+@@ -970,6 +972,48 @@ impl Prs {
+         Ok(())
+     }
+ 
++    /// A delivery session's turn ended (its own session, not Dev's agent's): once it has written the delivery's message
++    /// and no PR step is under way in it, it has nothing left to do while the ticket waits in Review, so it stops,
++    /// and nothing counts as running for the ticket. Approve & open PR later resumes its conversation
++    /// ([`Self::run_in_session`]), as for any delivery session that ended. Any other session, a message still being
++    /// written, or a ticket out of Review is left alone.
++    pub async fn delivery_turn_ended(&self, session: &str) -> Result<(), BoardError> {
++        let inner = &self.inner;
++        let Ok(info) = inner.sessions.info(session) else {
++            return Ok(());
++        };
++        let Some(key) = info
++            .ticket
++            .as_ref()
++            .filter(|_| info.kind == SessionKind::Delivery && info.is_running())
++        else {
++            return Ok(());
++        };
++        let board = &inner.board;
++        let ticket = board.ticket(&key.to_string()).await?;
++        if ticket.status != Status::WaitingForYou || board.pr_flow(&ticket.id).await?.is_some() {
++            return Ok(());
++        }
++        if !board
++            .delivery_message(&ticket.id)
++            .await?
++            .is_some_and(|m| m.is_ready())
++        {
++            return Ok(());
++        }
++        if !inner
++            .deliveries
++            .pending(session)
++            .await
++            .map_err(other)?
++            .is_empty()
++        {
++            return Ok(());
++        }
++        tracing::info!(key = %ticket.key, session, "the message is written: its delivery session stops");
++        inner.sessions.stop(session).await.map_err(other)
++    }
++
+     async fn spawn(
+         &self,
+         ticket: &Ticket,
+@@ -1473,11 +1517,11 @@ impl Prs {
+             SessionKind::Delivery => LaunchRole::Delivery,
+             _ => LaunchRole::TicketAgent,
+         };
+-        let launched = inner.adapters.launch(
++        let mut launched = inner.adapters.launch(
+             runs_on.tool,
+             &LaunchRequest {
+                 role,
+-                cwd: worktree,
++                cwd: worktree.clone(),
+                 project: ticket.key.project.to_string(),
+                 ticket: Some(ticket.key.clone()),
+                 port,
+@@ -1489,8 +1533,42 @@ impl Prs {
+                 theme: self.inner.board.theme_in_use().await,
+             },
+         )?;
++        self.add_room_to_launch(ticket, kind, &mut launched, &worktree)
++            .await?;
+         self.spawn(ticket, kind, launched, &runs_on, start).await
+     }
++
++    /// A several-repo room's launch additions for a PR step's session at `root`, as its other sessions get them: the
++    /// ticket's agent resumed for it everything [`crate::repos::config::add_to_launch`] adds, as when it started; a
++    /// delivery session (the message writer's, Open PR's, Push's) only the git folders its commits and pushes go through
++    /// ([`crate::repos::config::add_git_to_launch`]), no repo's MCP servers (piece 7). A one-repo ticket's launch stays
++    /// as it was.
++    async fn add_room_to_launch(
++        &self,
++        ticket: &Ticket,
++        kind: SessionKind,
++        launched: &mut Launched,
++        root: &std::path::Path,
++    ) -> Result<(), BoardError> {
++        let board = &self.inner.board;
++        let project = board.project(ticket.key.project.as_str()).await?;
++        let (adapters, key) = (&self.inner.adapters, ticket.key.to_string());
++        match kind {
++            SessionKind::Delivery => {
++                crate::repos::config::add_git_to_launch(
++                    board, adapters, launched, &project, &ticket.id, &key, root,
++                )
++                .await
++            }
++            _ => {
++                crate::repos::config::add_to_launch(
++                    board, adapters, launched, &project, &ticket.id, &key, root,
++                )
++                .await
++            }
++        }
++        Ok(())
++    }
+ }
+ 
+ impl Board {
+diff --git a/crates/otaq-core/src/repos/config.rs b/crates/otaq-core/src/repos/config.rs
+index 1ecf0906..9b27e281 100644
+--- a/crates/otaq-core/src/repos/config.rs
++++ b/crates/otaq-core/src/repos/config.rs
+@@ -9,8 +9,9 @@
+ //! `--additional-mcp-config` with `cwd`; OpenCode `mcp.<n>.cwd` in its config content), as
+ //! `ideas/home-folders/repo-config-orchestration-probe.md` found works in all four.
+ //!
+-//! What gets them: a ticket's agent, its checker and its helpers, each in its own room ([`add_to_launch`]); never a
+-//! one-repo room (its session starts in the repo, whose servers the tool loads itself, tech spec decision 3), and never
++//! What gets them: a ticket's agent, its checker and its helpers, each in its own room ([`add_to_launch`]; a delivery
++//! session gets only the room's git folders, [`add_git_to_launch`], and an answer session nothing); never a one-repo
++//! room (its session starts in the repo, whose servers the tool loads itself, tech spec decision 3), and never
+ //! the folder the session starts in, the home (121): the tool loads its servers as it always does. A repo's servers are
+ //! added only when the tool trusts that repo's checkout, as its hooks are run ([`super::hooks`]): a tool that trusts
+ //! a folder before reading its project config (Copilot, Codex) would not have started them either.
+@@ -218,8 +219,8 @@ pub fn room_servers(
+ /// Adds the repos' servers to a ticket session's `launched` (its agent, its checker, a helper; tuq 140): the ticket's
+ /// room, at `root` when the session's room is elsewhere (a helper's own), each repo's servers for the session's tool
+ /// as [`room_servers`] picks them, trusted as [`crate::agent_tools::setup::Trust::trusts`] says, and the git folders
+-/// its worktrees commit through ([`git_folders`], [`crate::agent_tools::AgentTool::add_repo_git_folders`]). A one-repo
+-/// room and a room that can't be read leave the launch as it was.
++/// its worktrees commit through ([`add_git_to_launch`]). A one-repo room and a room that can't be read leave the
++/// launch as it was.
+ pub async fn add_to_launch(
+     board: &Board,
+     adapters: &Adapters,
+@@ -229,8 +230,51 @@ pub async fn add_to_launch(
+     key: &str,
+     root: &Path,
+ ) {
+-    if project.repos.len() < 2 {
++    let Some(room) = several_repo_room(board, project, ticket_id, key, root).await else {
+         return;
++    };
++    adapters.add_repo_git_folders(launched, &git_folders(&room));
++    let tool = launched.tool;
++    let mut trusted = Vec::new();
++    for repo in &room.repos {
++        if board.trust().trusts(tool, Path::new(&repo.repo.path)).await {
++            trusted.push(repo.repo.id.clone());
++        }
++    }
++    let servers = room_servers(tool, &room, |r| trusted.contains(&r.repo.id));
++    adapters.add_repo_servers(launched, &servers);
++}
++
++/// Only the git part of [`add_to_launch`], for a ticket's delivery session (the message writer's, Open PR's, Push's),
++/// which commits and pushes in every repo but gets no repo's MCP servers (piece 7): every repo's git folders, trusted
++/// or not and the home's too, through the adapter's [`crate::agent_tools::AgentTool::add_repo_git_folders`] (Codex:
++/// `--add-dir` for each and git's automatic maintenance off). A one-repo room and a room that can't be read leave the
++/// launch as it was.
++pub async fn add_git_to_launch(
++    board: &Board,
++    adapters: &Adapters,
++    launched: &mut Launched,
++    project: &Project,
++    ticket_id: &str,
++    key: &str,
++    root: &Path,
++) {
++    if let Some(room) = several_repo_room(board, project, ticket_id, key, root).await {
++        adapters.add_repo_git_folders(launched, &git_folders(&room));
++    }
++}
++
++/// The ticket's room at `root` ([`rebased`]) when the project and the room have several repos; `None` for one repo or
++/// a room that can't be read (logged).
++async fn several_repo_room(
++    board: &Board,
++    project: &Project,
++    ticket_id: &str,
++    key: &str,
++    root: &Path,
++) -> Option<Room> {
++    if project.repos.len() < 2 {
++        return None;
+     }
+     let room = match super::room::ticket_room(
+         board.store().pool(),
+@@ -243,25 +287,11 @@ pub async fn add_to_launch(
+     {
+         Ok(room) => room,
+         Err(e) => {
+-            tracing::warn!(ticket = key, error = %e, "can't read the ticket's room for its repos' MCP servers");
+-            return;
++            tracing::warn!(ticket = key, error = %e, "can't read the ticket's room for its repos' launch additions");
++            return None;
+         }
+     };
+-    if room.is_one_repo() {
+-        return;
+-    }
+-    let room = rebased(room, root);
+-    // Every repo's git folders, trusted or not and the home's too: the session commits in each worktree.
+-    adapters.add_repo_git_folders(launched, &git_folders(&room));
+-    let tool = launched.tool;
+-    let mut trusted = Vec::new();
+-    for repo in &room.repos {
+-        if board.trust().trusts(tool, Path::new(&repo.repo.path)).await {
+-            trusted.push(repo.repo.id.clone());
+-        }
+-    }
+-    let servers = room_servers(tool, &room, |r| trusted.contains(&r.repo.id));
+-    adapters.add_repo_servers(launched, &servers);
++    (!room.is_one_repo()).then(|| rebased(room, root))
+ }
+ 
+ /// The git folders outside a several-repo room that its worktrees commit through
+diff --git a/crates/otaq-core/src/service/mod.rs b/crates/otaq-core/src/service/mod.rs
+index 4a1c0445..3b23d4dc 100644
+--- a/crates/otaq-core/src/service/mod.rs
++++ b/crates/otaq-core/src/service/mod.rs
+@@ -520,6 +520,7 @@ impl Shared {
+             let deliveries = self.deliveries.clone();
+             let validation = self.validation.clone();
+             let review = self.review.clone();
++            let prs = self.prs.clone();
+             let (session, ticket_id) = (session.clone(), ticket_id.clone());
+             tokio::spawn(async move {
+                 if let Err(e) = validation.agent_turn_ended(&ticket_id).await {
+@@ -529,8 +530,15 @@ impl Shared {
+                 if let Err(e) = review.after_agent_turn(&ticket_id).await {
+                     tracing::warn!(session, error = %e, "can't clean up after stage done");
+                 }
+-                if let Err(e) = deliveries.deliver_if_ready(&session).await {
+-                    tracing::warn!(session, error = %e, "delivery failed");
++                match deliveries.deliver_if_ready(&session).await {
++                    // Nothing typed: a delivery session that wrote the message is done.
++                    Ok(0) => {
++                        if let Err(e) = prs.delivery_turn_ended(&session).await {
++                            tracing::warn!(session, error = %e, "can't end the delivery session");
++                        }
++                    }
++                    Ok(_) => {}
++                    Err(e) => tracing::warn!(session, error = %e, "delivery failed"),
+                 }
+             });
+         }
+diff --git a/crates/otaq-desktop/src/api/review.rs b/crates/otaq-desktop/src/api/review.rs
+index 2901b675..76b7740e 100644
+--- a/crates/otaq-desktop/src/api/review.rs
++++ b/crates/otaq-desktop/src/api/review.rs
+@@ -211,6 +211,8 @@ pub async fn approve(app: &App, params: Params) -> Result<page::ApproveView, Req
+         repo: &repo,
+         project_base: &project_base,
+         repos: &repos,
++        // The repos the merge lands, read from git by the service: the board's ticket list marks none as changed.
++        landing: &proposal.repos,
+         check: &check,
+         menu: board_page::approve_menu(
+             &ticket,
+diff --git a/crates/otaq-view/src/view_models/review_page.rs b/crates/otaq-view/src/view_models/review_page.rs
+index 06835b1c..8720ccd3 100644
+--- a/crates/otaq-view/src/view_models/review_page.rs
++++ b/crates/otaq-view/src/view_models/review_page.rs
+@@ -244,6 +244,10 @@ pub struct ApproveFacts<'a> {
+     /// With several repos (137): each of the project's repos, with its own base in the project and its own Merge
+     /// check, which the lock and the Merge check's line read repo by repo. Empty for one repo (or unread).
+     pub repos: &'a [ApproveRepo<'a>],
++    /// With several repos: each repo's commits beyond its base as the service read them from git
++    /// (`MergeProposal.repos`). The repos with commits, not landed yet, are the ones the merge lands (tuq 136); a repo
++    /// the ticket didn't change has none. Empty for one repo (or unread).
++    pub landing: &'a [otaq_core::board::merge::RepoCommits],
+     pub check: &'a ApproveCheck,
+     pub menu: ApproveMenu,
+     /// The project's Merge check command (d0120), `None` when it has none.
+@@ -325,10 +329,6 @@ pub fn wants_to_run(agent: &str) -> String {
+     )
+ }
+ 
+-/// The merge's lead: "Squashed into one commit on main. Your folder fast-forwards if main is checked out and clean.";
+-/// for a several-repo ticket, one commit in each repo it changed, each named with its branch, and no order or count
+-/// (tuq 136): "Squashed into one commit in each repo: backend into main, frontend into develop. Each repo's folder
+-/// fast-forwards if that branch is checked out and clean."
+ /// The ticket with the repos it changed, as the board read them from git; the ticket itself when unread.
+ fn as_read<'a>(f: &ApproveFacts<'a>) -> &'a Ticket {
+     f.tickets
+@@ -338,35 +338,51 @@ fn as_read<'a>(f: &ApproveFacts<'a>) -> &'a Ticket {
+         .unwrap_or(f.ticket)
+ }
+ 
+-/// Where the merge goes, as the dialog names it: the merge's target, which with several repos is its targets line
+-/// (`MergeProposal.target`, [`otaq_core::board::merge::targets_line`]): "main", or "main in backend, develop in
+-/// frontend" for the repos it changed. Unread, the repos the board read as changed (else every repo not landed).
+-fn shown_targets(f: &ApproveFacts) -> String {
+-    if f.ticket.repos.len() < 2 || !f.target.is_empty() {
+-        return f.target.to_owned();
+-    }
+-    let read = as_read(f);
+-    let changed = read.repos.iter().any(|r| r.changed);
+-    let pairs: Vec<(&str, &str)> = read
++/// The repos a several-repo ticket's merge lands, each with the branch it goes into: the ones with commits beyond their
++/// base and not landed yet, as the service read them ([`ApproveFacts::landing`]); else the ones the board read as
++/// changed, else every repo not landed. A repo the ticket didn't change never lands, so it is never named.
++fn merged_repos<'a>(
++    f: &ApproveFacts<'a>,
++) -> Vec<(&'a otaq_core::board::tickets::TicketRepoInfo, &'a str)> {
++    let with_commits: Vec<_> = f
++        .ticket
+         .repos
+         .iter()
+-        .filter(|r| if changed { r.changed } else { !r.landed })
+-        .map(|r| (r.name.as_str(), r.base.branch()))
++        .filter(|r| !r.landed)
++        .filter_map(|r| {
++            f.landing
++                .iter()
++                .find(|l| l.repo_id == r.repo && l.commits > 0)
++                .map(|l| (r, l.target.as_str()))
++        })
+         .collect();
+-    otaq_core::board::merge::targets_line(&pairs)
+-}
+-
+-/// The repos a several-repo ticket's merge goes to: the ones it changed, as the board read them, else every repo not
+-/// landed.
+-fn merged_repos<'a>(f: &ApproveFacts<'a>) -> Vec<&'a otaq_core::board::tickets::TicketRepoInfo> {
++    if !with_commits.is_empty() {
++        return with_commits;
++    }
+     let read = as_read(f);
+     let changed = read.repos.iter().any(|r| r.changed);
+     read.repos
+         .iter()
+         .filter(|r| if changed { r.changed } else { !r.landed })
++        .map(|r| (r, r.base.branch()))
+         .collect()
+ }
+ 
++/// Where the merge goes, as the dialog names it: the merge's target, which with several repos is its targets line
++/// (`MergeProposal.target`, [`otaq_core::board::merge::targets_line`]): "main", or "main in backend, develop in
++/// frontend". With the service's commits per repo, only the repos the merge lands ([`merged_repos`]); unread, the
++/// repos the board read as changed (else every repo not landed).
++fn shown_targets(f: &ApproveFacts) -> String {
++    if f.ticket.repos.len() < 2 || (f.landing.is_empty() && !f.target.is_empty()) {
++        return f.target.to_owned();
++    }
++    let pairs: Vec<(&str, &str)> = merged_repos(f)
++        .into_iter()
++        .map(|(r, target)| (r.name.as_str(), target))
++        .collect();
++    otaq_core::board::merge::targets_line(&pairs)
++}
++
+ /// Whether a several-repo ticket merges off its project's bases: a repo it merges into a branch other than that repo's
+ /// own base in the project ("frontend on release/2.3"), each repo against its own. Unread repos fall back to the base
+ /// the project's repos share, if any.
+@@ -374,7 +390,7 @@ fn several_off_base(f: &ApproveFacts, target: &str) -> bool {
+     if f.repos.is_empty() {
+         return !f.project_base.is_empty() && target != f.project_base;
+     }
+-    merged_repos(f).iter().any(|r| {
++    merged_repos(f).iter().any(|(r, _)| {
+         f.repos
+             .iter()
+             .find(|p| p.id == r.repo)
+@@ -390,7 +406,7 @@ fn merge_check_note(f: &ApproveFacts) -> MergeCheckNote {
+     }
+     let checks: Vec<(&str, Option<&str>)> = merged_repos(f)
+         .iter()
+-        .map(|r| {
++        .map(|(r, _)| {
+             let check = f
+                 .repos
+                 .iter()
+@@ -407,7 +423,7 @@ fn runs_merge_check(f: &ApproveFacts) -> bool {
+     if f.ticket.repos.len() < 2 || f.repos.is_empty() {
+         return f.merge_check.is_some_and(|c| !c.trim().is_empty());
+     }
+-    merged_repos(f).iter().any(|r| {
++    merged_repos(f).iter().any(|(r, _)| {
+         f.repos
+             .iter()
+             .find(|p| p.id == r.repo)
+@@ -416,6 +432,10 @@ fn runs_merge_check(f: &ApproveFacts) -> bool {
+     })
+ }
+ 
++/// The merge's lead: "Squashed into one commit on main. Your folder fast-forwards if main is checked out and clean.";
++/// for a several-repo ticket, one commit in each repo it changed, each named with its branch, and no order or count
++/// (tuq 136): "Squashed into one commit in each repo: backend into main, frontend into develop. Each repo's folder
++/// fast-forwards if that branch is checked out and clean."
+ fn merge_lead(f: &ApproveFacts) -> String {
+     let ticket = f.ticket;
+     if ticket.repos.len() < 2 {
+@@ -424,13 +444,9 @@ fn merge_lead(f: &ApproveFacts) -> String {
+             t = f.target
+         );
+     }
+-    let read = as_read(f);
+-    let changed = read.repos.iter().any(|r| r.changed);
+-    let repos: Vec<String> = read
+-        .repos
+-        .iter()
+-        .filter(|r| if changed { r.changed } else { !r.landed })
+-        .map(|r| format!("{} into {}", r.name, r.base.branch()))
++    let repos: Vec<String> = merged_repos(f)
++        .into_iter()
++        .map(|(r, target)| format!("{} into {target}", r.name))
+         .collect();
+     format!(
+         "Squashed into one commit in each repo: {}. Each repo\u{2019}s folder fast-forwards if that branch is checked \
+@@ -1360,6 +1376,7 @@ mod tests {
+             repo: "/nowhere/code/shop-web",
+             project_base: "main",
+             repos: &[],
++            landing: &[],
+             check,
+             menu: approve_menu(
+                 t,
+@@ -2175,6 +2192,60 @@ mod tests {
+         );
+     }
+ 
++    /// A three-repo project whose ticket changed two: the lead and the title name only the two, as the service's
++    /// commits per repo say, though the board's ticket list (`ticket.list`) marks no repo changed and the service's
++    /// target line names all three.
++    #[test]
++    fn the_merge_lead_names_only_the_repos_that_land() {
++        use otaq_core::board::merge::RepoCommits;
++        let mut t = two_repo_ticket();
++        let mut admin = t.repos[0].clone();
++        admin.repo = "r3".into();
++        admin.name = "admin".into();
++        admin.base = otaq_core::board::tickets::Base::Branch("release".into());
++        t.repos.push(admin);
++        let all = vec![t.clone()];
++        let commits = |id: &str, name: &str, target: &str, commits: u32| RepoCommits {
++            repo_id: id.into(),
++            repo: name.into(),
++            target: target.into(),
++            commits,
++        };
++        let landing = [
++            commits("r1", "backend", "main", 2),
++            commits("r2", "frontend", "develop", 1),
++            commits("r3", "admin", "release", 0),
++        ];
++        let line = "main in backend, develop in frontend, release in admin";
++        let v = approve_view(ApproveFacts {
++            landing: &landing,
++            ..facts(&t, &all, line, &ApproveCheck::Unchanged)
++        });
++        assert_eq!(
++            v.confirm.lead,
++            "Squashed into one commit in each repo: backend into main, frontend into develop. Each repo\u{2019}s \
++             folder fast-forwards if that branch is checked out and clean."
++        );
++        assert_eq!(
++            v.confirm.title,
++            "Merge SHOP-18 into main in backend, develop in frontend"
++        );
++        // A repo landed already isn't named again.
++        let mut landed = t.clone();
++        landed.repos[0].landed = true;
++        let v = approve_view(ApproveFacts {
++            landing: &landing,
++            ..facts(&landed, &all, line, &ApproveCheck::Unchanged)
++        });
++        assert!(
++            v.confirm
++                .lead
++                .starts_with("Squashed into one commit in each repo: frontend into develop."),
++            "{}",
++            v.confirm.lead
++        );
++    }
++
+     /// Several repos landed: the toast names every repo's target and squash commit, and each repo whose fetch failed
+     /// has its own warning, naming it; a waiting ticket that started says where it branched from.
+     #[test]

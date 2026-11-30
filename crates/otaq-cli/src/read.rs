@@ -647,7 +647,20 @@ pub fn show_text(
         text.push_str(&format!("Waiting on:  {signal}\n"));
     }
     text.push_str(&format!("Priority:    {}\n", ticket.priority));
-    text.push_str(&format!("Base:        {}\n", ticket.base.branch()));
+    // Several repos: each repo's own ("main in backend, develop in frontend"), or the one they share.
+    let per_repo = |value: &dyn Fn(&otaq_core::board::tickets::TicketRepoInfo) -> Option<&str>| {
+        let pairs: Vec<(&str, &str)> = ticket
+            .repos
+            .iter()
+            .filter_map(|r| Some((r.name.as_str(), value(r)?)))
+            .collect();
+        (!pairs.is_empty()).then(|| otaq_core::board::merge::targets_line(&pairs))
+    };
+    let base = match ticket.repos.len() {
+        0 | 1 => ticket.base().branch().to_owned(),
+        _ => per_repo(&|r| Some(r.base.branch())).unwrap_or_default(),
+    };
+    text.push_str(&format!("Base:        {base}\n"));
     if !ticket.depends_on.is_empty() {
         let parents: Vec<String> = ticket
             .depends_on
@@ -656,7 +669,11 @@ pub fn show_text(
             .collect();
         text.push_str(&format!("Depends on:  {}\n", parents.join(", ")));
     }
-    if let Some(branch) = ticket.work.as_ref().and_then(|w| w.branch.as_deref()) {
+    let branch = match ticket.repos.len() {
+        0 | 1 => ticket.branch().map(str::to_owned),
+        _ => per_repo(&|r| r.branch.as_deref()),
+    };
+    if let Some(branch) = branch {
         text.push_str(&format!("Branch:      {branch}\n"));
     }
     let origin = if ticket.created_by.is_agent() {
@@ -729,21 +746,56 @@ fn readiness_line(state: &Readiness) -> String {
 }
 
 fn project_line(project: &ProjectInfo) -> String {
-    format!(
-        "{:<6} {:<20} {:<12} {}",
-        project.key, project.name, project.base_branch, project.repo_path
-    )
+    match project.repos.as_slice() {
+        [] | [_] => format!(
+            "{:<6} {:<20} {:<12} {}",
+            project.key,
+            project.name,
+            project.repos.first().map_or("", |r| r.base_branch.as_str()),
+            project.folder()
+        ),
+        // Several repos: the project's folder, then each repo's base and checkout on its own line.
+        several => {
+            let mut out = format!(
+                "{:<6} {:<20} {:<12} {}",
+                project.key,
+                project.name,
+                "",
+                project.folder()
+            );
+            for repo in several {
+                out.push_str(&format!(
+                    "\n{:<6} {:<20} {:<12} {}",
+                    "", repo.name, repo.base_branch, repo.path
+                ));
+            }
+            out
+        }
+    }
 }
 
 fn project_text(project: &ProjectInfo) -> String {
+    let repos = match project.repos.as_slice() {
+        [] | [_] => format!(
+            "Repository:  {}\nBase branch: {}",
+            project.folder(),
+            project.repos.first().map_or("", |r| r.base_branch.as_str())
+        ),
+        several => {
+            let mut out = format!("Folder:      {}\nRepos:", project.folder());
+            for repo in several {
+                let home = if repo.home { " (home)" } else { "" };
+                out.push_str(&format!(
+                    "\n  {}{home}: {} on {}",
+                    repo.name, repo.path, repo.base_branch
+                ));
+            }
+            out
+        }
+    };
     format!(
-        "{} · {}\nRepository:  {}\nBase branch: {}\nAgents:      {} working, {} need you",
-        project.key,
-        project.name,
-        project.repo_path,
-        project.base_branch,
-        project.agents_working,
-        project.needs_you
+        "{} · {}\n{repos}\nAgents:      {} working, {} need you",
+        project.key, project.name, project.agents_working, project.needs_you
     )
 }
 
@@ -774,7 +826,10 @@ mod tests {
             priority: Priority::default(),
             place,
             status,
-            base: Base::Branch("main".into()),
+            repos: vec![otaq_core::board::tickets::TicketRepoInfo {
+                base: Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: false,
             depends_on: Vec::new(),
             flags: Flags::default(),
@@ -797,6 +852,60 @@ mod tests {
             question: None,
             pushed_differs: None,
         }
+    }
+
+    /// Several repos (tuq 122, 137): `otaq ticket show` names each repo's base and branch where they differ, the one
+    /// they share otherwise; a one-repo ticket reads as always.
+    #[test]
+    fn show_names_each_repos_base_and_branch() {
+        use otaq_core::board::tickets::{Base, TicketRepoInfo};
+        let flow = otaq_core::flow::default_flow();
+        let b40 = otaq_core::naming::branch("SHOP-40");
+        let b40_2 = format!("{b40}-2");
+        let b41 = otaq_core::naming::branch("SHOP-41");
+        let line = |t: &Ticket, start: &str| {
+            show_text(t, &[], None, None, &flow)
+                .lines()
+                .find(|l| l.starts_with(start))
+                .map(str::to_owned)
+        };
+        let mut t = ticket(
+            "SHOP-40",
+            Status::Working,
+            Place::of(Status::Working, None, None),
+        );
+        let repo = |name: &str, base: &str, branch: &str| TicketRepoInfo {
+            repo: format!("id-{name}"),
+            name: name.into(),
+            base: Base::Branch(base.into()),
+            branch: Some(branch.into()),
+            ..Default::default()
+        };
+        t.repos = vec![
+            repo("backend", "main", &b40),
+            repo("frontend", "develop", &b40_2),
+        ];
+        assert_eq!(
+            line(&t, "Base:").as_deref(),
+            Some("Base:        main in backend, develop in frontend")
+        );
+        assert_eq!(
+            line(&t, "Branch:"),
+            Some(format!(
+                "Branch:      {b40} in backend, {b40_2} in frontend"
+            ))
+        );
+        t.repos[1] = repo("frontend", "main", &b40);
+        assert_eq!(line(&t, "Base:").as_deref(), Some("Base:        main"));
+        assert_eq!(line(&t, "Branch:"), Some(format!("Branch:      {b40}")));
+        let mut one = ticket(
+            "SHOP-41",
+            Status::Working,
+            Place::of(Status::Working, None, None),
+        );
+        one.repos[0].branch = Some(b41.clone());
+        assert_eq!(line(&one, "Base:").as_deref(), Some("Base:        main"));
+        assert_eq!(line(&one, "Branch:"), Some(format!("Branch:      {b41}")));
     }
 
     fn filter(text: &str) -> StatusFilter {
@@ -950,5 +1059,51 @@ mod tests {
             assert!(shown_by("merged", t), "{}", t.key);
             assert!(shown_by("done", t), "{}", t.key);
         }
+    }
+
+    /// `otaq project show` of a project with two repos on different bases lists each repo with its base; one repo
+    /// reads as today.
+    #[test]
+    fn a_project_shows_each_repos_base() {
+        use otaq_core::repos::RepoInfo;
+        let mut p = ProjectInfo {
+            key: "SHOP".into(),
+            name: "shop".into(),
+            repos: vec![RepoInfo::at("/code/shop-web", "main")],
+            agents_working: 1,
+            needs_you: 0,
+            paused_since: None,
+            paused_by: None,
+        };
+        assert_eq!(
+            project_text(&p),
+            "SHOP \u{b7} shop\nRepository:  /code/shop-web\nBase branch: main\nAgents:      1 working, 0 need you"
+        );
+        p.repos = vec![
+            RepoInfo::at("/code/shop/backend", "main"),
+            RepoInfo::at("/code/shop/frontend", "develop"),
+        ];
+        // The folder the repos share is built from their path parts: the platform's separator.
+        let shop = "/code/shop".replace('/', std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(
+            project_text(&p),
+            format!(
+                "SHOP \u{b7} shop\nFolder:      {shop}\nRepos:\n  backend: /code/shop/backend on main\n  frontend: \
+                 /code/shop/frontend on develop\nAgents:      1 working, 0 need you"
+            )
+        );
+        let line = project_line(&p);
+        let rows: Vec<Vec<&str>> = line
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                vec!["SHOP", "shop", shop.as_str()],
+                vec!["backend", "main", "/code/shop/backend"],
+                vec!["frontend", "develop", "/code/shop/frontend"],
+            ]
+        );
     }
 }

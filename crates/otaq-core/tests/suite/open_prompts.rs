@@ -46,7 +46,7 @@ async fn codex_session(w: &TestService, ticket: &Ticket, kind: SessionKind) -> S
             }),
             program: "sh".into(),
             args: Vec::new(),
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![("PS1".into(), String::new())],
             size: TerminalSize {
                 cols: 160,
@@ -305,7 +305,7 @@ async fn a_project_agents_second_prompt_reads_needs_you_once_drawn() {
             ticket: None,
             program: "sh".into(),
             args: Vec::new(),
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![("PS1".into(), String::new())],
             size: TerminalSize {
                 cols: 160,

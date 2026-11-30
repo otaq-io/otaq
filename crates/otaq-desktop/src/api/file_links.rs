@@ -88,7 +88,17 @@ async fn folder(app: &App, session: &str) -> Result<Option<PathBuf>, RequestErro
                 Reply::Projects(list) => Ok(list
                     .into_iter()
                     .find(|p| p.key == info.project)
-                    .map(|p| PathBuf::from(p.repo_path))),
+                    .and_then(|p| match info.kind {
+                        // A project terminal opens in the project's folder: its home, else the folder its repos share.
+                        SessionKind::Project => Some(PathBuf::from(p.folder())),
+                        // Noyan works in the home's checkout, else the first repo's (`repos::room::project_agent_folder`).
+                        _ => p
+                            .repos
+                            .iter()
+                            .find(|r| r.home)
+                            .or_else(|| p.repos.first())
+                            .map(|r| PathBuf::from(&r.path)),
+                    })),
                 other => Err(unexpected("project.list", &other)),
             }
         }
@@ -101,7 +111,8 @@ async fn folder(app: &App, session: &str) -> Result<Option<PathBuf>, RequestErro
                 }))
                 .await?
             {
-                Reply::Ticket(t) => Ok(t.work.and_then(|w| w.worktree).map(PathBuf::from)),
+                // The session's folder: the room's root (a several-repo ticket's), else the ticket's worktree.
+                Reply::Ticket(t) => Ok(t.room_root()),
                 other => Err(unexpected("ticket.get", &other)),
             }
         }

@@ -9,6 +9,7 @@ import { openOverlay } from "../../app/overlays";
 import type { OverlayProps, TicketProps } from "../../app/registry";
 import { Button, Dialog, Field, TextArea, TextInput } from "../../components";
 import type { PrAnswer } from "../../generated/PrAnswer";
+import type { PrCommitField } from "../../generated/PrCommitField";
 import type { PrDialogView } from "../../generated/PrDialogView";
 import type { PrOpenBox } from "../../generated/PrOpenBox";
 import type { PrPushIntro } from "../../generated/PrPushIntro";
@@ -24,6 +25,7 @@ import {
   fieldsOf,
   isStale,
   POLL_MS,
+  pollAfterAnswers,
   polls,
   type Press,
   proposalArrived,
@@ -156,7 +158,7 @@ export function Proposed({
             rows={1}
             grow
             invalid={view.commits[i]?.refused}
-            label={view.commits[i]?.sha ?? view.commits_label}
+            label={commitLabel(view.commits[i]) ?? view.commits_label}
             value={message}
             onChange={(v) => {
               onEdit("commit", v, i);
@@ -360,16 +362,11 @@ export function OpenPrDialog({ params, close }: OverlayProps<"open_pr">) {
   }, [key, params.approveAnyway, params.intro, apply, close]);
 
   const view = answer?.outcome === "dialog" ? answer.view : null;
-  // While the skill works, the flow is asked again every second.
+  // While the skill works, the flow is asked again a second after each answer (`pollAfterAnswers`).
   const polling = view !== null && intro === null && polls(view);
   useEffect(() => {
     if (!polling) return;
-    const timer = setInterval(() => {
-      (request("pr.view", { key }) as Promise<PrAnswer>).then(apply, ignore);
-    }, POLL_MS);
-    return () => {
-      clearInterval(timer);
-    };
+    return pollAfterAnswers(() => request("pr.view", { key }) as Promise<PrAnswer>, apply, POLL_MS);
   }, [polling, key, apply]);
   // The branch name is checked once it stayed the same for a moment.
   useEffect(() => {
@@ -627,6 +624,13 @@ export function OpenPrDialog({ params, close }: OverlayProps<"open_pr">) {
       );
     }
   }
+}
+
+/** A commit field's label: its sha, after its repo's name when the ticket's PRs are in several repos
+ * ("backend · a1b2c3d4"). */
+function commitLabel(commit: PrCommitField | undefined): string | undefined {
+  if (commit === undefined) return undefined;
+  return commit.repo === undefined ? commit.sha : `${commit.repo} \u00b7 ${commit.sha}`;
 }
 
 /** The PR box under the tabs while the ticket's PR is open (REV-13): Otaq doesn't watch it. */

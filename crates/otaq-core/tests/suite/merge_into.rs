@@ -35,7 +35,7 @@ async fn reviewed(w: &TestService, title: &str, files: &[(&str, &str)]) -> (Tick
 }
 
 fn branch(t: &Ticket) -> String {
-    t.work.as_ref().and_then(|w| w.branch.clone()).unwrap()
+    t.branch().map(str::to_owned).unwrap()
 }
 
 fn head(repo: &Path, branch: &str) -> String {
@@ -46,7 +46,7 @@ fn head(repo: &Path, branch: &str) -> String {
 async fn merging_shop20_into_shop18_squashes_it_onto_shop18s_branch() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     fillers_until(&w, 18).await;
     let (shop18, wt18) = reviewed(&w, "Checkout API", &[("api.ts", "api\n")]).await;
     w.create("SHOP", "filler").await;
@@ -113,14 +113,7 @@ async fn merging_shop20_into_shop18_squashes_it_onto_shop18s_branch() {
     assert_eq!(ticket.flags.merged_into, Some(shop18.key.clone()));
     assert!(!ticket.place.is_done(), "not Done");
     assert!(!wt20.exists(), "worktree removed");
-    assert!(
-        ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.worktree.as_ref())
-            .is_none(),
-        "no worktree recorded"
-    );
+    assert!(ticket.worktree().is_none(), "no worktree recorded");
     git(
         &repo,
         &[
@@ -174,7 +167,7 @@ async fn a_host_with_an_open_pr_goes_back_to_review_and_keeps_its_pr() {
     w.add_project("shop-web").await;
     let (host, _) = reviewed(&w, "Checkout API", &[("api.ts", "api\n")]).await;
     w.force_status(&host, Status::PrOpen).await;
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&host.id)
         .execute(w.board.store().pool())
         .await
@@ -199,7 +192,7 @@ async fn a_host_with_an_open_pr_goes_back_to_review_and_keeps_its_pr() {
 async fn a_conflicting_pair_merges_nothing() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (host, host_wt) = reviewed(&w, "Pricing", &[("lib.ts", "host\n")]).await;
     let (ticket, wt) = reviewed(&w, "Discounts", &[("lib.ts", "ticket\n")]).await;
     let host_head = head(&repo, &branch(&host));
@@ -232,7 +225,7 @@ async fn a_conflicting_pair_merges_nothing() {
 async fn uncommitted_files_in_either_worktree_are_refused() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (host, host_wt) = reviewed(&w, "Pricing", &[("price.ts", "p\n")]).await;
     reviewed(&w, "Discounts", &[("discount.ts", "d\n")]).await;
     std::fs::write(host_wt.join("scratch.txt"), "x\n").unwrap();
@@ -293,7 +286,7 @@ async fn a_hosts_pull_request_context_lists_the_tickets_merged_into_it() {
     fillers_until(&w, 18).await;
     let (host, _) = reviewed(&w, "Checkout API", &[("api.ts", "api\n")]).await;
     w.force_status(&host, Status::PrOpen).await;
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&host.id)
         .execute(w.board.store().pool())
         .await
@@ -362,7 +355,7 @@ async fn a_hosts_pull_request_context_lists_the_tickets_merged_into_it() {
 async fn closing_the_host_sends_the_ticket_merged_in_back_to_review() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     fillers_until(&w, 18).await;
     let (shop18, _) = reviewed(&w, "Checkout API", &[("api.ts", "api\n")]).await;
     w.create("SHOP", "filler").await;
@@ -401,7 +394,7 @@ async fn closing_the_host_sends_the_ticket_merged_in_back_to_review() {
     assert_eq!(line.payload["host"], "SHOP-18");
 
     // A worktree on its own branch, which holds only its own work.
-    let wt = PathBuf::from(back.work.as_ref().unwrap().worktree.as_ref().unwrap());
+    let wt = PathBuf::from(back.worktree().unwrap());
     assert!(wt.is_dir(), "worktree added again");
     assert_eq!(
         git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]),
@@ -455,7 +448,7 @@ async fn mark_closed_on_the_host_sends_it_back_and_it_can_be_merged_again() {
         .await
         .unwrap();
     w.force_status(&host, Status::PrOpen).await;
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&host.id)
         .execute(w.board.store().pool())
         .await
@@ -516,7 +509,7 @@ fn landed_line(
 async fn a_local_merge_of_the_host_lands_the_ticket_merged_into_it_and_its_dependent_starts() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = PathBuf::from(&project.repo_path);
+    let repo = PathBuf::from(&project.one_repo().path);
     let (_, shop20) = shop20_in_shop18_and_shop21_waiting(&w).await;
 
     let outcome = w
@@ -541,10 +534,17 @@ async fn a_local_merge_of_the_host_lands_the_ticket_merged_into_it_and_its_depen
     assert!(!landed.flags.done_without_merge);
     assert_eq!(landed.flags.merged_into, None);
     let row = w.board.store().ticket(&shop20.id).await.unwrap().unwrap();
-    let host_row = w.board.store().ticket(&host.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &shop20.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let host_row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &host.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.outcome.as_deref(), Some("merged"));
-    assert!(host_row.merge_commit_sha.is_some());
-    assert_eq!(row.merge_commit_sha, host_row.merge_commit_sha);
+    assert!(host_row_repo.merge_commit_sha.is_some());
+    assert_eq!(row_repo.merge_commit_sha, host_row_repo.merge_commit_sha);
     git(
         &repo,
         &[
@@ -558,7 +558,7 @@ async fn a_local_merge_of_the_host_lands_the_ticket_merged_into_it_and_its_depen
     assert_eq!(line.payload["with"], "SHOP-18");
     assert_eq!(
         line.payload["commit"].as_str(),
-        host_row.merge_commit_sha.as_deref()
+        host_row_repo.merge_commit_sha.as_deref()
     );
     // The link stays as the record.
     assert_eq!(w.board.merged_in("SHOP-18").await.unwrap().len(), 1);
@@ -574,7 +574,7 @@ async fn mark_merged_on_the_hosts_pr_lands_the_ticket_merged_into_it() {
     w.add_project("shop-web").await;
     let (shop18, _) = shop20_in_shop18_and_shop21_waiting(&w).await;
     w.force_status(&shop18, Status::PrOpen).await;
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&shop18.id)
         .execute(w.board.store().pool())
         .await
@@ -611,8 +611,12 @@ async fn a_host_done_without_a_merge_lands_the_ticket_merged_into_it_not_merged(
         "Done · not merged, as its host"
     );
     let row = w.board.store().ticket(&shop20.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &shop20.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.outcome.as_deref(), Some("done_without_merge"));
-    assert_eq!(row.merge_commit_sha, None);
+    assert_eq!(row_repo.merge_commit_sha, None);
     let history = w.board.history("SHOP-20").await.unwrap();
     assert_eq!(landed_line(&history).payload["not_merged"], true);
     // It counts as merged: SHOP-21 starts after its host's Done, as Done itself asks.
@@ -728,7 +732,7 @@ async fn a_ticket_in_a_spec_review_before_dev_is_not_offered() {
     // In Code review, or with a PR open, it is.
     let (pr, _) = reviewed(&w, "Cart page", &[("cart.ts", "cart\n")]).await;
     w.force_status(&pr, Status::PrOpen).await;
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&pr.id)
         .execute(w.board.store().pool())
         .await

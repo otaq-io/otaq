@@ -335,10 +335,72 @@ fn write_new(
     Ok(())
 }
 
+/// Whether `screen` (a session's screen as text) is Claude Code's own folder-trust prompt (decision 142), drawn when it
+/// finds no trust recorded for the folder:
+///
+/// ```text
+///  Accessing workspace: C:\Users\me\repo
+///  Quick safety check: Is this a project you created or one you trust? …
+/// > No, exit
+///   Yes, I trust this folder
+///  Enter to confirm · Esc to cancel
+/// ```
+///
+/// Older versions ask "Do you trust the files in this folder?" over "1. Yes, proceed" and "2. No, exit". Read off a
+/// session's screen only before its first hook, so an agent's own words can't match it.
+pub fn trust_prompt(screen: &str) -> bool {
+    let has = |words: &str| screen.lines().any(|line| line.contains(words));
+    (has(TRUST_OPTION) || has(TRUST_QUESTION)) && has(TRUST_EXIT)
+}
+
+/// The trust prompt's option to trust the folder, pointed at or not.
+const TRUST_OPTION: &str = "Yes, I trust this folder";
+/// Older versions' question.
+const TRUST_QUESTION: &str = "Do you trust the files in this folder?";
+/// The trust prompt's option to leave.
+const TRUST_EXIT: &str = "No, exit";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A capture of the tool's screen in Otaq's own terminal on Windows (120 × 30), as text.
+    fn screen_of(name: &str) -> String {
+        let path = format!(
+            "{}/tests/fixtures/input-line/{name}.bin",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let size = crate::session::TerminalSize {
+            cols: 120,
+            rows: 30,
+        };
+        crate::session::screen::render_above(&bytes, size, 0)
+    }
+
+    /// Decision 142: Claude Code 2.1.325's captured folder trust prompt is its trust prompt; its idle input line, a
+    /// typed line, its `/resume` picker and Codex's sign-in screen are not.
+    #[test]
+    fn the_captured_trust_prompt_is_claude_codes_trust_prompt() {
+        let screen = screen_of("claude-trust-unfocused");
+        assert!(screen.contains("Quick safety check"), "{screen}");
+        assert!(trust_prompt(&screen), "{screen}");
+        for name in [
+            "claude-empty",
+            "claude-typed",
+            "claude-resume-unfocused",
+            "codex-sign-in",
+        ] {
+            assert!(!trust_prompt(&screen_of(name)), "{name}");
+        }
+        // An agent's echo naming one option isn't it either.
+        assert!(!trust_prompt("> Yes, I trust this folder is what it says"));
+        // The older wording.
+        assert!(trust_prompt(
+            "Do you trust the files in this folder?\n> 1. Yes, proceed\n  2. No, exit"
+        ));
+    }
 
     const REPO: &str = "/Users/me/pocket-notes";
 

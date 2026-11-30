@@ -272,6 +272,9 @@ pub struct ReviewFeedback {
     /// For a ticket with a PR: its unresolved review comments, or why they couldn't be fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<crate::pr::comments::PrFeedback>,
+    /// For a ticket whose PRs are in several repos (tuq 136): each open PR's, by repo; `pr` is `None` then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<crate::pr::comments::RepoPrFeedback>,
 }
 
 /// One line comment of the feedback.
@@ -308,6 +311,7 @@ impl Board {
             round,
             comments,
             pr: None,
+            prs: Vec::new(),
         })
     }
 }

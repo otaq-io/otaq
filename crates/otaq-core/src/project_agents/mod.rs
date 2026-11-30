@@ -1535,7 +1535,7 @@ fn carry_on(state: AgentState) -> Option<FirstPrompt> {
         .then(|| FirstPrompt::Text(crate::recovery::CARRY_ON_PROJECT_AGENT.to_owned()))
 }
 
-/// A new conversation in `project`'s own folder for `role`, with no ticket and no port, told the theme in use; the
+/// A new conversation in `project`'s own folder ([`crate::repos::room::project_agent_folder`]) for `role`, with no ticket and no port, told the theme in use; the
 /// caller sets the conversation and model to resume.
 async fn request(
     board: &Board,
@@ -1545,7 +1545,7 @@ async fn request(
 ) -> LaunchRequest {
     LaunchRequest {
         role,
-        cwd: std::path::PathBuf::from(&project.repo_path),
+        cwd: crate::repos::room::project_agent_folder(project),
         project: project.key.clone(),
         ticket: None,
         port: 0,

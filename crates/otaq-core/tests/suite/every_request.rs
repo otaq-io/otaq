@@ -21,7 +21,8 @@ fn base_params() -> Value {
         "body": "b", "message": "m", "question": "q", "answer": "a", "proposal": "p", "name": "n",
         "url": "https://example.invalid/pr/1", "settings": {}, "cols": 80, "rows": 24, "data": "",
         "focused": false, "pass": false, "action": "stop",
-        "note": "Not covered by any ticket: x", "query": "q", "ticket": "NOPE-1", "command": "nope"
+        "note": "Not covered by any ticket: x", "query": "q", "ticket": "NOPE-1", "command": "nope",
+        "repo": "nope", "home": false
     })
 }
 
@@ -44,6 +45,9 @@ fn sample(method: &str, unit: bool) -> Request {
         }
         if method == "flow.propose" {
             params["source"] = json!({"from": "project", "project": "NOPE"});
+        }
+        if method == "project.no_home" {
+            params["no_home"] = json!(true);
         }
         if method == "project_view.set" {
             params["view"] = json!({});
@@ -72,8 +76,12 @@ fn sample(method: &str, unit: bool) -> Request {
             // Refused before anything is written: the test never touches the machine's own git settings.
             params["email"] = json!("");
         }
-        if method == "hook" {
+        if method == "hook" || method == "hook.repos" {
             params["tool"] = json!("claude");
+        }
+        if method == "project_settings.set_mcp_server" {
+            params["server"] = json!("db");
+            params["on"] = json!(true);
         }
         if method == "usage.record_limits" {
             params["tool"] = json!("claude");
@@ -118,6 +126,9 @@ fn sample(method: &str, unit: bool) -> Request {
         }
         if method == "ticket.merge_into" {
             params["into"] = json!("SHOP-2");
+        }
+        if method == "ticket.mark_pr" {
+            params["merged"] = json!(true);
         }
         if method == "ticket.manual_check_tick" {
             params["n"] = json!(1);
@@ -193,8 +204,17 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::ProjectUpdate(_)
         | Request::ProjectRemove(_)
         | Request::ProjectBranches(_)
+        | Request::ProjectRepoBase(_)
         | Request::SkillsList(_)
         | Request::ProjectPrProvider(_)
+        | Request::ProjectRepoPrProvider(_)
+        | Request::ProjectReposInside(_)
+        | Request::ProjectRepoAdd(_)
+        | Request::ProjectRepoRemove(_)
+        | Request::ProjectRepoHome(_)
+        | Request::ProjectSharedDocs(_)
+        | Request::ProjectHomeMake(_)
+        | Request::ProjectNoHome(_)
         | Request::BoardSnapshot(_)
         | Request::TicketGet(_)
         | Request::TicketList(_)
@@ -235,12 +255,14 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::FilesRead(_)
         | Request::FilesDiff(_)
         | Request::FilesChanges(_)
+        | Request::FilesRepos(_)
         | Request::FilesStages(_)
         | Request::FilesProjectTree(_)
         | Request::FilesProjectSearch(_)
         | Request::FilesProjectRead(_)
         | Request::FilesProjectDiff(_)
         | Request::FilesProjectChanges(_)
+        | Request::FilesProjectRepoChanges(_)
         | Request::FilesProjectSources(_)
         | Request::ReviewCommentAdd(_)
         | Request::ReviewCommentReply(_)
@@ -307,9 +329,12 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::TicketPrCancel(_)
         | Request::TicketPrRetry(_)
         | Request::TicketPrFlow(_)
+        | Request::TicketPrProvider(_)
         | Request::TicketPrBranchCheck(_)
         | Request::TicketMarkMerged(_)
         | Request::TicketMarkClosed(_)
+        | Request::TicketMarkPr(_)
+        | Request::TicketFollowUp(_)
         | Request::DepAdd(_)
         | Request::DepRemove(_)
         | Request::DepTree(_)
@@ -329,6 +354,8 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::SettingsOsDark(_)
         | Request::ProjectSettingsGet(_)
         | Request::ProjectSettingsSet(_)
+        | Request::ProjectRepoSettingsSet(_)
+        | Request::ProjectRepoMcpServerSet(_)
         | Request::ProjectViewSet(_)
         | Request::FlowCurrent(_)
         | Request::FlowVersions(_)
@@ -359,6 +386,7 @@ fn ends_the_service(request: &Request) -> bool {
         | Request::AppFocus(_)
         | Request::SessionBeforeRestart(_)
         | Request::Hook(_)
+        | Request::HookRepos(_)
         | Request::RunStart(_)
         | Request::RunRestart(_)
         | Request::RunStop(_)

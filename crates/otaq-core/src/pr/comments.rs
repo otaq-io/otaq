@@ -1,6 +1,7 @@
 //! Unresolved PR comments for `otaq review feedback` (REV-05; d0017), fetched **only while that command runs**
-//! with the user's own `gh` or `az` login. Nothing else ever fetches PR data, and PR feedback never re-queues a
-//! ticket: the user presses Send back. A missing provider, a logged-out CLI or a failing call adds a one-line note
+//! with the user's own `gh` or `az` login, and once more when the user presses Follow up on a partly merged ticket's
+//! closed repo, for the follow-up ticket (tuq 136). Nothing else ever fetches PR data, and PR feedback never re-queues
+//! a ticket: the user presses Send back. A missing provider, a logged-out CLI or a failing call adds a one-line note
 //! instead of failing the command.
 //!
 //! - GitHub: `gh api graphql` reads the PR's review threads (`isResolved`, `path`, `line`, comments).
@@ -40,6 +41,15 @@ pub struct PrFeedback {
     /// Why no comments could be fetched: "PR comments weren't fetched: `gh` isn't logged in (`gh auth login`)".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// One repo's PR part of the feedback, when the ticket's PRs are in several repos (tuq 136).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoPrFeedback {
+    /// The repo's name: `backend`.
+    pub repo: String,
+    #[serde(flatten)]
+    pub feedback: PrFeedback,
 }
 
 /// GitHub's unresolved review threads from `gh api graphql` output.
@@ -213,15 +223,61 @@ impl Board {
         let Some(number) = ticket.flags.pr_number else {
             return Ok(None);
         };
-        let repo = self.project(ticket.key.project.as_str()).await?.repo_path;
-        let repo = Path::new(&repo);
+        // Several repos: each PR's comments come per repo ([`Self::pr_feedback_by_repo`]).
+        if ticket.repos.len() > 1 {
+            return Ok(None);
+        }
+        // Its one row's checkout, the repo its PR is in.
+        let Some(row) =
+            crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id).await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.feedback_of(Path::new(&row.path), number, path).await?,
+        ))
+    }
+
+    /// A several-repo ticket's unresolved PR comments, per repo whose PR is still open (tuq 136): Send back with PR
+    /// comments works with whichever PRs have them. Empty for a one-repo ticket ([`Self::pr_feedback`]). Never
+    /// fails: problems become each PR's note.
+    pub async fn pr_feedback_by_repo(
+        &self,
+        key: &str,
+        path: &OsString,
+    ) -> Result<Vec<RepoPrFeedback>, BoardError> {
+        let ticket = self.ticket(key).await?;
+        let Some(repos) = self.delivered_repos(&ticket).await? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for r in repos.iter().filter(|r| r.open()) {
+            let Some(number) = r.row.pr_number.and_then(|n| u32::try_from(n).ok()) else {
+                continue;
+            };
+            out.push(RepoPrFeedback {
+                repo: r.name().to_owned(),
+                feedback: self.feedback_of(r.checkout(), number, path).await?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// PR `number`'s unresolved comments in `repo`, read with its own `origin`'s provider: an open PR's for Send back,
+    /// a closed one's for its follow-up ticket ([`crate::board::follow_up`]).
+    pub(crate) async fn feedback_of(
+        &self,
+        repo: &Path,
+        number: u32,
+        path: &OsString,
+    ) -> Result<PrFeedback, BoardError> {
         let url = origin_url(self.git()?, repo).await;
         let not_fetched = |why: String| {
-            Ok(Some(PrFeedback {
+            Ok(PrFeedback {
                 number,
                 comments: Vec::new(),
                 note: Some(format!("PR #{number} comments weren't fetched: {why}")),
-            }))
+            })
         };
         let Some(url) = url else {
             return not_fetched("the repository has no origin remote".to_owned());
@@ -283,11 +339,11 @@ impl Board {
             }
         };
         match fetched {
-            Ok(comments) => Ok(Some(PrFeedback {
+            Ok(comments) => Ok(PrFeedback {
                 number,
                 comments,
                 note: None,
-            })),
+            }),
             Err(why) => not_fetched(why),
         }
     }

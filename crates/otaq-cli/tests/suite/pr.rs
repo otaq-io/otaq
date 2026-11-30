@@ -66,7 +66,7 @@ async fn rename_works_until_the_pr_is_opened_then_the_branch_is_locked() {
     let shop19 = w.board.ticket("SHOP-19").await.unwrap();
     w.start_worktree(&shop19).await;
     let agent = w.agent_shell(&shop19).await;
-    let repo = std::path::Path::new(&project.repo_path);
+    let repo = std::path::Path::new(&project.one_repo().path);
 
     let ran = agent
         .run(&format!(
@@ -75,7 +75,7 @@ async fn rename_works_until_the_pr_is_opened_then_the_branch_is_locked() {
         .await;
     assert_eq!(ran.status, 0, "{ran:?}");
     let ticket: Value = serde_json::from_str(&ran.stdout).unwrap();
-    assert_eq!(ticket["work"]["branch"], "bugfix/SHOP-19-price-table");
+    assert_eq!(ticket["repos"][0]["branch"], "bugfix/SHOP-19-price-table");
     assert!(git(repo, &["branch", "--list", "bugfix/SHOP-19-price-table"]).contains("price-table"));
     let history = w.board.history("SHOP-19").await.unwrap();
     assert!(
@@ -96,7 +96,7 @@ async fn rename_works_until_the_pr_is_opened_then_the_branch_is_locked() {
     let ticket: Value = serde_json::from_str(&ran.stdout).unwrap();
     assert_eq!(ticket["flags"]["pr_number"], 481);
     assert_eq!(
-        ticket["work"]["pr_url"],
+        ticket["repos"][0]["pr_url"],
         "https://github.com/acme/shop-web/pull/481"
     );
     assert_eq!(ticket["work"]["branch_locked"], true);

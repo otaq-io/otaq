@@ -367,8 +367,14 @@ fn reason(ticket: &Ticket, tickets: &[Ticket], waiting_in: Option<&WaitingIn>) -
         }
         Status::NeedsYou => match signal {
             Some(prompt) if prompt.starts_with(HELPER_PROMPT_PREFIX) => prompt.to_owned(),
-            // The tool's own sign-in screen (decision 118): "Codex needs you to sign in".
-            Some(prompt) if crate::signals::sign_in_screen::is_prompt(prompt) => prompt.to_owned(),
+            // The tool's own sign-in screen (decision 118): "Codex needs you to sign in"; its own folder-trust prompt
+            // (decision 142): "Claude Code needs you to trust this folder".
+            Some(prompt)
+                if crate::signals::sign_in_screen::is_prompt(prompt)
+                    || crate::signals::sign_in_screen::is_trust_prompt(prompt) =>
+            {
+                prompt.to_owned()
+            }
             Some(prompt) => format!("permission: {prompt}"),
             None => "needs you".into(),
         },
@@ -412,6 +418,14 @@ fn reason(ticket: &Ticket, tickets: &[Ticket], waiting_in: Option<&WaitingIn>) -
         },
         // The M12 items of frame *10 → New item types · group 1 (M12)* (d0063, d0064).
         Status::CheckerNeedsYou => match signal {
+            // A checker's tool at its own sign-in screen or folder-trust prompt reads as an agent's does (decisions
+            // 118, 142), so the strip says "sign in" / "trust the folder", not "allow a command".
+            Some(prompt)
+                if crate::signals::sign_in_screen::is_prompt(prompt)
+                    || crate::signals::sign_in_screen::is_trust_prompt(prompt) =>
+            {
+                prompt.to_owned()
+            }
             Some(prompt) => format!("checker permission: {prompt}"),
             None => "checker permission".into(),
         },
@@ -599,7 +613,7 @@ impl Board {
             }
         }
         items.sort_by(needs_you_order);
-        let working = self.store().working_tickets().await?;
+        let working = self.store().working_tickets(self.session_prompts()).await?;
         Ok((items, running_items(&views, &working)))
     }
 }

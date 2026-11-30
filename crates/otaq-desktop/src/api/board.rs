@@ -332,8 +332,11 @@ pub async fn view(app: &App, params: Params) -> Result<BoardPage, RequestError> 
         &ProjectFacts {
             flow: &flow,
             name: &project.name,
-            repo_path: &project.repo_path,
-            base_branch: &project.base_branch,
+            repo_path: &project.folder(),
+            // The base the project's repos share; none when each repo has its own (the cards then name the ticket's).
+            base_branch: otaq_view::view_models::ticket_repos::project_one_base(&project.repos).unwrap_or(""),
+            // Each repo's own base (137): a card names a repo of the ticket off it, whether the bases differ or not.
+            repo_bases: &otaq_view::view_models::ticket_repos::repo_bases(&project.repos),
             agent_names: &agent_names,
             was_validating: &was_validating,
             agent_filter: agent_filter.as_ref(),
@@ -402,7 +405,8 @@ pub(crate) async fn whereabouts(
         flow: &flow,
         tickets: &tickets,
         visible: None,
-        project_base: Some(&board.project.base_branch),
+        project_base: otaq_view::view_models::ticket_repos::project_one_base(&board.project.repos),
+        repo_bases: &otaq_view::view_models::ticket_repos::repo_bases(&board.project.repos),
         now_ms: otaq_core::store::now_ms(),
         dev_budget: None,
         folded: &[],

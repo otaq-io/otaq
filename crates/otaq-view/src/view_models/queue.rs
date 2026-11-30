@@ -87,13 +87,18 @@ pub fn sheet_notice(ticket: &Ticket, all: &[Ticket]) -> Option<String> {
     Some(format!("{}{}.", first.to_uppercase(), chars.as_str()))
 }
 
-/// Where a started ticket branched from: its base and the base commit ("main", " @ 3b7d0e1").
+/// Where a started ticket branched from: its base and the base commit ("main", " @ 3b7d0e1"). With several repos,
+/// each base once, and a commit only where there is one repo's to name: ("main and develop", "").
 fn branched_from(ticket: &Ticket) -> (String, String) {
-    let base = ticket.base.branch().to_owned();
+    if crate::view_models::ticket_repos::several(ticket) {
+        return (
+            crate::view_models::ticket_repos::targets_short(ticket),
+            String::new(),
+        );
+    }
+    let base = ticket.base().branch().to_owned();
     let sha = ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.base_sha.as_deref())
+        .base_sha()
         .map(|s| format!(" @ {}", &s[..s.len().min(7)]))
         .unwrap_or_default();
     (base, sha)
@@ -122,8 +127,9 @@ pub fn started_line(ticket: &Ticket) -> Option<String> {
     if ticket.status != Status::Working || ticket.depends_on.is_empty() {
         return None;
     }
+    let started = ticket.repos.iter().any(|r| r.base_sha.is_some());
     let (base, sha) = branched_from(ticket);
-    if sha.is_empty() {
+    if !started {
         return None;
     }
     Some(format!("from {base}{sha} · {DEPENDENCIES_MERGED}"))
@@ -252,10 +258,8 @@ mod tests {
         let before = all[3].clone();
         let mut after = before.clone();
         after.status = Status::Working;
-        after.work = Some(Work {
-            base_sha: Some("3b7d0e1c9a".into()),
-            ..Work::default()
-        });
+        after.work = Some(Work { ..Work::default() });
+        after.repos[0].base_sha = Some("3b7d0e1c9a".into());
         assert_eq!(
             start_toast(&before, &after),
             Some((

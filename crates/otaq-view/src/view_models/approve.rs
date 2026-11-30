@@ -4,14 +4,15 @@
 //! main", "Approve & open PR"; both when the flow delivers either), then the other ways to finish the ticket. Nothing
 //! here pushes, and no state offers to stash or discard.
 
+use otaq_core::board::merge::RepoCommits;
 use otaq_core::board::merge_into::{can_be_merged_in, can_take};
-use otaq_core::board::review::{ApproveCheck, changed_message};
+use otaq_core::board::review::{ApproveCheck, changed_message, changed_message_in};
 use otaq_core::board::tickets::Ticket;
 use otaq_core::domain::{GitOperation, GitProgress, Status, TicketKey};
 use otaq_core::flow::{Delivers, Flow};
 use otaq_core::pr::provider::PrProvider;
-use otaq_core::review::LocalMergeOutcome;
-use otaq_core::review::merge_into::{MergeIntoOutcome, conflict_message};
+use otaq_core::review::merge_into::{MergeIntoOutcome, conflict_message, conflict_message_in};
+use otaq_core::review::{LocalMergeOutcome, MergedRepo};
 
 /// One choice in the Approve menu ("1 Local merge", "2 Open PR on GitHub").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +89,111 @@ pub fn not_merged_message(key: &TicketKey, commits: u32) -> String {
         n => format!("{n} commits"),
     };
     format!("{key}\u{2019}s {commits} won\u{2019}t be merged; its branch is kept")
+}
+
+/// [`not_merged_message`] for a several-repo ticket (tuq 136), its commits per repo: "SHOP-18’s commits won’t be
+/// merged: 2 in backend, 1 in frontend; its branches are kept". Repos with none aren't named.
+pub fn not_merged_in_repos(
+    key: &TicketKey,
+    repos: &[otaq_core::board::merge::RepoCommits],
+) -> String {
+    let each: Vec<String> = repos
+        .iter()
+        .filter(|r| r.commits > 0)
+        .map(|r| format!("{} in {}", r.commits, r.repo))
+        .collect();
+    format!(
+        "{key}\u{2019}s commits won\u{2019}t be merged: {}; its branches are kept",
+        each.join(", ")
+    )
+}
+
+/// What a ticket's Local merge lands, as the service read it from git (`MergeProposal.repos`, each with `lands`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing<'a> {
+    /// A one-repo ticket: its one target, as today.
+    OneRepo,
+    /// The repos it lands, in the room's order; none: nothing to merge.
+    Repos(&'a [RepoCommits]),
+    /// Git couldn't say which repos the ticket changed.
+    Unread,
+}
+
+impl<'a> Landing<'a> {
+    /// A several-repo proposal's `repos` read: one repo (none listed), the repos the merge lands, or unread when any
+    /// repo's reading is missing.
+    pub fn of(repos: &'a [RepoCommits]) -> Self {
+        if repos.is_empty() {
+            Self::OneRepo
+        } else if repos.iter().any(|r| r.lands.is_none()) {
+            Self::Unread
+        } else {
+            Self::Repos(repos)
+        }
+    }
+
+    /// The repos that land (empty for one repo or unread).
+    pub fn repos(&self) -> Vec<&'a RepoCommits> {
+        match self {
+            Self::Repos(all) => all.iter().filter(|r| r.lands == Some(true)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Nothing lands in any repo: the merge would end as Done · nothing to merge.
+    pub fn nothing(&self) -> bool {
+        matches!(self, Self::Repos(_)) && self.repos().is_empty()
+    }
+}
+
+/// Where the Approve menu says a several-repo ticket's merge goes, each base once ("main and develop"): the bases of
+/// the repos it lands; with none, every repo's (what "Done, nothing to merge" says the work is already in); unread,
+/// "each repo's base". A one-repo ticket's is the proposal's `target`.
+pub fn menu_target(target: &str, repos: &[RepoCommits]) -> String {
+    let bases = |repos: &[&RepoCommits]| {
+        let mut out: Vec<&str> = Vec::new();
+        for r in repos {
+            if !out.contains(&r.target.as_str()) {
+                out.push(&r.target);
+            }
+        }
+        crate::view_models::agent_tools_page::and_list(&out)
+    };
+    let landing = Landing::of(repos);
+    match landing {
+        Landing::OneRepo => target.to_owned(),
+        Landing::Unread => EACH_REPOS_BASE.to_owned(),
+        Landing::Repos(all) if landing.nothing() => bases(&all.iter().collect::<Vec<_>>()),
+        Landing::Repos(_) => bases(&landing.repos()),
+    }
+}
+
+/// The commits the Approve menu counts: the proposal's, except none when a several-repo merge lands nothing, so the
+/// menu leads with "Done, nothing to merge", as the merge itself would end.
+pub fn menu_commits(commits: u32, repos: &[RepoCommits]) -> u32 {
+    match Landing::of(repos).nothing() {
+        true => 0,
+        false => commits,
+    }
+}
+
+/// Where a several-repo merge goes while git couldn't say which repos it lands.
+pub const EACH_REPOS_BASE: &str = "each repo\u{2019}s base";
+
+/// The merge dialog's lead when git couldn't say which repos the ticket changed: "Otaq couldn’t read which repos
+/// SHOP-18 changed. Merge reads them again and squashes each changed repo into its own base."
+pub fn cant_read_landing(key: &TicketKey) -> String {
+    format!(
+        "{} couldn\u{2019}t read which repos {key} changed. Merge reads them again and squashes each changed repo \
+         into its own base.",
+        otaq_core::naming::PRODUCT_NAME
+    )
+}
+
+/// The merge dialog's lead when no repo would land: "No repo changed, so nothing lands: Merge ends SHOP-18 as done ·
+/// nothing to merge."
+pub fn nothing_lands(key: &TicketKey) -> String {
+    format!("No repo changed, so nothing lands: Merge ends {key} as done \u{b7} nothing to merge.")
 }
 
 /// The confirmation "Done, don't merge" opens.
@@ -176,11 +282,7 @@ pub fn options(
             .and_then(|p| p.provider)
             .map(|p| format!(" \u{b7} {}", p.name()))
             .unwrap_or_default();
-        let branch = ticket
-            .work
-            .as_ref()
-            .and_then(|w| w.branch.clone())
-            .unwrap_or_default();
+        let branch = crate::view_models::ticket_repos::branches_line(ticket).unwrap_or_default();
         return vec![ApproveOption {
             choice: ApproveChoice::PushToPr,
             title: format!("Push to PR #{n}"),
@@ -370,12 +472,17 @@ pub enum MergeIntoView {
 
 pub fn merge_into_view(key: &TicketKey, outcome: &MergeIntoOutcome) -> MergeIntoView {
     match outcome {
-        MergeIntoOutcome::Merged { into, .. } => MergeIntoView::Merged {
-            title: format!("{key} merged into {}", into.key),
-            text: format!("{} is back in review with the combined diff", into.key),
-        },
+        MergeIntoOutcome::Merged { into, .. } | MergeIntoOutcome::MergedInRepos { into, .. } => {
+            MergeIntoView::Merged {
+                title: format!("{key} merged into {}", into.key),
+                text: format!("{} is back in review with the combined diff", into.key),
+            }
+        }
         MergeIntoOutcome::Conflict { into, files } => MergeIntoView::Refused {
             message: conflict_message(key, into, files),
+        },
+        MergeIntoOutcome::ConflictInRepos { into, repos } => MergeIntoView::Refused {
+            message: conflict_message_in(key, into, repos),
         },
         MergeIntoOutcome::RefusedUncommitted { message, .. } => MergeIntoView::Refused {
             message: format!("{message}: nothing was merged"),
@@ -408,6 +515,9 @@ pub fn confirm_title(ticket: &Ticket) -> String {
 
 /// "Into (SHOP-18’s base branch)".
 pub fn into_label(ticket: &Ticket) -> String {
+    if crate::view_models::ticket_repos::several(ticket) {
+        return format!("Into ({}\u{2019}s base branches)", ticket.key);
+    }
     format!("Into ({}\u{2019}s base branch)", ticket.key)
 }
 
@@ -437,6 +547,20 @@ pub fn confirm_note(ticket: &Ticket, target: &str, tickets: &[Ticket]) -> String
 pub const NO_MERGE_CHECK: &str = "No merge check";
 pub const SET_ONE_IN_PROJECT_SETTINGS: &str = "set one in project settings";
 
+/// The line of a several-repo ticket's merge whose repos have their own Merge checks (137): "Runs `npm test` in
+/// backend and `cargo test` in frontend first when a target has moved." (the check is due once any repo's target
+/// moved).
+pub fn merge_checks_run_first(checks: &[(&str, &str)]) -> String {
+    let each: Vec<String> = checks
+        .iter()
+        .map(|(repo, command)| format!("`{command}` in {repo}"))
+        .collect();
+    format!(
+        "Runs {} first when a target has moved.",
+        crate::view_models::agent_tools_page::and_list(&each)
+    )
+}
+
 /// The dialog's line with a Merge check (d0120): "Runs `npm test` first when main has moved."
 pub fn merge_check_runs_first(command: &str, target: &str) -> String {
     format!("Runs `{command}` first when {target} has moved.")
@@ -452,6 +576,25 @@ pub fn check_failed_help(key: &TicketKey, target: &str) -> String {
 
 /// The steps the "Merging…" state lists (*Local merge · merging*), in the order Local merge takes them; the Merge
 /// check's only when the project has one.
+/// [`merging_steps`] of a several-repo ticket: `target` is its targets line ("main in backend, develop in frontend"),
+/// so each step says each repo's, in as many steps as one repo has.
+pub fn merging_steps_in(target: &str, merge_check: bool, several: bool) -> Vec<String> {
+    if !several {
+        return merging_steps(target, merge_check);
+    }
+    let mut steps = vec![
+        format!("Fetch {target} and bring each up to date"),
+        "Merge each into its repo's branch".to_owned(),
+        format!("Squash into {target}"),
+    ];
+    if merge_check {
+        steps.push("Run the merge check".to_owned());
+    }
+    steps.push(format!("Move {target} to the new commits"));
+    steps.push("Start waiting tickets whose dependencies are all merged".to_owned());
+    steps
+}
+
 pub fn merging_steps(target: &str, merge_check: bool) -> Vec<String> {
     let mut steps = vec![
         format!("Fetch {target} and bring it up to date"),
@@ -505,6 +648,8 @@ pub enum MergeView {
         title: String,
         text: String,
         output: String,
+        /// The repo whose check failed, with several (tuq 137): the dialog points at its worktree.
+        repo: Option<String>,
     },
     /// The user's Stop of the Merge check (Q475): nothing merged, the ticket where it was.
     CheckStopped { message: String },
@@ -517,7 +662,11 @@ pub enum MergeView {
     /// "SHOP-19 has 2 uncommitted files" · View · Send back.
     Uncommitted { message: String, files: Vec<String> },
     /// git has no name and email for the user: nothing merged; they're asked for, then the merge goes on.
-    NeedsIdentity { has: otaq_core::git::Identity },
+    NeedsIdentity {
+        has: otaq_core::git::Identity,
+        /// With several repos, the repo where git has none.
+        repo: Option<String>,
+    },
     /// A project's git hook refused a step: nothing merged. The refusal is on the ticket (Needs you, its output and
     /// the way on), so the dialog closes and a toast only points there.
     HookRefused { title: String, text: String },
@@ -529,6 +678,9 @@ pub enum MergeView {
         files: Vec<String>,
         /// The reviewed head: the new commits' diff starts there.
         reviewed: String,
+        /// With several repos (tuq 122): each changed repo's name and reviewed head, its files named from the repo
+        /// (`frontend/Header.tsx`); [`Self::Changed::reviewed`] is empty then.
+        reviewed_in: Vec<(String, String)>,
     },
 }
 
@@ -555,21 +707,67 @@ pub fn squashed_as(commit: &str) -> String {
     format!("Squashed as {}", short(commit))
 }
 
+/// Where a merge landed: one repo's `target`, or with several repos every landed repo's ("main", "main in backend,
+/// develop in frontend").
+pub fn landed_into(target: &str, repos: &[MergedRepo]) -> String {
+    if repos.is_empty() {
+        return target.to_owned();
+    }
+    let pairs: Vec<(&str, &str)> = repos
+        .iter()
+        .map(|r| (r.repo.as_str(), r.target.as_str()))
+        .collect();
+    otaq_core::board::merge::targets_line(&pairs)
+}
+
+/// What landed: "Squashed as 9f3e2c1", or with several repos each repo's commit, "Squashed as 9f3e2c1 in backend,
+/// 1a2b3c4 in frontend".
+pub fn squashed_in(commit: &str, repos: &[MergedRepo]) -> String {
+    if repos.is_empty() {
+        return squashed_as(commit);
+    }
+    let each: Vec<String> = repos
+        .iter()
+        .map(|r| format!("{} in {}", short(&r.commit), r.repo))
+        .collect();
+    format!("Squashed as {}", each.join(", "))
+}
+
+/// No repo of a several-repo ticket changed (tuq 136): "SHOP-18 done · nothing to merge".
+pub fn nothing_to_merge_title(key: &TicketKey) -> String {
+    format!("{key} done \u{b7} nothing to merge")
+}
+
+/// Under it: "No repo changed, so nothing landed."
+pub const NOTHING_CHANGED_IN_ANY_REPO: &str = "No repo changed, so nothing landed.";
+
 pub fn view(key: &TicketKey, outcome: &LocalMergeOutcome) -> MergeView {
     match outcome {
         LocalMergeOutcome::Merged {
             target,
             commit,
+            repos,
             started,
             hook_changed,
             ..
         } => MergeView::Merged {
-            title: merged_title(key, target),
+            title: merged_title(key, &landed_into(target, repos)),
             // A hook changed what landed: said after it, "· Your pre-commit hook changed 2 files".
             text: match hook_changed {
-                Some(changes) => format!("{} \u{b7} {}", squashed_as(commit), changes.sentence()),
-                None => squashed_as(commit),
+                Some(changes) => {
+                    format!(
+                        "{} \u{b7} {}",
+                        squashed_in(commit, repos),
+                        changes.sentence()
+                    )
+                }
+                None => squashed_in(commit, repos),
             },
+            started: started_label(started.len()),
+        },
+        LocalMergeOutcome::NothingToMerge { started, .. } => MergeView::Merged {
+            title: nothing_to_merge_title(key),
+            text: NOTHING_CHANGED_IN_ANY_REPO.to_owned(),
             started: started_label(started.len()),
         },
         LocalMergeOutcome::Conflict { target, files } => MergeView::Conflict {
@@ -587,15 +785,26 @@ pub fn view(key: &TicketKey, outcome: &LocalMergeOutcome) -> MergeView {
         LocalMergeOutcome::RefusedDirtyCheckout { message } => MergeView::DirtyCheckout {
             message: message.clone(),
         },
-        LocalMergeOutcome::RefusedDiverged { message } => MergeView::Diverged {
+        // A target that moved while it merged, nothing landed: Retry, as after a base that diverged.
+        LocalMergeOutcome::RefusedDiverged { message }
+        | LocalMergeOutcome::TargetMoved { message } => MergeView::Diverged {
             message: message.clone(),
+        },
+        // Rare, several repos: some landed. It is on the ticket (Needs you, Retry), as a hook's refusal is, so the
+        // dialog closes and the toast points there (tuq 136).
+        LocalMergeOutcome::PartlyLanded { left, message, .. } => MergeView::HookRefused {
+            title: format!("{key}: {} didn\u{2019}t land", left.join(", ")),
+            text: message.clone(),
         },
         LocalMergeOutcome::RefusedUncommitted { files, message } => MergeView::Uncommitted {
             message: message.clone(),
             files: files.clone(),
         },
         LocalMergeOutcome::Changed { check } => changed_view(key, check),
-        LocalMergeOutcome::NeedsIdentity { has } => MergeView::NeedsIdentity { has: has.clone() },
+        LocalMergeOutcome::NeedsIdentity { has, repo } => MergeView::NeedsIdentity {
+            has: has.clone(),
+            repo: repo.clone(),
+        },
         LocalMergeOutcome::HookRefused { message, .. } => {
             let (title, text) = super::hook_refusal::toast(&key.to_string(), message);
             MergeView::HookRefused { title, text }
@@ -606,10 +815,20 @@ pub fn view(key: &TicketKey, outcome: &LocalMergeOutcome) -> MergeView {
             command,
             exit,
             output,
+            repo,
         } => MergeView::CheckFailed {
-            title: format!("Merge check failed on {target}"),
-            text: otaq_core::domain::validation::merge_check_failed(command, target, *exit),
+            title: match repo {
+                Some(repo) => format!("Merge check failed on {target} in {repo}"),
+                None => format!("Merge check failed on {target}"),
+            },
+            text: match repo {
+                Some(repo) => otaq_core::domain::validation::merge_check_failed_in(
+                    repo, command, target, *exit,
+                ),
+                None => otaq_core::domain::validation::merge_check_failed(command, target, *exit),
+            },
             output: output.clone(),
+            repo: repo.clone(),
         },
         LocalMergeOutcome::CheckStopped { target } => MergeView::CheckStopped {
             message: format!("The merge check was stopped; nothing was merged into {target}."),
@@ -631,6 +850,7 @@ pub fn changed_view(key: &TicketKey, check: &ApproveCheck) -> MergeView {
             commits: Vec::new(),
             files: Vec::new(),
             reviewed: String::new(),
+            reviewed_in: Vec::new(),
         },
         ApproveCheck::Changed {
             new_commits,
@@ -645,6 +865,29 @@ pub fn changed_view(key: &TicketKey, check: &ApproveCheck) -> MergeView {
                 .map(|c| (short(&c.sha), c.subject.clone()))
                 .collect(),
             files: files.iter().map(|f| f.path.clone()).collect(),
+            reviewed_in: Vec::new(),
+        },
+        // Each repo's commits and files, named by their repo (tuq 122): "frontend · Header avatar",
+        // `frontend/Header.tsx`.
+        ApproveCheck::ChangedIn { repos } => MergeView::Changed {
+            title: changed_message_in(&key.to_string(), repos),
+            commits: repos
+                .iter()
+                .flat_map(|r| {
+                    r.new_commits
+                        .iter()
+                        .map(|c| (short(&c.sha), format!("{} \u{b7} {}", r.name, c.subject)))
+                })
+                .collect(),
+            files: repos
+                .iter()
+                .flat_map(|r| r.files.iter().map(|f| format!("{}/{}", r.name, f.path)))
+                .collect(),
+            reviewed: String::new(),
+            reviewed_in: repos
+                .iter()
+                .map(|r| (r.name.clone(), r.reviewed.clone()))
+                .collect(),
         },
     }
 }
@@ -750,9 +993,9 @@ mod tests {
         let mut t = ticket("SHOP-26", "Add sitemap", Status::WaitingForYou);
         t.flags.pr_number = Some(481);
         t.work = Some(otaq_core::board::tickets::Work {
-            branch: Some("feature/SHOP-26-add-sitemap".into()),
             ..Default::default()
         });
+        t.repos[0].branch = Some("feature/SHOP-26-add-sitemap".into());
         let only = options(
             &t,
             "main",
@@ -814,9 +1057,9 @@ mod tests {
         let with_branch = |key: &str, title: &str, status: Status| {
             let mut t = ticket(key, title, status);
             t.work = Some(otaq_core::board::tickets::Work {
-                branch: Some(format!("feature/{key}")),
                 ..Default::default()
             });
+            t.repos[0].branch = Some(format!("feature/{key}"));
             t
         };
         let shop20 = with_branch("SHOP-20", "Coupon codes", Status::WaitingForYou);
@@ -874,6 +1117,72 @@ mod tests {
         );
     }
 
+    /// Several repos (tuq 122): the change since review names the repos that changed, each commit and file under its
+    /// repo, with each repo's reviewed head for its files' lines; a merge into another ticket's conflict names each
+    /// repo's files.
+    #[test]
+    fn a_several_repo_change_and_conflict_name_their_repos() {
+        use otaq_core::board::review::{NewCommit, RepoChanged};
+        use otaq_core::git::diff::{ChangedFile, FileStatus};
+        let key: TicketKey = "SHOP-40".parse().unwrap();
+        let file = ChangedFile {
+            status: FileStatus::Modified,
+            path: "Header.tsx".into(),
+            old_path: None,
+            added: 1,
+            removed: 1,
+            binary: false,
+            size: None,
+            old_size: None,
+            similarity: None,
+        };
+        let check = ApproveCheck::ChangedIn {
+            repos: vec![RepoChanged {
+                repo: "r2".into(),
+                name: "frontend".into(),
+                new_commits: vec![NewCommit {
+                    sha: "4fa97d6aa".into(),
+                    subject: "Smaller avatar".into(),
+                }],
+                files: vec![file],
+                reviewed: "1234567".into(),
+                head: "4fa97d6aa".into(),
+            }],
+        };
+        assert_eq!(
+            changed_view(&key, &check),
+            MergeView::Changed {
+                title: "SHOP-40 changed since you reviewed it \u{b7} 1 new commit in frontend"
+                    .into(),
+                commits: vec![("4fa97d6".into(), "frontend \u{b7} Smaller avatar".into())],
+                files: vec!["frontend/Header.tsx".into()],
+                reviewed: String::new(),
+                reviewed_in: vec![("frontend".into(), "1234567".into())],
+            }
+        );
+        let conflict = MergeIntoOutcome::ConflictInRepos {
+            into: "SHOP-41".parse().unwrap(),
+            repos: vec![
+                otaq_core::review::merge_into::RepoConflict {
+                    repo: "backend".into(),
+                    files: vec!["lib.rs".into()],
+                },
+                otaq_core::review::merge_into::RepoConflict {
+                    repo: "frontend".into(),
+                    files: vec!["a.ts".into(), "b.ts".into()],
+                },
+            ],
+        };
+        assert_eq!(
+            merge_into_view(&key, &conflict),
+            MergeIntoView::Refused {
+                message: "SHOP-40 conflicts with SHOP-41 in backend (lib.rs) and frontend (a.ts, b.ts): nothing was \
+                          merged. SHOP-40 stays where it was."
+                    .into()
+            }
+        );
+    }
+
     /// A flow with a Spec review before Dev: a ticket waiting there (before any code) can't take the branch, so the
     /// choice is disabled with the empty picker's line; one in the review before the Delivery or with a PR open can.
     #[test]
@@ -897,9 +1206,9 @@ mod tests {
         let with_branch = |key: &str, status: Status| {
             let mut t = ticket(key, "Work", status);
             t.work = Some(otaq_core::board::tickets::Work {
-                branch: Some(otaq_core::naming::branch(key)),
                 ..Default::default()
             });
+            t.repos[0].branch = Some(otaq_core::naming::branch(key));
             t
         };
         let note26 = with_branch("NOTE-26", Status::WaitingForYou);
@@ -1241,6 +1550,7 @@ mod tests {
                     ticket: t,
                     target: "main".into(),
                     commit: "9f3e2c1aaaa".into(),
+                    repos: Vec::new(),
                     started: vec!["SHOP-20".parse().unwrap(), "SHOP-21".parse().unwrap()],
                     hook_changed: None,
                 }

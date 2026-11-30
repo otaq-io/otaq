@@ -12,7 +12,7 @@ use otaq_core::pr::flow::PrFlowView;
 use otaq_core::pr::provider::PrProvider;
 use otaq_core::pr::service::PrOutcome;
 use otaq_core::protocol::{
-    BranchRenameParams, KeepMessageParams, KeyParams, OpenPrParams, PrConfirmParams, ProjectParams,
+    BranchRenameParams, KeepMessageParams, KeyParams, OpenPrParams, PrConfirmParams,
     Reply, Request,
 };
 use otaq_core::review::LocalMergeOutcome;
@@ -72,11 +72,13 @@ async fn ticket(app: &App, key: &str) -> Result<Ticket, RequestError> {
     }
 }
 
+/// The provider the ticket's PRs go through: its repo's, or with several repos the one that holds Open PR up first
+/// (`ticket.pr_provider`).
 async fn provider(app: &App, ticket: &Ticket) -> Option<PrProvider> {
     match app
         .service
-        .send(Request::ProjectPrProvider(ProjectParams {
-            project: ticket.key.project.to_string(),
+        .send(Request::TicketPrProvider(KeyParams {
+            key: ticket.key.to_string(),
         }))
         .await
     {
@@ -184,7 +186,7 @@ pub async fn open(app: &App, params: OpenParams) -> Result<Answer, RequestError>
     }
     // The flow delivers either way: the dialog offers merging instead (useful while the provider isn't set up).
     if board_flow.delivery.delivers == otaq_core::flow::Delivers::Either {
-        model.merge_instead = Some(ticket.base.branch().to_owned());
+        model.merge_instead = Some(otaq_view::view_models::ticket_repos::targets_short(&ticket));
     }
     let not_logged_in = matches!(model.stage, Stage::NotLoggedIn { .. });
     app.pr_dialogs

@@ -300,6 +300,8 @@ const FEATURES: &[&str] = &[
     "sheet.priority",
     "sheet.close",
     "sheet.mark_closed",
+    "sheet.mark_pr",
+    "sheet.follow_up",
     "sheet.remove_dependency",
     // Review and the Files tab.
     "review.approve",

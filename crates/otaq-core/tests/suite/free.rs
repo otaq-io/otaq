@@ -74,7 +74,7 @@ async fn world(available: bool) -> TestService {
 /// shop-web with a committed `.gitignore` and its env files listed in its settings; `change` adjusts them.
 async fn shop_web_with(w: &TestService, change: impl FnOnce(&mut ProjectSettings)) -> Project {
     let project = w.add_project("shop-web").await;
-    let repo = Path::new(&project.repo_path);
+    let repo = Path::new(&project.one_repo().path);
     commit(
         repo,
         ".gitignore",
@@ -231,6 +231,7 @@ async fn review_entry_frees_the_build_and_the_worktree_stays_clean() {
         let key = t.key.to_string();
         let agent = w.agent_shell(&t).await;
         let before = t.work.clone().unwrap();
+        let before_ticket = t.clone();
 
         submit(&w, &t).await;
         until_freed(&w, &key).await;
@@ -263,17 +264,17 @@ async fn review_entry_frees_the_build_and_the_worktree_stays_clean() {
 
         let after = w.board.ticket(&key).await.unwrap();
         assert_eq!(after.status, Status::WaitingForYou);
-        let work = after.work.unwrap();
+        let work = after.work.clone().unwrap();
         assert_eq!(
             (
-                &work.worktree,
-                &work.branch,
+                after.worktree(),
+                after.branch(),
                 work.agent_port,
                 work.app_port("app")
             ),
             (
-                &before.worktree,
-                &before.branch,
+                before_ticket.worktree(),
+                before_ticket.branch(),
                 before.agent_port,
                 before.app_port("app")
             )
@@ -533,9 +534,13 @@ async fn done_after_a_free_moves_nothing_and_resets_the_state() {
             "the freed build is the one in stock"
         );
         let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+        let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.build_state, "present");
         assert_eq!(row.build_problem, None);
-        assert_eq!(row.worktree_path, None);
+        assert_eq!(row_repo.worktree_path, None);
         w.stop().await;
     }
 }

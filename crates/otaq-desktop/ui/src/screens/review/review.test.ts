@@ -17,6 +17,7 @@ const CHANGED: ReviewChanged = {
   commits: [{ sha: "4d9e2b1", subject: "fix(checkout): handle missing payment_intent" }],
   files: ["src/app/api/checkout/route.ts"],
   reviewed: "abc",
+  reviewed_in: [],
   note: "Only the new commits are shown. Approve anyway merges them too.",
   anyway: "Approve anyway",
   send_back: "Send back…",

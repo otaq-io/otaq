@@ -110,7 +110,7 @@ async fn world() -> World {
 }
 
 fn worktree_of(t: &Ticket) -> PathBuf {
-    PathBuf::from(t.work.as_ref().unwrap().worktree.clone().unwrap())
+    PathBuf::from(t.worktree().unwrap().to_owned())
 }
 
 /// Starts `t` while waiting to begin and returns its agent session's output once it printed the skill folders.
@@ -647,7 +647,7 @@ async fn open_pr_and_push_are_typed_by_name_in_a_live_session() {
         .await
         .unwrap();
 
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&t.id)
         .execute(w.board.store().pool())
         .await
@@ -768,7 +768,7 @@ fn skill_in(skills: &Path, name: &str) -> PathBuf {
 }
 
 /// Codex's home set up as Otaq's check wants it before a launch: Otaq's plugin installed from Otaq's plugin folder and
-/// its five hooks trusted (what a Re-check writes).
+/// its six hooks trusted (what a Re-check writes; the sixth is the dispatcher of tuq 139).
 fn codex_set_up(w: &TestService, home: &Path) {
     let ns = PLUGIN_NAMESPACE;
     let id = format!("{ns}@{ns}-local");
@@ -782,6 +782,7 @@ fn codex_set_up(w: &TestService, home: &Path) {
         "stop",
         "interrupt",
         "user_prompt_submit",
+        "pre_tool_use",
     ] {
         config.push_str(&format!(
             "\n[hooks.state.\"{id}:plugin.json#hooks[0]:{event}:0:0\"]\ntrusted_hash = \"sha256:{event}\"\n"
@@ -1040,7 +1041,7 @@ async fn an_agent_stage_whose_tool_lacks_its_skill_is_held_until_check_again() {
     assert!(!w.gate.check_again(&t.id).await.unwrap(), "still missing");
 
     // Committed to the project: the worktree it starts in will have it.
-    let checkout = PathBuf::from(w.board.project("SHOP").await.unwrap().repo_path);
+    let checkout = PathBuf::from(&w.board.project("SHOP").await.unwrap().one_repo().path);
     skill_in(&checkout.join(".claude/skills"), "team-dev");
     commit(
         &checkout,

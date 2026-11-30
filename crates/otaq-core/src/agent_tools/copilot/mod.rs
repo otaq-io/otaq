@@ -18,6 +18,7 @@ pub mod models;
 pub mod oneoff;
 pub mod permissions;
 mod plugins;
+pub mod repo_config;
 pub mod trust;
 pub mod usage;
 
@@ -209,6 +210,14 @@ impl AgentTool for Copilot {
         launch::launch(&self.context, request)
     }
 
+    fn add_repo_servers(
+        &self,
+        plan: &mut LaunchPlan,
+        servers: &[crate::repos::config::RepoServer],
+    ) {
+        launch::add_repo_servers(&mut plan.args, servers);
+    }
+
     fn unavailable(&self) -> Option<LaunchError> {
         launch::unavailable(&self.context)
     }
@@ -252,6 +261,10 @@ impl AgentTool for Copilot {
 
     fn record_project(&self, repo: &Path) -> Option<SetupOutcome> {
         trust::record_project(&self.context, repo)
+    }
+
+    fn trusts_folder(&self, repo: &Path) -> Option<bool> {
+        Some(trust::trusts_folder(&self.context, repo))
     }
 
     fn set_up_tool(&self) -> BoxFuture<'_, SetupReport> {

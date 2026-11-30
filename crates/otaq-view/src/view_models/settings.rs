@@ -192,7 +192,15 @@ pub fn remove_text(info: &ProjectInfo, tickets: usize) -> RemoveText {
             format!("{product} worktrees and branches — listed in Cleanup first"),
         ],
         kept: vec![
-            format!("The repository at {}", tilde(&info.repo_path)),
+            match info.repos.as_slice() {
+                [] | [_] => format!("The repository at {}", tilde(&info.folder())),
+                several => format!(
+                    "Its repositories at {}",
+                    crate::view_models::agent_tools_page::and_list(
+                        &several.iter().map(|r| tilde(&r.path)).collect::<Vec<_>>()
+                    )
+                ),
+            },
             "Your own branches, commits and remotes".into(),
             "Open pull requests".into(),
         ],
@@ -318,8 +326,10 @@ mod tests {
         ProjectInfo {
             key: "BILL".into(),
             name: "billing-api".into(),
-            repo_path: "/code/billing-api".into(),
-            base_branch: "develop".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                "/code/billing-api",
+                "develop",
+            )],
             agents_working: working,
             needs_you: 0,
             paused_since: None,

@@ -8,7 +8,7 @@
 //! adapter's (Claude Code: [`super::claude::trust`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -114,16 +114,39 @@ impl Trust {
         project_key: &str,
         repo_path: &str,
     ) -> Option<SetupOutcome> {
-        let name = adapters.get(tool).display_name();
-        let (adapters, repo) = (adapters.clone(), PathBuf::from(repo_path));
-        let outcome = tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&repo))
+        self.record_repos(adapters, tool, project_key, &[repo_path.to_owned()])
             .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(project = project_key, error = %e, "recording {name}'s trust stopped");
-                Some(SetupOutcome::Failed {
-                    reason: format!("{name}'s config file couldn't be written"),
-                })
-            })?;
+    }
+
+    /// Records `tool`'s trust for each of a project's repos (tuq 139: a repo's hooks run only in a trusted repo), and
+    /// keeps one outcome for the project ([`SetupOutcome::combined`]): a failure in any repo lists the project.
+    async fn record_repos(
+        &self,
+        adapters: &Adapters,
+        tool: Tool,
+        project_key: &str,
+        repo_paths: &[String],
+    ) -> Option<SetupOutcome> {
+        let name = adapters.get(tool).display_name();
+        let mut outcomes = Vec::new();
+        let paths: Vec<PathBuf> = repo_paths
+            .iter()
+            .flat_map(|p| trust_paths(Path::new(p)))
+            .collect();
+        for repo in paths {
+            let adapters = adapters.clone();
+            let outcome =
+                tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&repo))
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(project = project_key, error = %e, "recording {name}'s trust stopped");
+                        Some(SetupOutcome::Failed {
+                            reason: format!("{name}'s config file couldn't be written"),
+                        })
+                    });
+            outcomes.extend(outcome);
+        }
+        let outcome = SetupOutcome::combined(outcomes)?;
         let mut failed = self.inner.failed.lock().unwrap_or_else(|e| e.into_inner());
         let mut trusted = self.inner.trusted.lock().unwrap_or_else(|e| e.into_inner());
         let key = (project_key.to_owned(), tool);
@@ -138,6 +161,48 @@ impl Trust {
             }
         };
         Some(outcome)
+    }
+
+    /// Records the trust for a folder Otaq made that is in no repo: a several-repo ticket's room without a home
+    /// (`rooms/<PROJECT>/<KEY>`, tuq 121). A ticket's worktrees need nothing: each tool trusts a worktree of a repo
+    /// it trusts, as it trusts `wt/<repo>/<KEY>`, and a home's worktree is one. Without it Codex rejects every command
+    /// there and asks nothing (`ideas/home-folders/codex-windows-probe.md`). In every tool that keeps folder trust,
+    /// off the async threads; a failure is logged and never lists the project, and never stops a start.
+    pub async fn record_folder(&self, folder: &std::path::Path) {
+        let Some(adapters) = self.inner.adapters.get() else {
+            return;
+        };
+        let paths = trust_paths(folder);
+        let each: Vec<(Tool, PathBuf)> = Tool::ALL
+            .iter()
+            .flat_map(|&tool| paths.iter().map(move |at| (tool, at.clone())))
+            .collect();
+        for (tool, at) in each {
+            let adapters = adapters.clone();
+            let outcome =
+                tokio::task::spawn_blocking(move || adapters.get(tool).record_project(&at)).await;
+            match outcome {
+                Ok(Some(SetupOutcome::Failed { reason })) => {
+                    tracing::warn!(folder = %folder.display(), %tool, reason, "can't record the room's trust");
+                }
+                Err(e) => {
+                    tracing::warn!(folder = %folder.display(), %tool, error = %e, "recording the room's trust stopped");
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// Whether `tool` trusts a project repo's checkout (tuq 139, [`super::AgentTool::trusts_folder`]), off the async
+    /// threads: true for a tool that keeps no folder trust (OpenCode); false before the registry is set.
+    pub async fn trusts(&self, tool: Tool, repo: &std::path::Path) -> bool {
+        let Some(adapters) = self.inner.adapters.get() else {
+            return false;
+        };
+        let (adapters, repo) = (adapters.clone(), repo.to_path_buf());
+        tokio::task::spawn_blocking(move || adapters.get(tool).trusts_folder(&repo).unwrap_or(true))
+            .await
+            .unwrap_or(false)
     }
 
     /// The projects whose latest attempt failed, by key, then tool.
@@ -193,11 +258,9 @@ impl Trust {
             return false;
         };
         let mut recorded = Vec::new();
-        for project in &projects {
+        for (project, repos) in &projects {
             for &tool in Tool::ALL {
-                let outcome = self
-                    .record_one(adapters, tool, &project.key, &project.repo_path)
-                    .await;
+                let outcome = self.record_repos(adapters, tool, &project.key, repos).await;
                 if outcome == Some(SetupOutcome::Recorded) && !recorded.contains(&tool) {
                     recorded.push(tool);
                 }
@@ -219,10 +282,8 @@ impl Trust {
         };
         let failed_before = self.failed();
         let mut recorded = false;
-        for project in &projects {
-            let outcome = self
-                .record_one(adapters, tool, &project.key, &project.repo_path)
-                .await;
+        for (project, repos) in &projects {
+            let outcome = self.record_repos(adapters, tool, &project.key, repos).await;
             recorded |= outcome == Some(SetupOutcome::Recorded);
         }
         let note = recorded && raise_note(store, tool).await;
@@ -230,8 +291,12 @@ impl Trust {
     }
 }
 
-/// The stored projects whose repo folder is still there, oldest first; `None` when they can't be listed.
-async fn existing_projects(store: &Store) -> Option<Vec<crate::store::projects::Project>> {
+/// The stored projects with the folders of their repos that are still there, every repo not removed (tuq 139: each
+/// repo's hooks need its trust), oldest first; a project none of whose folders is there is left out. `None` when they
+/// can't be listed.
+async fn existing_projects(
+    store: &Store,
+) -> Option<Vec<(crate::store::projects::Project, Vec<String>)>> {
     let projects = match store.projects().await {
         Ok(projects) => projects,
         Err(e) => {
@@ -241,20 +306,37 @@ async fn existing_projects(store: &Store) -> Option<Vec<crate::store::projects::
     };
     let mut existing = Vec::new();
     for project in projects {
-        let is_dir = tokio::fs::metadata(&project.repo_path)
-            .await
-            .is_ok_and(|m| m.is_dir());
-        if is_dir {
-            existing.push(project);
-        } else {
-            tracing::info!(
-                project = %project.key,
-                repo = %project.repo_path,
-                "the project's folder is gone: its folder trust not recorded"
-            );
+        let mut folders = Vec::new();
+        for repo in project.repos.iter().filter(|r| r.removed_at.is_none()) {
+            let is_dir = tokio::fs::metadata(&repo.path)
+                .await
+                .is_ok_and(|m| m.is_dir());
+            if is_dir {
+                folders.push(repo.path.clone());
+            } else {
+                tracing::info!(
+                    project = %project.key,
+                    repo = %repo.path,
+                    "the repo's folder is gone: its folder trust not recorded"
+                );
+            }
+        }
+        if !folders.is_empty() {
+            existing.push((project, folders));
         }
     }
     Some(existing)
+}
+
+/// The paths to record a folder's trust under: its real path (links resolved, [`crate::paths::canonical`]), the one
+/// each tool asks about when a session starts there, and the path as given when it differs (`OTAQ_HOME` through a
+/// link), so the trust holds whichever one a tool is given. A folder that can't be resolved is recorded as given.
+fn trust_paths(folder: &Path) -> Vec<PathBuf> {
+    let given = folder.to_path_buf();
+    match crate::paths::canonical(folder) {
+        Ok(real) if real != given => vec![real, given],
+        _ => vec![given],
+    }
 }
 
 /// Sets the one-time note, naming `tools`, unless it was ever dismissed; true when it is set.
@@ -368,6 +450,137 @@ mod tests {
         assert_eq!(
             SetupOutcome::combined([Recorded, failed("a"), failed("b")]),
             Some(failed("a"))
+        );
+    }
+
+    /// A several-repo room without a home (`rooms/SHOP/SHOP-1`) is in no repo, so no tool trusts it through a repo:
+    /// Claude Code, Codex and Copilot each record it, in scratch homes; OpenCode keeps no folder trust. No project is
+    /// listed as trusted or failed for it.
+    #[tokio::test]
+    async fn a_room_without_a_home_is_trusted_in_every_tool_that_keeps_trust() {
+        use crate::agent_tools::{ToolContext, claude, codex, copilot, opencode};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        for dir in [".codex", ".copilot"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let claude_file = home.join(".claude.json");
+        std::fs::write(&claude_file, "{}").unwrap();
+        let room = tmp.path().join("data/rooms/SHOP/SHOP-1");
+        std::fs::create_dir_all(&room).unwrap();
+        let data = crate::data_dir::DataDir::new(tmp.path().join("data"));
+        let tool = ToolContext {
+            launch: None,
+            path: std::ffi::OsString::new(),
+            home: Some(home.clone()),
+            data: data.clone(),
+            own_data: false,
+        };
+        let claude_config = claude::trust::ClaudeConfig::new(&claude_file, None);
+        let adapters = Adapters::of(
+            claude::ClaudeCode::new(claude::ClaudeContext {
+                launch: None,
+                check: crate::tools::CheckEnv {
+                    path: std::ffi::OsString::new(),
+                    claude_config_dir: None,
+                    managed_settings_dir: std::path::PathBuf::new(),
+                },
+                data,
+                trust: Some(claude_config.clone()),
+            }),
+            codex::Codex::with_context(codex::CodexContext {
+                tool: tool.clone(),
+                codex_home: Some(home.join(".codex")),
+                held_back: false,
+            }),
+            copilot::Copilot::with_context(copilot::CopilotContext {
+                tool: tool.clone(),
+                copilot_home: Some(home.join(".copilot")),
+            }),
+            opencode::OpenCode::new(tool),
+        );
+        let trust = Trust::default();
+        trust.set_adapters(adapters);
+        trust.record_folder(&room).await;
+
+        assert_eq!(
+            claude_config.is_trusted(&claude::trust::trust_key(&room)),
+            Ok(true)
+        );
+        let codex_config = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+        assert!(
+            codex_config.contains("rooms/SHOP/SHOP-1") && codex_config.contains("trusted"),
+            "{codex_config}"
+        );
+        let copilot_config = std::fs::read_to_string(home.join(".copilot/config.json")).unwrap();
+        assert!(
+            copilot_config.contains("rooms/SHOP/SHOP-1"),
+            "{copilot_config}"
+        );
+        assert!(trust.trusted().is_empty() && trust.failed().is_empty());
+    }
+
+    /// `OTAQ_HOME` through a link: the room's trust is recorded under its real path, the one Claude Code asks about
+    /// when a session starts there (else it waits at its trust prompt), and under the linked one too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_room_reached_through_a_link_is_trusted_at_its_real_path() {
+        use crate::agent_tools::{ToolContext, claude, codex, copilot, opencode};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let claude_file = home.join(".claude.json");
+        std::fs::write(&claude_file, "{}").unwrap();
+        let real_data = tmp.path().join("real-data");
+        std::fs::create_dir_all(real_data.join("rooms/SHOP/SHOP-1")).unwrap();
+        let linked_data = tmp.path().join("linked-data");
+        std::os::unix::fs::symlink(&real_data, &linked_data).unwrap();
+        let room = linked_data.join("rooms/SHOP/SHOP-1");
+        let data = crate::data_dir::DataDir::new(linked_data.clone());
+        let tool = ToolContext {
+            launch: None,
+            path: std::ffi::OsString::new(),
+            home: Some(home.clone()),
+            data: data.clone(),
+            own_data: false,
+        };
+        let claude_config = claude::trust::ClaudeConfig::new(&claude_file, None);
+        let adapters = Adapters::of(
+            claude::ClaudeCode::new(claude::ClaudeContext {
+                launch: None,
+                check: crate::tools::CheckEnv {
+                    path: std::ffi::OsString::new(),
+                    claude_config_dir: None,
+                    managed_settings_dir: std::path::PathBuf::new(),
+                },
+                data,
+                trust: Some(claude_config.clone()),
+            }),
+            codex::Codex::with_context(codex::CodexContext {
+                tool: tool.clone(),
+                codex_home: None,
+                held_back: false,
+            }),
+            copilot::Copilot::with_context(copilot::CopilotContext {
+                tool: tool.clone(),
+                copilot_home: None,
+            }),
+            opencode::OpenCode::new(tool),
+        );
+        let trust = Trust::default();
+        trust.set_adapters(adapters);
+        trust.record_folder(&room).await;
+
+        let real = crate::paths::canonical(&room).unwrap();
+        assert_ne!(real, room);
+        assert_eq!(
+            claude_config.is_trusted(&claude::trust::trust_key(&real)),
+            Ok(true),
+            "the real path Claude Code asks about"
+        );
+        assert_eq!(
+            claude_config.is_trusted(&claude::trust::trust_key(&room)),
+            Ok(true)
         );
     }
 

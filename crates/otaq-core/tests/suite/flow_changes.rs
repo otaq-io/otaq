@@ -73,7 +73,7 @@ fn stages_only(file: &FlowFile) -> String {
 async fn a_stage_whose_agents_tool_lacks_its_skill_warns() {
     let (w, key) = world().await;
     // Committed in the project's `.claude/skills`: Claude Code, Copilot and OpenCode read it; Codex doesn't.
-    let repo = std::path::PathBuf::from(w.board.project(&key).await.unwrap().repo_path);
+    let repo = std::path::PathBuf::from(&w.board.project(&key).await.unwrap().one_repo().path);
     std::fs::create_dir_all(repo.join(".claude/skills/team-validate")).unwrap();
     otaq_core::git::testing::commit(
         &repo,

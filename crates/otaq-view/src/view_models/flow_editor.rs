@@ -370,11 +370,12 @@ pub enum SkillState {
     },
 }
 
-/// Pick a skill…: the skills the user already has (personal ones, then the project's), unmarked, then Otaq's own
-/// under an "Otaq" header with Otaq's mark, each with an "Otaq" badge (decision 108), searchable. A user's skill's
-/// second line says where it lives, which tools have it and what it does ("Personal · Claude Code · Lists the
-/// steps…"), an Otaq row's what it does (every tool has Otaq's own); an item's id is the skill's name. Never empty:
-/// Otaq's own are always there. `FlowEditorSkillPicker` on the page.
+/// Pick a skill…: the skills the user already has (personal ones, then the project's), unmarked, then in a
+/// several-repo project each repo's under a header naming the repo (tuq 135; a row's id `backend:run-tests`, its
+/// second line what it does), then Otaq's own under an "Otaq" header with Otaq's mark, each with an "Otaq" badge
+/// (decision 108), searchable. A user's skill's second line says where it lives, which tools have it and what it
+/// does ("Personal · Claude Code · Lists the steps…"), an Otaq row's what it does (every tool has Otaq's own); an
+/// item's id is the skill's name. Never empty: Otaq's own are always there. `FlowEditorSkillPicker` on the page.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(rename = "FlowEditorSkillPicker")]
 pub struct SkillPicker {
@@ -796,16 +797,22 @@ fn skill_tools(skill: &FoundSkill) -> String {
 /// tuq's `tuq:` skills (decision 104: tuq counts as Otaq's, whoever installed it), each by its namespaced name with an
 /// "Otaq" badge; the stage's skill checked. The page's search keeps the header over the Otaq rows it shows, and the
 /// badge on each. A user's skill's second line is where it lives, the tools that have it, then its description; an
-/// Otaq row's says what it does (Otaq's own words for its shipped skills): every tool has it.
+/// Otaq row's says what it does (Otaq's own words for its shipped skills): every tool has it. In a several-repo
+/// project, each repo's skills come between the user's own and Otaq's (tuq 135): a group per repo headed by its name,
+/// in the project's order, each row by the skill's name with its description, its id `<repo>:<skill>`
+/// (`backend:run-tests`), so same-named skills of two repos are two rows. A one-repo project has no such group.
 fn skill_choices(f: &Facts, stage: &Stage) -> Vec<MenuItem> {
     let checked = |skill: &FoundSkill| stage.skill.as_deref() == Some(skill.name.as_str());
     // Otaq's `check-ticket` is a checker's workflow skill, never a stage's own (decision 113): Otaq starts it before a
     // check stage's task skill. Listed only on a stage that already names it.
-    let mut skills: Vec<&FoundSkill> = f
+    let skills: Vec<&FoundSkill> = f
         .skills
         .iter()
         .filter(|s| s.name != otaq_core::agent_tools::CHECK_TICKET_SKILL || checked(s))
         .collect();
+    // The repos' skills keep the project's order of repos (and each repo's by name).
+    let (repos, mut skills): (Vec<&FoundSkill>, Vec<&FoundSkill>) =
+        skills.into_iter().partition(|s| s.repo.is_some());
     let order = |s: &FoundSkill| match (s.otaq, s.places.first().map(|p| p.scope)) {
         (true, _) => 2,
         (false, Some(SkillScope::Project)) => 1,
@@ -827,6 +834,25 @@ fn skill_choices(f: &Facts, stage: &Stage) -> Vec<MenuItem> {
                 .checked(checked(skill))
         })
         .collect();
+    let mut repo: Option<&str> = None;
+    for skill in repos {
+        let of = skill.repo.as_deref().unwrap_or_default();
+        if repo != Some(of) {
+            let mut header = MenuItem::header(of);
+            header.separated = !items.is_empty();
+            items.push(header);
+            repo = Some(of);
+        }
+        let label = skill
+            .name
+            .strip_prefix(&format!("{of}:"))
+            .unwrap_or(&skill.name);
+        let item = MenuItem::new(skill.name.as_str(), label).checked(checked(skill));
+        items.push(match &skill.description {
+            Some(d) => item.hint(d.as_str()),
+            None => item,
+        });
+    }
     if !otaqs.is_empty() {
         let mut header = MenuItem::header(otaq_core::naming::PRODUCT_NAME).mark();
         header.separated = !items.is_empty();
@@ -1507,6 +1533,7 @@ pub(crate) mod fixtures {
             }],
             tools: tools.to_vec(),
             skipped: Vec::new(),
+            repo: None,
         }
     }
 
@@ -2587,6 +2614,89 @@ mod tests {
                 .iter()
                 .all(|i| !i.disabled && !i.id.is_empty())
         );
+    }
+
+    /// tuq 135 (refined, 0.4 regression issue 6): in a two-repo project Pick a skill… lists each repo's skills in a
+    /// group per repo, after the user's own and before Otaq's, in the project's order of repos, each row by its name
+    /// with its description; picking one writes `<repo>:<skill>`, so `backend:run-tests` and `frontend:run-tests` are
+    /// two rows. The search finds both by `run-tests`, and `backend:run-tests` alone by its id.
+    #[test]
+    fn pick_a_skill_lists_each_repos_skills_by_repo() {
+        let mut e = env();
+        let repo_skill = |repo: &str, name: &str, description: &str| FoundSkill {
+            name: format!("{repo}:{name}"),
+            repo: Some(repo.into()),
+            ..users_skill(
+                &format!("{repo}:{name}"),
+                description,
+                SkillScope::Project,
+                &format!("/code/{repo}/.claude/skills"),
+                Tool::ALL,
+            )
+        };
+        // As `skills.list` gives them: the finder's own, then each repo's, the project's order (frontend first here).
+        e.skills.extend([
+            repo_skill("frontend", "run-tests", "Runs the UI's tests."),
+            repo_skill("backend", "deploy", "Deploys the API."),
+            repo_skill("backend", "run-tests", "Runs the API's tests."),
+        ]);
+        let shop = shop_web();
+        let (file, d) = plan_draft(None);
+        let d = Draft {
+            proposal: d,
+            ..draft(&file, false)
+        };
+        let v = render(&e, &d, &file, &shop, Some("plan"));
+        let picker = &plan_details(&v).skill.as_ref().unwrap().picker;
+        let rows: Vec<(bool, &str, &str, Option<&str>)> = picker
+            .items
+            .iter()
+            .map(|i| (i.header, i.id.as_str(), i.label.as_str(), i.hint.as_deref()))
+            .collect();
+        // The user's own first, unchanged.
+        assert_eq!(rows[0].1, "security-review");
+        assert_eq!(rows[1].1, "release-notes");
+        assert_eq!(
+            rows[2..8],
+            [
+                (true, "", "frontend", None),
+                (
+                    false,
+                    "frontend:run-tests",
+                    "run-tests",
+                    Some("Runs the UI's tests.")
+                ),
+                (true, "", "backend", None),
+                (false, "backend:deploy", "deploy", Some("Deploys the API.")),
+                (
+                    false,
+                    "backend:run-tests",
+                    "run-tests",
+                    Some("Runs the API's tests.")
+                ),
+                (true, "", otaq_core::naming::PRODUCT_NAME, None),
+            ]
+        );
+        // A repo's header is plain and set apart from the rows above it; its rows carry no badge.
+        assert!(picker.items[2].separated && !picker.items[2].mark);
+        assert!(picker.items[3..7].iter().all(|i| i.badge.is_none()));
+        assert!(picker.items[7].mark);
+
+        // Picked, the stage names `backend:run-tests`, and only that row is checked.
+        let (file, d) = plan_draft(Some("backend:run-tests"));
+        let d = Draft {
+            proposal: d,
+            ..draft(&file, false)
+        };
+        let v = render(&e, &d, &file, &shop, Some("plan"));
+        let picker = &plan_details(&v).skill.as_ref().unwrap().picker;
+        let checked: Vec<&str> = picker
+            .items
+            .iter()
+            .filter(|i| i.checked)
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(checked, ["backend:run-tests"]);
     }
 
     /// F-D-1, F-D-2 (decision 108: "its second line says what it does"): with no tool's tuq installed, every row of

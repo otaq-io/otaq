@@ -277,6 +277,7 @@ fn file_row(
         struck: owners
             .first()
             .is_some_and(|o| o.file.status == FileStatus::Deleted),
+        repo: None,
     }
 }
 
@@ -295,6 +296,7 @@ fn folder_row(name: String, path: String, depth: u32, changed: u32) -> TreeRow {
         changed_below: changed_below(changed),
         branch: None,
         struck: false,
+        repo: None,
     }
 }
 
@@ -615,11 +617,18 @@ fn ticket_row(t: &OwnerTicket) -> PickerRow {
 
 /// "Your folder · main" "~/code/shop-web, as committed": the project's own folder as its checked-out branch;
 /// "experiment/accent" "~/code/habitat-experiment, as committed".
+///
+/// With several repos the rows come grouped by repo, each named with its repo: "Your folder · backend · main",
+/// "backend · experiment/accent".
 fn worktree_row(w: &UserWorktree) -> PickerRow {
+    let label = match &w.repo_name {
+        Some(repo) => format!("{repo} \u{b7} {}", w.label()),
+        None => w.label().to_owned(),
+    };
     let title = if w.main_folder {
-        format!("Your folder \u{b7} {}", w.label())
+        format!("Your folder \u{b7} {label}")
     } else {
-        w.label().to_owned()
+        label
     };
     PickerRow {
         pick: Pick::Worktree {
@@ -2074,6 +2083,8 @@ pub fn gallery() -> Gallery {
                 head: "a1b2c3d4e5".to_owned(),
                 head_short: "a1b2c3d".to_owned(),
                 main_folder: true,
+                repo: None,
+                repo_name: None,
             },
             UserWorktree {
                 path: "~/code/habitat-experiment".to_owned(),
@@ -2081,6 +2092,8 @@ pub fn gallery() -> Gallery {
                 head: "e4f5a6b7c8".to_owned(),
                 head_short: "e4f5a6b".to_owned(),
                 main_folder: false,
+                repo: None,
+                repo_name: None,
             },
         ],
     };
@@ -2505,6 +2518,8 @@ mod tests {
                     head: "9f8e7d6c5b".to_owned(),
                     head_short: "9f8e7d6".to_owned(),
                     main_folder: true,
+                    repo: None,
+                    repo_name: None,
                 },
                 UserWorktree {
                     path: "/work/habitat-experiment".to_owned(),
@@ -2512,6 +2527,8 @@ mod tests {
                     head: "e4f5a6b7c8".to_owned(),
                     head_short: "e4f5a6b".to_owned(),
                     main_folder: false,
+                    repo: None,
+                    repo_name: None,
                 },
                 UserWorktree {
                     path: "/work/bisect".to_owned(),
@@ -2519,6 +2536,8 @@ mod tests {
                     head: "0a1b2c3d4e".to_owned(),
                     head_short: "0a1b2c3".to_owned(),
                     main_folder: false,
+                    repo: None,
+                    repo_name: None,
                 },
             ],
         };
@@ -3095,6 +3114,40 @@ mod tests {
         assert_eq!(
             p.owners[0].diff_subtitle,
             "SHOP-29\u{2019}s diff against develop \u{b7} +7 \u{2212}2"
+        );
+    }
+
+    /// Your worktrees of a project with two repos come grouped by repo, each named with its repo; one repo's read as
+    /// today.
+    #[test]
+    fn your_worktrees_are_named_by_repo() {
+        let w = |path: &str, branch: &str, main: bool, repo: Option<&str>| UserWorktree {
+            path: path.to_owned(),
+            branch: Some(branch.to_owned()),
+            head: "9f8e7d6c5b".to_owned(),
+            head_short: "9f8e7d6".to_owned(),
+            main_folder: main,
+            repo: repo.map(|r| format!("{r}-id")),
+            repo_name: repo.map(str::to_owned),
+        };
+        let titles = |list: &[UserWorktree]| -> Vec<String> {
+            list.iter().map(|x| worktree_row(x).title).collect()
+        };
+        assert_eq!(
+            titles(&[
+                w("/work/shop/backend", "main", true, Some("backend")),
+                w("/work/backend-spike", "spike", false, Some("backend")),
+                w("/work/shop/frontend", "develop", true, Some("frontend")),
+            ]),
+            [
+                "Your folder \u{b7} backend \u{b7} main",
+                "backend \u{b7} spike",
+                "Your folder \u{b7} frontend \u{b7} develop"
+            ]
+        );
+        assert_eq!(
+            titles(&[w("/work/shop-web", "main", true, None)]),
+            ["Your folder \u{b7} main"]
         );
     }
 }

@@ -1791,6 +1791,7 @@ mod tests {
             files: vec!["calc.js".into(), "util.js".into()],
             reviewed: "aaa".into(),
             landed: "bbb".into(),
+            repos: Vec::new(),
         };
         let key: TicketKey = "SHOP-41".parse().unwrap();
         let merged = Event::MergedAutomatically {

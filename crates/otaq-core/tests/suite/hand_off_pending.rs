@@ -202,7 +202,14 @@ async fn a_conflict_queued_behind_a_busy_agent_is_pending_once_typed() {
         .submit_for_review(&key, said(&w.board, &key, "Prices.").await.as_ref(), &me())
         .await
         .unwrap();
-    let repo = w.board.project("SHOP").await.unwrap().repo_path;
+    let repo = w
+        .board
+        .project("SHOP")
+        .await
+        .unwrap()
+        .one_repo()
+        .path
+        .clone();
     commit(Path::new(&repo), "login.ts", "main\n");
     let merged = w.review.local_merge(&key, "m", false, &me()).await.unwrap();
     assert!(

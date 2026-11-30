@@ -411,7 +411,10 @@ pub fn view_with(
         label: format!("{} · agent terminal", ticket.key),
         no_session: strip::no_session(&ticket.key),
         strips,
-        path: work.worktree.as_deref().map(strip::short_path),
+        // Where the agent works: its room's root (a several-repo ticket's `rooms/<PROJECT>/<KEY>`), else its worktree.
+        path: ticket
+            .room_root()
+            .map(|root| strip::short_path(&root.display().to_string())),
         port: work.agent_port.map(strip::agent_port),
         attach_command: strip::attach_command(&ticket.key),
         attach_short: "attach",
@@ -469,8 +472,8 @@ pub fn with_helpers(
         .and_then(|s| s.agent.as_ref())
         .map_or("Agent", |a| a.name.as_str());
     if session_tab::agent_session(sessions).is_some() {
-        let worktree = ticket.work.as_ref().and_then(|w| w.worktree.as_deref());
-        view.line = Some(pieces::in_charge_line(agent, worktree));
+        let root = ticket.room_root().map(|r| r.display().to_string());
+        view.line = Some(pieces::in_charge_line(agent, root.as_deref()));
     }
     view.resume = pieces::resume_panel(&pieces::Facts::new(ticket, helpers), agent);
     view.helpers = mine
@@ -771,10 +774,10 @@ mod tests {
     fn ticket(status: Status) -> Ticket {
         let mut t = otaq_view::view_models::card_fixtures::ticket("SHOP-19", "Price table", status);
         t.work = Some(Work {
-            worktree: Some("/Users/me/.data/wt/shop-web/SHOP-19".into()),
             agent_port: Some(4019),
             ..Work::default()
         });
+        t.repos[0].worktree = Some("/Users/me/.data/wt/shop-web/SHOP-19".into());
         t
     }
 

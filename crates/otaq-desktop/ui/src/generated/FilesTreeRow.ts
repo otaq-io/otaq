@@ -2,6 +2,7 @@
 import type { FilesChip } from "./FilesChip";
 import type { FilesEntryKind } from "./FilesEntryKind";
 import type { FilesMark } from "./FilesMark";
+import type { FilesRepoNode } from "./FilesRepoNode";
 import type { FilesTag } from "./FilesTag";
 
 /**
@@ -39,4 +40,8 @@ branch: string | null,
 /**
  * A deleted file, struck through (FIL-05).
  */
-struck: boolean, };
+struck: boolean, 
+/**
+ * A repo at the top of a several-repo ticket's tree (D6-3): its home badge and base; `None` for every other row.
+ */
+repo?: FilesRepoNode | null, };

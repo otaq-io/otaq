@@ -288,7 +288,7 @@ async fn shell_on(w: &TestService, ticket: &Ticket, tool: Tool) -> String {
             }),
             program: "sh".into(),
             args: vec![],
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![
                 (naming::ticket_env_var(), ticket.key.to_string()),
                 (DataDir::env_var(), w.data.root().display().to_string()),

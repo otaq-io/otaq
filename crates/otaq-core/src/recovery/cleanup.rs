@@ -5,12 +5,14 @@
 //! Groups:
 //! - **Sessions**: running sessions whose ticket is gone, finished (Done) or back in Backlog. A finished ticket's running
 //!   answer session (it answers another ticket's question) is in use, and so are its worktree and ports.
-//! - **Worktrees**: folders under `<data>/wt/<repo>/` that no unfinished ticket uses. A helper's worktree (d0133) is in
+//! - **Worktrees**: folders under `<data>/wt/<repo>/`, and several-repo rooms under `<data>/rooms/<PROJECT>/`
+//!   (tuq 121), that no unfinished ticket uses. A helper's worktree (d0133) is in
 //!   use while its ticket is unfinished and its piece isn't merged; one left behind (a crash before its merge, a
 //!   finished ticket's with uncommitted files) is listed under its ticket. Deleting one a finished ticket still
 //!   records as its worktree clears that record too (NEW-d5).
-//! - **Branches**: `otaq/*` branches in a project's repository that no ticket names (an unfinished ticket's helpers'
-//!   branches count as named). The user's own branches are never candidates.
+//! - **Branches**: `otaq/*` branches in each of a project's repositories that no ticket names there (an unfinished ticket's helpers'
+//!   branches count as named). A repo in several projects (tuq 138) counts the tickets of every project that has it,
+//!   so another project's live branches are never offered. The user's own branches are never candidates.
 //! - **Ports**: ports still held by tickets that are Done or in Backlog.
 //! - **Kept worktrees**: Done / Closed tickets whose worktree was kept because of uncommitted changes (REC-05).
 //!   Deleting one discards those changes, so it is deleted only when listed explicitly.
@@ -177,9 +179,10 @@ impl Cleanup {
     ) -> Result<Vec<(PathBuf, WorktreeOwner)>, BoardError> {
         let kept = self.kept_ids().await?;
         let answering = self.answering();
+        // A ticket owns its room: a one-repo ticket's worktree, a several-repo ticket's room folder.
         let with_worktree: Vec<(PathBuf, &Ticket)> = tickets
             .iter()
-            .filter_map(|t| Some((normalized(t.work.as_ref()?.worktree.as_deref()?), t)))
+            .filter_map(|t| Some((normalized(&t.room_root()?.display().to_string()), t)))
             .collect();
         let helpers: Vec<(PathBuf, crate::helpers::Helper, &Ticket)> = self
             .helper_rows(tickets)
@@ -188,7 +191,10 @@ impl Cleanup {
             .map(|(h, t)| (normalized(&h.worktree), h, t))
             .collect();
         let mut owners = Vec::new();
-        for folder in worktree_folders(&self.data.worktrees_dir()) {
+        let folders = worktree_folders(&self.data.worktrees_dir())
+            .into_iter()
+            .chain(worktree_folders(&self.data.rooms_dir()));
+        for folder in folders {
             let path = normalized(&folder.display().to_string());
             let owner = |which: &dyn Fn(&Ticket) -> bool| {
                 with_worktree
@@ -309,27 +315,45 @@ impl Cleanup {
             });
         }
 
-        // Branches named by Otaq that no ticket names.
+        // Branches named by Otaq that no ticket names. A repo in several projects (138) is read once, and a branch
+        // there counts as named when a ticket of any project that has the repo names it.
         let helpers = self.helper_rows(&tickets).await?;
         let git = self.board.git()?;
         let prefix = naming::branch_prefix();
+        let mut every_repo = Vec::new();
         for project in &projects {
+            for repo in &project.repos {
+                every_repo.push((project, repo, normalized(&repo.path)));
+            }
+        }
+        let mut read = HashSet::new();
+        for (_, repo, folder) in &every_repo {
+            if !read.insert(folder.clone()) {
+                continue;
+            }
+            // Every project that has this repo, with its row for it: one pair unless the repo is in several projects.
+            let sharing: Vec<_> = every_repo
+                .iter()
+                .filter(|(.., other)| other == folder)
+                .map(|(project, repo, _)| (*project, *repo))
+                .collect();
+            let shares = |key: &str| sharing.iter().any(|(p, _)| p.key == key);
             let named: HashSet<&str> = tickets
                 .iter()
-                .filter(|t| t.key.project.as_str() == project.key)
-                .filter_map(|t| t.work.as_ref()?.branch.as_deref())
+                .filter(|t| shares(t.key.project.as_str()))
+                .flat_map(|t| t.repos.iter())
+                .filter(|r| sharing.iter().any(|(_, repo)| r.repo == repo.id))
+                .filter_map(|r| r.branch.as_deref())
                 .chain(
                     helpers
                         .iter()
-                        .filter(|(_, t)| {
-                            t.key.project.as_str() == project.key && !t.place.is_done()
-                        })
+                        .filter(|(_, t)| shares(t.key.project.as_str()) && !t.place.is_done())
                         .map(|(h, _)| h.branch.as_str()),
                 )
                 .collect();
             let refs = git
                 .run(
-                    Path::new(&project.repo_path),
+                    Path::new(&repo.path),
                     &[
                         "for-each-ref",
                         "--format=%(refname:short) %(committerdate:unix)",
@@ -347,13 +371,31 @@ impl Cleanup {
                     continue;
                 }
                 let at = at.and_then(|s| s.parse::<i64>().ok());
+                // Listed under the project its name carries (`otaq/FE-3` is FE's) when that one has the repo, else
+                // under the oldest that has it.
+                let (project, repo) = sharing
+                    .iter()
+                    .find(|(p, _)| branch[prefix.len()..].starts_with(&format!("{}-", p.key)))
+                    .unwrap_or(&sharing[0]);
+                let several = project.repos.len() > 1;
+                // A several-repo project's branch names its repo: `SHOP/<repo id>:otaq/SHOP-9`.
+                let (id, label) = match several {
+                    false => (
+                        format!("{}:{branch}", project.key),
+                        format!("{} · {branch}", project.name),
+                    ),
+                    true => (
+                        format!("{}/{}:{branch}", project.key, repo.id),
+                        format!("{} · {} · {branch}", project.name, repo.name),
+                    ),
+                };
                 items.push(CleanupItem {
                     group: CleanupGroup::Branches,
-                    id: format!("{}:{branch}", project.key),
-                    label: format!("{} · {branch}", project.name),
+                    id,
+                    label,
                     project: Some(project.key.clone()),
                     ticket: None,
-                    path: Some(project.repo_path.clone()),
+                    path: Some(repo.path.clone()),
                     size_bytes: None,
                     age_ms: at.map(|secs| (now - secs * 1000).max(0)),
                     why: "no ticket uses this branch".into(),
@@ -404,7 +446,7 @@ impl Cleanup {
             if answering.contains(&ticket.key) {
                 continue;
             }
-            let Some(path) = ticket.work.as_ref().and_then(|w| w.worktree.clone()) else {
+            let Some(path) = ticket.room_root().map(|p| p.display().to_string()) else {
                 continue;
             };
             let folder = PathBuf::from(&path);
@@ -429,7 +471,7 @@ impl Cleanup {
         // Review builds that couldn't be freed (M19-c): the problem is why.
         for ticket in &tickets {
             let Some(work) = &ticket.work else { continue };
-            let (Some(problem), Some(path)) = (&work.build_problem, &work.worktree) else {
+            let (Some(problem), Some(path)) = (&work.build_problem, ticket.worktree()) else {
                 continue;
             };
             if work.build_state != BuildState::Present || !FREED_IN.contains(&ticket.status) {
@@ -442,7 +484,7 @@ impl Cleanup {
                 label: format!("{} · {}", ticket.key, ticket.title),
                 project: Some(ticket.key.project.to_string()),
                 ticket: Some(ticket.key.clone()),
-                path: Some(path.clone()),
+                path: Some(path.to_owned()),
                 size_bytes: folder.is_dir().then(|| folder_size(&folder)),
                 age_ms: ticket.status_since.map(|s| (now - s).max(0)),
                 why: problem.clone(),
@@ -551,10 +593,8 @@ impl Cleanup {
                 let mut recorded = Vec::new();
                 for project in self.board.projects().await? {
                     for t in self.board.tickets(&project.key).await? {
-                        if t.work
-                            .as_ref()
-                            .and_then(|w| w.worktree.as_deref())
-                            .is_some_and(|p| normalized(p) == at)
+                        if t.room_root()
+                            .is_some_and(|p| normalized(&p.display().to_string()) == at)
                         {
                             recorded.push(t.id);
                         }
@@ -563,13 +603,19 @@ impl Cleanup {
                 self.remove_worktree(&folder, repos).await?;
                 for id in recorded {
                     sqlx::query(
-                        "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE, build_state = ?,
-                                            build_problem = NULL
+                        "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL
                          WHERE id = ?",
                     )
                     .bind(BuildState::Present.as_str())
                     .bind(&id)
                     .execute(self.board.store().pool())
+                    .await?;
+                    crate::repos::tickets::set_all(
+                        self.board.store().pool(),
+                        &id,
+                        crate::repos::tickets::Field::Worktree,
+                        None,
+                    )
                     .await?;
                 }
                 Ok(())
@@ -582,8 +628,21 @@ impl Cleanup {
                         format!("{branch} isn't a branch {} made", naming::PRODUCT_NAME),
                     ));
                 }
-                let repo = self.board.project(project).await?.repo_path;
-                git.run(Path::new(&repo), &["branch", "-D", branch]).await?;
+                let (project, repo_id) = match project.split_once('/') {
+                    Some((project, repo)) => (project, Some(repo)),
+                    None => (project, None),
+                };
+                let project = self.board.project(project).await?;
+                let repo = match repo_id {
+                    Some(id) => project
+                        .repos
+                        .iter()
+                        .find(|r| r.id == id)
+                        .ok_or_else(|| BoardError::NotFound(item.id.clone()))?,
+                    None => project.one_repo(),
+                };
+                git.run(Path::new(&repo.path), &["branch", "-D", branch])
+                    .await?;
                 Ok(())
             }
             CleanupGroup::Ports => self
@@ -596,13 +655,19 @@ impl Cleanup {
                     self.remove_worktree(Path::new(path), repos).await?;
                 }
                 sqlx::query(
-                    "UPDATE tickets SET worktree_path = NULL, worktree_kept = FALSE, build_state = ?,
-                                        build_problem = NULL
+                    "UPDATE tickets SET worktree_kept = FALSE, build_state = ?, build_problem = NULL
                      WHERE id = ?",
                 )
                 .bind(BuildState::Present.as_str())
                 .bind(&item.id)
                 .execute(self.board.store().pool())
+                .await?;
+                crate::repos::tickets::set_all(
+                    self.board.store().pool(),
+                    &item.id,
+                    crate::repos::tickets::Field::Worktree,
+                    None,
+                )
                 .await?;
                 Ok(())
             }
@@ -640,7 +705,8 @@ impl Cleanup {
         folder: &Path,
         repos: &mut HashSet<PathBuf>,
     ) -> Result<(), BoardError> {
-        if !folder.starts_with(self.data.worktrees_dir()) {
+        let in_rooms = folder.starts_with(self.data.rooms_dir());
+        if !folder.starts_with(self.data.worktrees_dir()) && !in_rooms {
             return Err(BoardError::refused(
                 Refusal::NotAllowed,
                 format!(
@@ -650,6 +716,34 @@ impl Cleanup {
                 ),
             ));
         }
+        if !folder.exists() {
+            return Ok(());
+        }
+        if in_rooms {
+            // A room: the repos' worktrees inside it first, deepest first, each through its repository.
+            let mut inside = nested_worktrees(folder);
+            inside.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+            for worktree in inside {
+                Box::pin(self.remove_one_worktree(&worktree, repos)).await?;
+            }
+            if !folder.join(".git").exists() {
+                return std::fs::remove_dir_all(folder).map_err(|e| {
+                    BoardError::refused(
+                        Refusal::NotAllowed,
+                        format!("can't remove {}: {e}", folder.display()),
+                    )
+                });
+            }
+        }
+        self.remove_one_worktree(folder, repos).await
+    }
+
+    /// Removes one worktree folder through its repository, else the folder itself.
+    async fn remove_one_worktree(
+        &self,
+        folder: &Path,
+        repos: &mut HashSet<PathBuf>,
+    ) -> Result<(), BoardError> {
         if !folder.exists() {
             return Ok(());
         }
@@ -711,15 +805,25 @@ impl Cleanup {
         let ids = self.kept_ids().await?;
         let mut kept = Vec::new();
         for ticket in tickets.iter().filter(|t| ids.contains(&t.id)) {
-            let uncommitted = match ticket.work.as_ref().and_then(|w| w.worktree.as_deref()) {
-                Some(path) if Path::new(path).is_dir() => self
+            let several = ticket.repos.len() > 1;
+            let mut uncommitted = Vec::new();
+            for (repo, path) in ticket.worktrees() {
+                if !Path::new(path).is_dir() {
+                    continue;
+                }
+                let files = self
                     .board
                     .git()?
                     .uncommitted_files(Path::new(path))
                     .await
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
+                    .unwrap_or_default();
+                match several {
+                    false => uncommitted.extend(files),
+                    true => {
+                        uncommitted.extend(files.into_iter().map(|f| format!("{}/{f}", repo.name)))
+                    }
+                }
+            }
             kept.push((ticket.clone(), uncommitted));
         }
         Ok(kept)
@@ -742,6 +846,35 @@ fn worktree_folders(root: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = dirs(root).iter().flat_map(|repo| dirs(repo)).collect();
     folders.sort();
     folders
+}
+
+/// The worktrees inside a room folder (each holds a `.git` file), not the folder itself: the repos' worktrees
+/// side by side, or inside a home. Never below another repo's own folders deeper than a few levels.
+fn nested_worktrees(room: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 4 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            if path.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if path.join(".git").is_file() {
+                out.push(path.clone());
+            }
+            walk(&path, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(room, 0, &mut out);
+    out
 }
 
 /// A path compared without symlinks (macOS's `/var` is `/private/var`).

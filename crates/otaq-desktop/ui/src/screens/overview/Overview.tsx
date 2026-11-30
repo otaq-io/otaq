@@ -32,6 +32,8 @@ import { EDITOR_EVENTS } from "../editor/logic";
 import { openReport } from "../editor/reportOpener";
 import { BeforeYou } from "./BeforeYou";
 import { InReview } from "./InReview";
+import { Repos } from "./Repos";
+import { Outside } from "../review/Outside";
 import { ManualChecks } from "./ManualChecks";
 import { NeedsYou } from "./NeedsYou";
 import { PlanSection } from "./Plan";
@@ -215,6 +217,14 @@ export function OverviewTab({ ticket }: TicketProps) {
   const editing = form === ticket && editor?.key === ticket;
   // In your check Overview reads as a review: what the agent did, the checker, its decisions, then the ticket.
   const inReview = overview?.key === ticket ? overview.in_review : null;
+  // A repo row's Retry after a partly landed merge is the sheet's own Retry (tuq 136).
+  const retryButton = sheet?.view.buttons.find((b) => b.action === "retry_landing");
+  const retryLanding =
+    retryButton && sheet
+      ? () => {
+          sheet.actions.press(retryButton);
+        }
+      : undefined;
   return (
     // The paste of a file outside a text field is Overview's own (RPT-02); every other key stays with the page.
     <div ref={root} className="overview" data-in-review={inReview !== null || undefined} onPaste={onPaste}>
@@ -257,6 +267,26 @@ export function OverviewTab({ ticket }: TicketProps) {
             />
           </div>
         )}
+        {/* A several-repo ticket: the repos it changed, above what the agent did (D1-A, D3-A). */}
+        {overview?.key === ticket && (
+          <Repos
+            view={overview.repos}
+            onRetry={retryLanding}
+            // Delivered by PRs (tuq 136): one PR row's mark, or every PR's; the service toasts a refusal.
+            onMarkPr={(repo, merged) => {
+              request("sheet.mark_pr", { key: ticket, repo, merged }).catch(() => undefined);
+            }}
+            onMarkAll={() => {
+              request("sheet.action", { key: ticket, action: "mark_merged" }).catch(() => undefined);
+            }}
+            // Partly merged (tuq 136, E3-A1): a ticket for a repo that didn't land; the service toasts it.
+            onFollowUp={(repo) => {
+              request("sheet.follow_up", { key: ticket, repo }).catch(() => undefined);
+            }}
+          />
+        )}
+        {/* In Review without a home: what it left outside every repo (tuq 141, frame R-2). */}
+        {overview?.key === ticket && <Outside view={overview.outside} />}
         {inReview !== null && (
           <>
             <InReview ticket={ticket} view={inReview} />

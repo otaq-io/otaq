@@ -5,7 +5,8 @@
 //! **The agent in charge** (the ticket's live Agent-stage session; anyone else is refused, the user too) runs:
 //! - `otaq helper start <n> --title "<piece>" [--stdin]` ([`Helpers::start`]): the branch `otaq/<KEY>.<n>` from the
 //!   ticket's branch's head and its own worktree `wt/<repo>/<KEY>.<n>` (named after the ticket's, the piece number
-//!   after a dot: "40.3" is how the piece is shown), seeded as a start seeds (d0082: the ticket's own worktree build
+//!   after a dot: "40.3" is how the piece is shown; with several repos a room `rooms/<PROJECT>/<KEY>.<n>/` shaped like
+//!   the ticket's, every repo on the helper's branch from the ticket's branch there, [`room`]), seeded as a start seeds (d0082: the ticket's own worktree build
 //!   first, else the warm build), the env files and the setup command as a start runs them, its own `$PORT` (nothing
 //!   written into its skill folders: Otaq's own skills come from its plugin), then a fresh session of the stage's agent on the tool
 //!   and model the agent in charge runs on (Q513 may add a pick), running the stage's skill (its "As a helper" part)
@@ -42,6 +43,7 @@ pub mod merge;
 pub mod prime;
 pub mod questions;
 pub mod restart;
+pub(crate) mod room;
 pub mod start;
 pub mod store;
 pub mod waits;
@@ -214,8 +216,15 @@ pub fn piece_env_var() -> String {
 /// A helper's first prompt: "You are the helper for piece 3 of SHOP-40, Wishlist page. Work only on this piece in this
 /// worktree. Run `otaq prime`."
 pub fn first_prompt(ticket: &TicketKey, piece: u32, title: &str) -> String {
+    first_prompt_in(ticket, piece, title, false)
+}
+
+/// [`first_prompt`] for a helper whose room holds `several` repos (122): "in this room", whose repos `otaq prime`
+/// lists; one repo's is "in this worktree", as before.
+pub fn first_prompt_in(ticket: &TicketKey, piece: u32, title: &str, several: bool) -> String {
+    let place = if several { "room" } else { "worktree" };
     format!(
-        "You are the helper for piece {piece} of {ticket}, {title}. Work only on this piece in this worktree. Run `{} prime`.",
+        "You are the helper for piece {piece} of {ticket}, {title}. Work only on this piece in this {place}. Run `{} prime`.",
         naming::COMMAND_NAME
     )
 }
@@ -297,6 +306,8 @@ struct Inner {
     gate: OnceLock<LaunchGate>,
     /// One helper start or merge at a time per ticket: git's worktree and branch steps share the repository.
     working: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The merged or dropped helpers' rooms tried again in the background (0.4 regression issue 8).
+    room_retries: room::RoomRetries,
     /// The ticket's status follows a helper's passed-on question and its prompt (set by the service; unset, it
     /// doesn't).
     signals: OnceLock<crate::signals::Signals>,
@@ -324,6 +335,7 @@ impl Helpers {
                 seeder: OnceLock::new(),
                 gate: OnceLock::new(),
                 working: Mutex::new(HashMap::new()),
+                room_retries: room::RoomRetries::default(),
                 signals: OnceLock::new(),
             }),
         }
@@ -450,20 +462,43 @@ impl Helpers {
         if helper.status == HelperStatus::Dropped {
             return Err(dropped_already(&helper));
         }
-        let against = ticket_branch(&ticket)?;
-        let project = self
-            .inner
-            .board
-            .project(ticket.key.project.as_str())
-            .await?;
-        let repo = PathBuf::from(&project.repo_path);
+        let room = self.room_of(&ticket, &helper).await?;
+        room.need_branches(&ticket)?;
+        let against = room.repos[0].ticket_branch.clone();
         let git = self.inner.board.git()?;
-        let spec = crate::git::diff::DiffSpec::since(&against, &helper.branch);
-        let files = git.changed_files(&repo, &spec).await?;
-        let range = format!("{against}...{}", helper.branch);
-        let patch = git
-            .run(&repo, &["diff", "--no-color", "--no-ext-diff", &range])
-            .await?;
+        // Every repo of the room (122); with several, paths read from the room's root (`backend/api.rs`).
+        let (mut files, mut patch) = (Vec::new(), String::new());
+        for in_repo in &room.repos {
+            let repo = PathBuf::from(&in_repo.repo.path);
+            let against = &in_repo.ticket_branch;
+            let spec = crate::git::diff::DiffSpec::since(against, &helper.branch);
+            let mut changed = git.changed_files(&repo, &spec).await?;
+            for file in &mut changed {
+                file.path = room::HelperRoom::in_room(in_repo, &file.path);
+                if let Some(old) = &mut file.old_path {
+                    *old = room::HelperRoom::in_room(in_repo, old);
+                }
+            }
+            files.extend(changed);
+            let range = format!("{against}...{}", helper.branch);
+            let mut args = vec!["diff", "--no-color", "--no-ext-diff"];
+            let prefixes = (!in_repo.folder.is_empty()).then(|| {
+                (
+                    format!("--src-prefix=a/{}/", in_repo.folder),
+                    format!("--dst-prefix=b/{}/", in_repo.folder),
+                )
+            });
+            if let Some((src, dst)) = &prefixes {
+                args.push(src);
+                args.push(dst);
+            }
+            args.push(&range);
+            let one = git.run(&repo, &args).await?;
+            if !patch.is_empty() && !patch.ends_with('\n') && !one.is_empty() {
+                patch.push('\n');
+            }
+            patch.push_str(&one);
+        }
         Ok(HelperDiff {
             helper,
             against,
@@ -534,15 +569,19 @@ impl Helpers {
         let summary = crate::board::ticket_comments::check_body(summary)?;
         let (ticket, helper) = self.helper_of(caller).await?;
         let git = self.inner.board.git()?;
-        let worktree = Path::new(&helper.worktree);
-        if worktree.is_dir() {
-            let uncommitted = git.uncommitted_files(worktree).await?;
-            if !uncommitted.is_empty() {
-                return Err(BoardError::refused(
-                    Refusal::Uncommitted,
-                    crate::board::review::uncommitted_message(uncommitted.len()),
-                ));
-            }
+        // Every repo of its room (122), each without the other repos' worktrees inside it.
+        let room = self.room_of(&ticket, &helper).await?;
+        let mut count = 0;
+        for in_repo in room.repos.iter().filter(|r| r.worktree.is_dir()) {
+            count += room::uncommitted(git, &in_repo.worktree, &in_repo.nested)
+                .await?
+                .len();
+        }
+        if count > 0 {
+            return Err(BoardError::refused(
+                Refusal::Uncommitted,
+                crate::board::review::uncommitted_message(count),
+            ));
         }
         let session = helper.session.clone().unwrap_or_default();
         let author = self.helper_author(&session, &helper).await?;
@@ -683,8 +722,8 @@ impl Helpers {
     }
 
     /// The ticket reached Done (Merged or Closed, d0018): every helper session ends, each helper worktree left is
-    /// removed when clean (one with uncommitted files stays, listed in Cleanup under its ticket), the helpers' branches
-    /// go and their ports return to the pool.
+    /// removed when clean (one with uncommitted files stays, listed in Cleanup under its ticket; a merged or dropped
+    /// piece's room goes whole), the helpers' branches go and their ports return to the pool.
     pub async fn finished(&self, ticket_id: &str) -> Result<(), BoardError> {
         self.stop_all(ticket_id).await?;
         let helpers = self.of_ticket(ticket_id).await?;
@@ -697,32 +736,73 @@ impl Helpers {
             .board
             .project(ticket.key.project.as_str())
             .await?;
-        let repo = PathBuf::from(&project.repo_path);
         let git = self.inner.board.project_git(&project.key).await?;
         for helper in &helpers {
-            let worktree = Path::new(&helper.worktree);
-            let kept = if worktree.is_dir() {
-                match git.uncommitted_files(worktree).await {
-                    Ok(dirty) if dirty.is_empty() => {
-                        if let Err(e) =
-                            crate::review::finish::remove_worktree(&git, &repo, worktree).await
-                        {
-                            tracing::warn!(helper = helper.id, error = %e, "can't remove a helper's worktree");
-                        }
-                        worktree.is_dir()
-                    }
-                    _ => true,
+            let room = match self.room_of(&ticket, helper).await {
+                Ok(room) => room,
+                Err(e) => {
+                    tracing::warn!(helper = helper.id, error = %e, "can't find a helper's room");
+                    continue;
                 }
-            } else {
-                false
             };
-            // A branch whose worktree stays stays with it: Cleanup lists both.
-            if !kept
-                && let Err(e) = git
-                    .run(&repo, &["branch", "--quiet", "-D", &helper.branch])
-                    .await
-            {
-                tracing::debug!(branch = helper.branch, error = %e, "a helper's branch wasn't deleted");
+            // A merged or dropped piece's room is left over from its merge or drop (a folder Windows still held
+            // then): it goes whole, whatever is left in it, and its branches with it.
+            if matches!(helper.status, HelperStatus::Merged | HelperStatus::Dropped) {
+                self.remove_whole_room(
+                    &git,
+                    &room.room,
+                    room::RoomRemoval {
+                        helper: &helper.id,
+                        branch: Some(&helper.branch),
+                        force: true,
+                    },
+                )
+                .await;
+                continue;
+            }
+            // Its whole room (122), inside worktrees first. A worktree with uncommitted files stays, and so does every
+            // worktree holding it (a home's).
+            let mut kept: Vec<PathBuf> = Vec::new();
+            for in_repo in room.repos.iter().rev() {
+                let worktree = in_repo.worktree.as_path();
+                let stays = if !worktree.is_dir() {
+                    false
+                } else if kept.iter().any(|k| k.starts_with(worktree)) {
+                    true
+                } else {
+                    match room::uncommitted(&git, worktree, &in_repo.nested).await {
+                        Ok(dirty) if dirty.is_empty() => {
+                            if let Err(e) = crate::review::finish::remove_worktree(
+                                &git,
+                                Path::new(&in_repo.repo.path),
+                                worktree,
+                            )
+                            .await
+                            {
+                                tracing::warn!(helper = helper.id, error = %e, "can't remove a helper's worktree");
+                            }
+                            worktree.is_dir()
+                        }
+                        _ => true,
+                    }
+                };
+                if stays {
+                    kept.push(worktree.to_path_buf());
+                }
+                // A branch whose worktree stays stays with it: Cleanup lists both.
+                if !stays
+                    && let Err(e) = git
+                        .run(
+                            Path::new(&in_repo.repo.path),
+                            &["branch", "--quiet", "-D", &helper.branch],
+                        )
+                        .await
+                {
+                    tracing::debug!(branch = helper.branch, error = %e, "a helper's branch wasn't deleted");
+                }
+            }
+            if kept.is_empty() {
+                crate::repos::room::remove_room_folder(&self.inner.data, &room.room);
             }
         }
         store::free_ports(self.inner.board.store().pool(), ticket_id).await?;
@@ -737,32 +817,12 @@ fn first_line(text: &str) -> &str {
 
 /// The ticket's branch, where its helpers start from and merge into.
 fn ticket_branch(ticket: &Ticket) -> Result<String, BoardError> {
-    ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.clone())
-        .ok_or_else(|| {
-            BoardError::refused(
-                Refusal::NoBranch,
-                format!("{} has no branch yet", ticket.key),
-            )
-        })
-}
-
-/// The ticket's worktree, where helpers merge.
-fn ticket_worktree(ticket: &Ticket) -> Result<PathBuf, BoardError> {
-    ticket
-        .work
-        .as_ref()
-        .and_then(|w| w.worktree.clone())
-        .map(PathBuf::from)
-        .filter(|w| w.is_dir())
-        .ok_or_else(|| {
-            BoardError::refused(
-                Refusal::NoWorktree,
-                format!("{} has no worktree", ticket.key),
-            )
-        })
+    ticket.branch().map(str::to_owned).ok_or_else(|| {
+        BoardError::refused(
+            Refusal::NoBranch,
+            format!("{} has no branch yet", ticket.key),
+        )
+    })
 }
 
 #[cfg(test)]

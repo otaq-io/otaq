@@ -29,6 +29,11 @@ use crate::domain::{Status, TicketKey};
 use crate::flow::engine::RunResult;
 use crate::flow::{Flow, Stage, StageKind};
 use crate::naming;
+use crate::skills::in_repos::ReposSection;
+
+mod repos;
+pub(crate) use repos::list_repos;
+pub use repos::{ReposReader, SANDBOXED_GIT_NOTE, render_repos, skill_line};
 
 /// Everything `prime` prints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +59,9 @@ pub struct PrimeContext {
     /// The agent's own instructions and the project's notes (AGM-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<Instructions>,
+    /// The project's repos, their instructions and skills, when it has several (tuq 121, 135, 141); `None` for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<ReposSection>,
     /// The stage the session works in, its agent and its skill (AGM-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<CurrentStage>,
@@ -97,6 +105,40 @@ pub struct PrimePr {
     /// The tickets merged into this one's branch, oldest first: the PR's description lists each of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_in: Vec<MergedInTicket>,
+    /// The repos the ticket changed, when it has several (tuq 136): one PR in each repo delivered by a PR, each with
+    /// its own provider, remote and target; a home without a remote is merged locally instead (134). Empty for one
+    /// repo, whose section reads as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<PrimePrRepo>,
+}
+
+/// One changed repo of a several-repo ticket's PR delivery (tuq 136).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrimePrRepo {
+    pub name: String,
+    /// Its folder from the room's root (`backend`); empty for the home, the root itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
+    /// "GitHub", "Azure DevOps"; `None` when its origin matches neither, or it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Its origin, as Settings shows it; `None` without a remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// The branch its PR targets.
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    /// `pr` (open or push to its PR), `merged_locally` (a home without a remote: open no PR for it), `merged` or
+    /// `closed` (its PR was marked: leave it).
+    pub delivery: String,
+    /// The full IDs of its PR's commits, oldest first: which of the section's commits are this repo's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
 }
 
 /// A ticket merged into the PR's ticket: its key, title and What and why.
@@ -172,6 +214,10 @@ pub struct CurrentStage {
     /// (`/otaq:work-ticket`, `$otaq:work-ticket`), the user's by its own name (`/team-dev`; T4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<String>,
+    /// A repo's skill the stage names as `<repo>:<skill>` (135): its file, which the agent reads and follows
+    /// (`backend/.claude/skills/run-tests/SKILL.md`); [`Self::skill`] keeps the name as the flow gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
 }
 
 /// A stage of the flow as `prime` lists it: its name and what it is for, so every agent (and Noyan) knows what each
@@ -355,7 +401,7 @@ impl Board {
         let (mut context, _) = self
             .unnamed_prime_context(key, SessionRole::Developer)
             .await?;
-        if let Some(stage) = &mut context.stage {
+        if let Some(stage) = context.stage.as_mut().filter(|s| s.follow.is_none()) {
             stage.skill = stage.skill.take().map(|skill| tool.skill_reference(&skill));
         }
         context.commit_skill = tool.skill_reference(&commit_skill());
@@ -425,6 +471,9 @@ impl Board {
         let user_answers = self.answered_human_questions(&ticket.id).await?;
         let manual_checks = self.manual_checks(key).await?.items;
         let created_not_started = crate::board::fixes::created_not_started(&ticket.key, &tickets);
+        // Each repo's instructions and skills (135), and the file of a repo's skill the stage names.
+        let named = stage.as_ref().and_then(|s| s.skill.as_deref());
+        let (repos, follow) = self.ticket_repos(&ticket, named).await?;
         let context = PrimeContext {
             conflict,
             ticket,
@@ -434,10 +483,12 @@ impl Board {
             commit_skill: String::new(),
             restack_skill: String::new(),
             instructions,
+            repos,
             stage: stage.clone().map(|s| CurrentStage {
                 name: s.name,
                 agent: None,
                 skill: s.skill,
+                follow,
             }),
             flow: flow_stages,
             earlier,
@@ -542,16 +593,63 @@ impl Board {
         if !flowing && ticket.flags.pr_number.is_none() {
             return Ok(None);
         }
-        let repo = self.project(ticket.key.project.as_str()).await?.repo_path;
-        let url = crate::pr::provider::origin_url(self.git()?, std::path::Path::new(&repo)).await;
+        // A one-repo ticket's remote; with several repos each repo names its own (`repos` below), none for the ticket.
+        let project = self.project(ticket.key.project.as_str()).await?;
+        let url = match project.repos.as_slice() {
+            [only] => {
+                crate::pr::provider::origin_url(self.git()?, std::path::Path::new(&only.path)).await
+            }
+            _ => None,
+        };
+        let provider_of = |url: Option<&str>| {
+            url.and_then(crate::pr::provider::Provider::detect)
+                .map(|p| p.name().to_owned())
+        };
+        let repos = match self.delivered_repos(ticket).await? {
+            None => Vec::new(),
+            Some(repos) => {
+                // Which repo each commit is in (tuq 136): the section lists them all, each with its repo.
+                let mut commits: std::collections::HashMap<String, Vec<String>> =
+                    Default::default();
+                if let Ok(all) = self.pr_commits_all(ticket).await {
+                    for c in all {
+                        if let Some((id, _)) = &c.several {
+                            commits.insert(
+                                id.clone(),
+                                c.commits.iter().map(|c| c.sha.clone()).collect(),
+                            );
+                        }
+                    }
+                }
+                repos
+                    .iter()
+                    .map(|r| PrimePrRepo {
+                        commits: commits.remove(&r.row.repo_id).unwrap_or_default(),
+                        name: r.name().to_owned(),
+                        folder: r.folder.clone(),
+                        home: r.home,
+                        provider: provider_of(r.origin.as_deref()),
+                        remote: r.origin.as_deref().map(crate::pr::provider::display_remote),
+                        target: r.row.base_branch.clone().unwrap_or_default(),
+                        pr_number: r.row.pr_number.and_then(|n| u32::try_from(n).ok()),
+                        pr_url: r.row.pr_url.clone(),
+                        delivery: match () {
+                            _ if r.merged_locally() => "merged_locally",
+                            _ if r.landed() => "merged",
+                            _ if r.closed() => "closed",
+                            _ => "pr",
+                        }
+                        .to_owned(),
+                    })
+                    .collect()
+            }
+        };
         Ok(Some(PrimePr {
-            provider: url
-                .as_deref()
-                .and_then(crate::pr::provider::Provider::detect)
-                .map(|p| p.name().to_owned()),
+            provider: provider_of(url.as_deref()),
             remote: url.as_deref().map(crate::pr::provider::display_remote),
             view: self.pr_flow_view(&ticket.key.to_string()).await?,
             merged_in: self.merged_in_tickets(ticket).await?,
+            repos,
         }))
     }
 
@@ -628,16 +726,25 @@ pub struct ValidatePrime {
     pub manual_checks: Vec<ManualCheck>,
     /// The committed change the check judges, in the worktree: `git diff <base_sha> HEAD`, or, after the user
     /// approved the ticket's work at a human check, only what changed since (tuq decision 116, [`ApprovedEarlier`]).
+    /// With several repos (tuq 129), every changed repo's, each from its own approval or base, its paths from the
+    /// room's root (`backend/api.rs`); a repo the ticket hasn't changed isn't in it (130).
     pub diff: String,
     /// What the user approved earlier, context and not in scope (tuq decision 116); `None` with no approval to
-    /// narrow the check, when [`Self::diff`] is the whole branch.
+    /// narrow the check, when [`Self::diff`] is the whole branch, and with several repos ([`Self::approved_in`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<ApprovedEarlier>,
+    /// With several repos: what the user approved earlier in each changed repo where an approval holds, in the
+    /// ticket's repo order (tuq 129, 116).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_in: Vec<ApprovedEarlier>,
     /// After a Send back: the user's line comments, each to check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<LineReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<Instructions>,
+    /// The project's repos, their instructions and skills, when it has several (tuq 121, 129, 135); `None` for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<ReposSection>,
     /// Tickets this one depends on, with their last comments from an Agent stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parents: Vec<Parent>,
@@ -661,9 +768,16 @@ pub struct ApprovedEarlier {
     pub base: String,
     /// When the user approved it (ms).
     pub at: i64,
-    /// The files the approved changes touched, as `git diff --name-status` prints them ("M\tREADME.md").
+    /// The files the approved changes touched, as `git diff --name-status` prints them ("M\tREADME.md"); with several
+    /// repos, from the room's root ("M\tbackend/README.md").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// With several repos: the repo it was approved in (`backend`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// With several repos: that repo's folder in the room (`backend`; empty for the home, the room's root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// The user's line comments of the latest Send back (`prime --validate`'s "The user's review").
@@ -691,7 +805,7 @@ impl Board {
         tool: &dyn AgentTool,
     ) -> Result<ValidatePrime, BoardError> {
         let mut context = self.validate_prime(key).await?;
-        if let Some(stage) = &mut context.stage {
+        if let Some(stage) = context.stage.as_mut().filter(|s| s.follow.is_none()) {
             stage.skill = stage.skill.take().map(|skill| tool.skill_reference(&skill));
         }
         Ok(context)
@@ -735,7 +849,7 @@ impl Board {
                     + 1
             }
         };
-        let (diff, approved) = self.check_scope(&ticket).await?;
+        let (diff, approved, approved_in) = self.check_scope(&ticket).await?;
         Ok(ValidatePrime {
             round,
             rounds,
@@ -747,8 +861,10 @@ impl Board {
             manual_checks: base.manual_checks,
             diff,
             approved,
+            approved_in,
             review,
             instructions: base.instructions,
+            repos: base.repos,
             parents: base.parents,
             children,
             ticket,
@@ -781,45 +897,142 @@ impl Board {
     async fn check_scope(
         &self,
         ticket: &Ticket,
-    ) -> Result<(String, Option<ApprovedEarlier>), BoardError> {
-        let Some(work) = &ticket.work else {
-            return Ok((String::new(), None));
+    ) -> Result<(String, Option<ApprovedEarlier>, Vec<ApprovedEarlier>), BoardError> {
+        if ticket.repos.len() > 1 {
+            let (diff, approved) = self.check_scope_in_repos(ticket).await?;
+            return Ok((diff, None, approved));
+        }
+        let Some(work) = ticket.one_repo() else {
+            return Ok((String::new(), None, Vec::new()));
         };
         let base = self.current_base_sha(ticket).await?;
         let (Some(worktree), Some(base)) = (&work.worktree, &base) else {
-            return Ok((String::new(), None));
+            return Ok((String::new(), None, Vec::new()));
         };
         let worktree = std::path::Path::new(worktree);
         let git = self.git()?;
-        let Some((from, approved)) = self.approval(ticket, worktree, base).await? else {
-            return Ok((git.run(worktree, &["diff", base, "HEAD"]).await?, None));
+        let approved_sha = crate::repos::tickets::one_of_ticket(self.store().pool(), &ticket.id)
+            .await?
+            .and_then(|r| r.approved_sha);
+        let Some((from, approved)) = self
+            .approval(ticket, worktree, base, approved_sha, ticket.base().branch())
+            .await?
+        else {
+            return Ok((
+                git.run(worktree, &["diff", base, "HEAD"]).await?,
+                None,
+                Vec::new(),
+            ));
         };
         // An approval right before the check (Review → a check, a Pass into an agent check) leaves this diff empty:
         // decision 116 as written, the check has nothing new to judge and prime says so ([`render_approved_earlier`]).
         // The one place to change if such a check should read the whole branch instead: return the whole-branch
         // diff with no approval here when this one is empty.
         let diff = git.run(worktree, &["diff", &from, "HEAD"]).await?;
-        Ok((diff, Some(approved)))
+        Ok((diff, Some(approved), Vec::new()))
     }
 
-    /// The ticket's latest approval (tuq decision 116) and what the check's diff starts from: the approved commit,
-    /// or, when the base was merged into the branch after it, the approved commit's tree with those base commits
-    /// merged in ([`Board::reviewed_with_target`]). `None`, so the whole branch is judged as with no approval, when
-    /// there's none, its commit is no longer on the branch (reset or rebased by hand) or already on the base (it
-    /// approved nothing of the ticket's own).
+    /// [`Self::check_scope`] of a ticket with several repos (tuq 129, 130, 116): one diff over every repo the ticket
+    /// changed, its paths from the room's root (`backend/api.rs`), each repo from its own approval (the commit the user
+    /// last approved there, as with one repo) or, with none that holds, from its base. A repo the ticket hasn't changed
+    /// is read at its base and isn't in the diff; one with nothing new since its approval adds nothing to it. Each
+    /// repo's approval that holds is context.
+    async fn check_scope_in_repos(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<(String, Vec<ApprovedEarlier>), BoardError> {
+        let git = self.git()?;
+        let rows = crate::repos::tickets::of_ticket(self.store().pool(), &ticket.id).await?;
+        let root = ticket.room_root();
+        let mut diff = String::new();
+        let mut approvals = Vec::new();
+        for repo in &ticket.repos {
+            let (Some(worktree), Some(row)) = (
+                repo.worktree.as_deref(),
+                rows.iter().find(|r| r.repo_id == repo.repo),
+            ) else {
+                continue;
+            };
+            let Some(base) = self.current_base_sha_in(ticket, repo, &row.path).await? else {
+                continue;
+            };
+            let worktree = std::path::Path::new(worktree);
+            // Unchanged (130): no commit of the ticket's own beyond its base.
+            let ahead = git
+                .run(worktree, &["rev-list", "--count", &format!("{base}..HEAD")])
+                .await
+                .is_ok_and(|n| n.trim() != "0");
+            if !ahead {
+                continue;
+            }
+            let folder = root
+                .as_deref()
+                .and_then(|root| worktree.strip_prefix(root).ok())
+                .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| repo.name.clone());
+            let from = match self
+                .approval(
+                    ticket,
+                    worktree,
+                    &base,
+                    row.approved_sha.clone(),
+                    repo.base.branch(),
+                )
+                .await?
+            {
+                Some((from, mut approved)) => {
+                    approved.repo = Some(repo.name.clone());
+                    approved.files = approved
+                        .files
+                        .iter()
+                        .map(|line| in_folder(&folder, line))
+                        .collect();
+                    approved.folder = Some(folder.clone());
+                    approvals.push(approved);
+                    from
+                }
+                None => base,
+            };
+            let (src, dst) = match folder.as_str() {
+                "" => ("a/".to_owned(), "b/".to_owned()),
+                f => (format!("a/{f}/"), format!("b/{f}/")),
+            };
+            let src = format!("--src-prefix={src}");
+            let dst = format!("--dst-prefix={dst}");
+            let part = git
+                .run(worktree, &["diff", &src, &dst, &from, "HEAD"])
+                .await?;
+            if part.trim().is_empty() {
+                continue;
+            }
+            if !diff.is_empty() && !diff.ends_with('\n') {
+                diff.push('\n');
+            }
+            diff.push_str(&part);
+        }
+        Ok((diff, approvals))
+    }
+
+    /// The ticket's latest approval (tuq decision 116) in one repo, where the user approved `approved_sha`, and what
+    /// the check's diff starts from there: the approved commit, or, when the base (`base_branch`) was merged into the
+    /// branch after it, the approved commit's tree with those base commits merged in ([`Board::reviewed_with_target`]).
+    /// `None`, so the whole branch is judged as with no approval, when there's none, its commit is no longer on the
+    /// branch (reset or rebased by hand) or already on the base (it approved nothing of the ticket's own).
     async fn approval(
         &self,
         ticket: &Ticket,
         worktree: &std::path::Path,
         base: &str,
+        approved_sha: Option<String>,
+        base_branch: &str,
     ) -> Result<Option<(String, ApprovedEarlier)>, BoardError> {
-        let row: Option<(Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
-            "SELECT approved_sha, approved_stage_id, approved_at FROM tickets WHERE id = ?",
-        )
-        .bind(&ticket.id)
-        .fetch_optional(self.store().pool())
-        .await
-        .map_err(crate::store::StoreError::from)?;
+        let row: Option<(Option<String>, Option<i64>)> =
+            sqlx::query_as("SELECT approved_stage_id, approved_at FROM tickets WHERE id = ?")
+                .bind(&ticket.id)
+                .fetch_optional(self.store().pool())
+                .await
+                .map_err(crate::store::StoreError::from)?;
+        let row = row.map(|(stage_id, at)| (approved_sha, stage_id, at));
         let Some((Some(sha), stage_id, at)) = row else {
             return Ok(None);
         };
@@ -851,7 +1064,7 @@ impl Board {
             return Ok(None);
         }
         let (from, _) = self
-            .reviewed_with_target(worktree, &sha, &head, ticket.base.branch())
+            .reviewed_with_target(worktree, &sha, &head, base_branch)
             .await?;
         let flow = self.effective_flow(ticket.key.project.as_str()).await?;
         let stage = stage_id
@@ -866,9 +1079,83 @@ impl Board {
                 base: own_base,
                 at: at.unwrap_or_default(),
                 files,
+                repo: None,
+                folder: None,
             },
         )))
     }
+}
+
+/// A `git diff --name-status` line ("M\tREADME.md", "R100\told\tnew") with its paths from the room's root, inside
+/// `folder` (the home's own, `""`, stay as they are).
+fn in_folder(folder: &str, line: &str) -> String {
+    if folder.is_empty() {
+        return line.to_owned();
+    }
+    let mut parts = line.split('\t');
+    let status = parts.next().unwrap_or_default();
+    let paths: Vec<String> = parts.map(|p| format!("{folder}/{p}")).collect();
+    std::iter::once(status.to_owned())
+        .chain(paths)
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+/// "## Approved earlier" for a ticket with several repos (tuq 129, 116): the user's approval in each repo it holds in
+/// is context, not in scope, and the diff below is what changed since in every repo; with nothing changed since in
+/// any, the check has nothing new to judge.
+fn render_approved_earlier_in(approved: &[ApprovedEarlier], diff: &str) -> String {
+    let Some(first) = approved.first() else {
+        return String::new();
+    };
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    let at = crate::board::ticket_comments::clock(first.at)
+        .map(|t| format!(" ({t})"))
+        .unwrap_or_default();
+    let stage = if first.stage.is_empty() {
+        "a review step".to_owned()
+    } else {
+        first.stage.clone()
+    };
+    let name = |a: &ApprovedEarlier| a.repo.clone().unwrap_or_default();
+    let upto = approved
+        .iter()
+        .map(|a| format!("in {} up to `{}`", name(a), short(&a.sha)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let read = approved
+        .iter()
+        .map(|a| {
+            let git = match a.folder.as_deref() {
+                None | Some("") => "git".to_owned(),
+                Some(folder) => format!("git -C {folder}"),
+            };
+            format!("`{git} diff {} {}`", short(&a.base), short(&a.sha))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut out = format!(
+        "\n## Approved earlier\n\nThe user approved this ticket's work at {stage}{at}: {upto}. Those changes are \
+         context, not in scope: read them when you need them ({read}, files below), and never fail the ticket for \
+         them or note them as out of scope. "
+    );
+    if diff.trim().is_empty() {
+        out.push_str(&format!(
+            "Nothing changed since the user approved it at {stage}: there is nothing new to judge, so pass with a \
+             short note saying so.\n"
+        ));
+    } else {
+        out.push_str("Judge only the diff below, the changes made since in every repo.\n");
+    }
+    let files: Vec<&String> = approved.iter().flat_map(|a| &a.files).collect();
+    if !files.is_empty() {
+        out.push('\n');
+        for file in files {
+            let (status, path) = file.split_once('\t').unwrap_or(("", file));
+            out.push_str(&format!("- {status} {}\n", path.replace('\t', " → ")));
+        }
+    }
+    out
 }
 
 /// "## Approved earlier" (tuq decision 116): what the user approved is context, not in scope, and the diff below is
@@ -918,6 +1205,9 @@ fn render_your_stage(stage: &CurrentStage) -> String {
     if let Some(skill) = &stage.skill {
         out.push_str(&format!(", with the skill `{skill}`"));
     }
+    if let Some(file) = &stage.follow {
+        out.push_str(&format!(": read {file} and follow it"));
+    }
     out.push_str(".\n");
     out
 }
@@ -945,6 +1235,9 @@ pub fn render_validate(ctx: &ValidatePrime) -> String {
     out.push_str(&render_plan(&t.plan));
     if let Some(i) = &ctx.instructions {
         out.push_str(&i.render("Agent instructions"));
+    }
+    if let Some(repos) = &ctx.repos {
+        out.push_str(&render_repos(repos, ReposReader::Checker));
     }
     if let Some(stage) = &ctx.stage {
         out.push_str(&render_your_stage(stage));
@@ -995,6 +1288,7 @@ pub fn render_validate(ctx: &ValidatePrime) -> String {
     if let Some(approved) = &ctx.approved {
         out.push_str(&render_approved_earlier(approved, &ctx.diff));
     }
+    out.push_str(&render_approved_earlier_in(&ctx.approved_in, &ctx.diff));
     out.push_str(&format!(
         "\n## The diff\n\n```diff\n{}\n```\n\n## Your verdict\n\nKeep it short: one or two lines, one line per \
          finding with its file and line; notes start with \"Note:\". When the diff touches something shared, add a \
@@ -1047,14 +1341,18 @@ fn render_pr(pr: &PrimePr) -> String {
     use crate::pr::flow::{FlowKind, FlowState};
     let v = &pr.view;
     let mut out = String::from("\n## Pull request\n\n");
-    let remote = pr.remote.as_deref().unwrap_or("none");
-    match &pr.provider {
-        Some(provider) => out.push_str(&format!("- Provider: {provider} (origin {remote})\n")),
-        None => out.push_str(&format!(
-            "- Provider: not detected (origin {remote}): the built-in skills only handle GitHub and Azure DevOps\n"
-        )),
+    if pr.repos.is_empty() {
+        let remote = pr.remote.as_deref().unwrap_or("none");
+        match &pr.provider {
+            Some(provider) => out.push_str(&format!("- Provider: {provider} (origin {remote})\n")),
+            None => out.push_str(&format!(
+                "- Provider: not detected (origin {remote}): the built-in skills only handle GitHub and Azure DevOps\n"
+            )),
+        }
+        out.push_str(&format!("- Target branch: `{}`\n", v.target));
+    } else {
+        render_pr_repos(&mut out, &pr.repos);
     }
-    out.push_str(&format!("- Target branch: `{}`\n", v.target));
     if v.branch_locked {
         out.push_str(&format!(
             "- Branch: `{}` (pushed; it can't be renamed)\n",
@@ -1103,7 +1401,15 @@ fn render_pr(pr: &PrimePr) -> String {
     };
     out.push_str(&format!("\n{lead}\n"));
     for c in v.commits.iter().filter(|c| !c.pushed) {
-        out.push_str(&format!("- {} {}\n", short(&c.sha), subject(&c.message)));
+        match pr.repos.iter().find(|r| r.commits.contains(&c.sha)) {
+            None => out.push_str(&format!("- {} {}\n", short(&c.sha), subject(&c.message))),
+            Some(repo) => out.push_str(&format!(
+                "- {} {} (in {})\n",
+                short(&c.sha),
+                subject(&c.message),
+                repo.name
+            )),
+        }
     }
     if let Some(flow) = &v.flow {
         match (flow.state, &flow.confirmed) {
@@ -1140,6 +1446,50 @@ fn render_pr(pr: &PrimePr) -> String {
 
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
+}
+
+/// The repos of a several-repo ticket's "Pull request" section (tuq 136, 134): one line per changed repo, what it
+/// takes (a PR, with its provider, remote and target, or nothing more), and how to report each PR.
+fn render_pr_repos(out: &mut String, repos: &[PrimePrRepo]) {
+    let cmd = naming::COMMAND_NAME;
+    out.push_str(
+        "- Repos: this ticket changed several. Open one PR in each repo marked **PR** (push to its PR if it has one), \
+         each PR linking the ticket's other PRs; write the order to merge them in the PR text only when it matters \
+         (\"merge after backend #12\"). Run git inside the repo's folder.\n",
+    );
+    for r in repos {
+        let folder = match r.folder.is_empty() {
+            true => "the room's root".to_owned(),
+            false => format!("folder `{}/`", r.folder),
+        };
+        let home = if r.home { ", the home" } else { "" };
+        let line = match r.delivery.as_str() {
+            "merged_locally" => format!(
+                "no remote: {} merged it locally on Approve; open no PR for it",
+                naming::PRODUCT_NAME
+            ),
+            "merged" => "its PR was marked merged: leave it".to_owned(),
+            "closed" => "its PR was marked closed: leave it".to_owned(),
+            _ => {
+                let remote = r.remote.as_deref().unwrap_or("none");
+                let provider = match &r.provider {
+                    Some(p) => format!("{p} (origin {remote})"),
+                    None => format!(
+                        "not detected (origin {remote}): the built-in skills only handle GitHub and Azure DevOps"
+                    ),
+                };
+                let pr = match (r.pr_number, &r.pr_url) {
+                    (Some(n), Some(url)) => format!(", PR #{n} {url}"),
+                    _ => String::new(),
+                };
+                format!(
+                    "**PR** into `{}`; provider {provider}{pr}; report it with `{cmd} pr opened <url> --repo {}`",
+                    r.target, r.name
+                )
+            }
+        };
+        out.push_str(&format!("  - `{}` ({folder}{home}): {line}\n", r.name));
+    }
 }
 
 fn subject(message: &str) -> &str {
@@ -1471,20 +1821,49 @@ pub fn render_plan(plan: &str) -> String {
     out
 }
 
+/// The ticket's branch and where it merges, for the first line: `otaq/SHOP-18` and "into `main`". With several repos
+/// on different bases each repo's ("backend into `main`, frontend into `develop`"), and a repo whose branch got another
+/// name says so (`otaq/SHOP-18` (frontend: `otaq/SHOP-18-2`)).
+fn branch_and_base(t: &Ticket) -> (String, String) {
+    let branch = t
+        .branch()
+        .map(str::to_owned)
+        .unwrap_or_else(|| naming::branch(&t.key.to_string()));
+    let others: Vec<String> = t
+        .repos
+        .iter()
+        .filter_map(|r| {
+            let own = r.branch.as_deref()?;
+            (own != branch).then(|| format!("{}: `{own}`", r.name))
+        })
+        .collect();
+    let branch = if others.is_empty() {
+        format!("`{branch}`")
+    } else {
+        format!("`{branch}` ({})", others.join(", "))
+    };
+    let differ = t.repos.iter().any(|r| r.base != t.base());
+    let base = if differ {
+        t.repos
+            .iter()
+            .map(|r| format!("{} into {}", r.name, r.base.describe()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        format!("into {}", t.base().describe())
+    };
+    (branch, base)
+}
+
 /// The Markdown an agent reads.
 pub fn render(ctx: &PrimeContext) -> String {
     let t = &ctx.ticket;
     let cmd = naming::COMMAND_NAME;
     let mut out = format!("# {} · {}\n\n", t.key, t.title);
-    let base = t.base.describe();
-    let branch = t
-        .work
-        .as_ref()
-        .and_then(|w| w.branch.clone())
-        .unwrap_or_else(|| naming::branch(&t.key.to_string()));
+    let (branch, base) = branch_and_base(t);
     out.push_str(&format!(
-        "You are the agent for {} ticket {}, working in its own worktree on branch `{branch}`. It merges into \
-         {base} once the user approves it.\n",
+        "You are the agent for {} ticket {}, working in its own worktree on branch {branch}. It merges {base} \
+         once the user approves it.\n",
         naming::PRODUCT_NAME,
         t.key
     ));
@@ -1506,6 +1885,9 @@ pub fn render(ctx: &PrimeContext) -> String {
     // earlier stages.
     if let Some(instructions) = &ctx.instructions {
         out.push_str(&instructions.render("Agent instructions"));
+    }
+    if let Some(repos) = &ctx.repos {
+        out.push_str(&render_repos(repos, ReposReader::Agent));
     }
     if let Some(stage) = &ctx.stage {
         out.push_str(&render_your_stage(stage));
@@ -1609,6 +1991,108 @@ pub fn render(ctx: &PrimeContext) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::tickets::{Base, TicketRepoInfo};
+    use crate::domain::{Actor, Flags, Place};
+
+    /// A started ticket in `repos` (name, base, its branch there).
+    fn started_in(repos: &[(&str, &str, &str)]) -> Ticket {
+        Ticket {
+            id: "t1".into(),
+            key: "SHOP-40".parse().expect("key"),
+            title: "Show the avatar".into(),
+            body: String::new(),
+            plan: String::new(),
+            plan_by: None,
+            plan_at: None,
+            priority: Default::default(),
+            place: Place::of(Status::Working, None, None),
+            status: Status::Working,
+            repos: repos
+                .iter()
+                .map(|(name, base, branch)| TicketRepoInfo {
+                    repo: format!("id-{name}"),
+                    name: (*name).into(),
+                    base: Base::Branch((*base).into()),
+                    branch: Some((*branch).into()),
+                    ..Default::default()
+                })
+                .collect(),
+            base_locked: true,
+            depends_on: Vec::new(),
+            flags: Flags::default(),
+            created_by: Actor::User("me".into()),
+            updated_by: None,
+            started_at: None,
+            created_at: 0,
+            updated_at: 0,
+            status_since: None,
+            queued_at: None,
+            ready_since: None,
+            wait_kind: Default::default(),
+            validation_round: 0,
+            auto_merge_conflicts: 0,
+            auto_merge_stop: None,
+            work: None,
+            start_problem: None,
+            interrupted_from: None,
+            signal: None,
+            question: None,
+            pushed_differs: None,
+        }
+    }
+
+    fn context(ticket: Ticket) -> PrimeContext {
+        PrimeContext {
+            ticket,
+            parents: Vec::new(),
+            pending_questions: Vec::new(),
+            decisions: Vec::new(),
+            commit_skill: String::new(),
+            restack_skill: "restack".into(),
+            conflict: None,
+            instructions: None,
+            repos: None,
+            stage: None,
+            flow: Vec::new(),
+            earlier: Vec::new(),
+            comments: Vec::new(),
+            user_answers: Vec::new(),
+            manual_checks: Vec::new(),
+            pull_request: None,
+            created_not_started: Vec::new(),
+            long_text_file: None,
+        }
+    }
+
+    /// The prime's first line (tuq 122, 130): a ticket in two repos on different bases, whose branch got another name
+    /// in one of them, names each repo's base and the other repo's branch; a one-repo ticket's line is as always.
+    #[test]
+    fn the_first_line_names_each_repos_base_and_branch() {
+        let b40 = naming::branch("SHOP-40");
+        let b40_2 = format!("{b40}-2");
+        let two = render(&context(started_in(&[
+            ("backend", "main", b40.as_str()),
+            ("frontend", "develop", b40_2.as_str()),
+        ])));
+        let first = two.lines().nth(2).expect("the first line");
+        assert_eq!(
+            first,
+            format!(
+                "You are the agent for {} ticket SHOP-40, working in its own worktree on branch `{b40}` (frontend: \
+                 `{b40_2}`). It merges backend into `main`, frontend into `develop` once the user approves it.",
+                naming::PRODUCT_NAME
+            )
+        );
+        let same_line =
+            format!("on branch `{b40}`. It merges into `main` once the user approves it.");
+        let same = render(&context(started_in(&[
+            ("backend", "main", b40.as_str()),
+            ("frontend", "main", b40.as_str()),
+        ])));
+        assert!(same.contains(&same_line), "{same}");
+        let one = render(&context(started_in(&[("shop-web", "main", b40.as_str())])));
+        assert!(one.contains(&same_line), "{one}");
+    }
 
     /// fixes-before-0-3, piece 1: a Codex session's file is its own, in the temporary folder, named safely.
     #[test]

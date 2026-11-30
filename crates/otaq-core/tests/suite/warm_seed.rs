@@ -289,7 +289,7 @@ impl World {
 
     /// The stock's entries, by number.
     fn entries(&self) -> Vec<u64> {
-        let parent = self.data.warm_path("shop-web").unwrap();
+        let parent = self.data.warm_path("SHOP/shop-web").unwrap();
         let mut numbers: Vec<u64> = std::fs::read_dir(&parent)
             .into_iter()
             .flatten()
@@ -420,7 +420,7 @@ async fn a_new_worktree_is_seeded_from_the_warm_build_with_the_timestamp_trick()
         assert!(log.starts_with(&first), "{mode:?}: {log}");
         assert!(log.contains("s.\n$ echo setup ran\nsetup ran"), "{log}");
         assert!(
-            w.warm.status("shop-web").copying.is_empty(),
+            w.warm.status("SHOP/shop-web").copying.is_empty(),
             "slot or claim released"
         );
         // Cloned, the build stays in the stock; renamed, it left it.
@@ -796,7 +796,7 @@ async fn a_failed_clone_leaves_the_worktree_clean_and_the_start_goes_on() {
 async fn a_failed_move_leaves_the_entry_in_stock_and_the_start_goes_on() {
     let w = world_in(HandoffMode::Move, |c| c.fail = true).await;
     keep_two_folders(&w).await;
-    let entry = w.data.warm_entry_path("shop-web", 0).unwrap();
+    let entry = w.data.warm_entry_path("SHOP/shop-web", 0).unwrap();
     w.settings(|s| s.setup_command = "echo setup ran".into())
         .await;
     w.queued("SHOP-1").await;
@@ -811,7 +811,10 @@ async fn a_failed_move_leaves_the_entry_in_stock_and_the_start_goes_on() {
     assert_eq!(w.entries(), [0]);
     assert!(entry.join("build/f").is_file() && entry.join("out/f").is_file());
     assert!(WarmRecord::read(&entry).is_some());
-    assert!(w.warm.status("shop-web").copying.is_empty(), "claim let go");
+    assert!(
+        w.warm.status("SHOP/shop-web").copying.is_empty(),
+        "claim let go"
+    );
     assert!(w.log("SHOP-1").starts_with("$ echo setup ran\n"));
 }
 
@@ -824,7 +827,7 @@ async fn an_open_handle_skips_the_seed() {
 
     let w = world(HandoffMode::Move).await;
     w.keep(&head(&w.repo())).await;
-    let entry = w.data.warm_entry_path("shop-web", 0).unwrap();
+    let entry = w.data.warm_entry_path("SHOP/shop-web", 0).unwrap();
     // Opened as an editor does: others may read it, not delete or rename it.
     let held = std::fs::OpenOptions::new()
         .read(true)
@@ -952,18 +955,18 @@ async fn clear_waits_for_a_running_seed() {
         })
         .await
         .unwrap();
-        assert_eq!(w.warm.status("shop-web").copying, vec!["SHOP-21"]);
+        assert_eq!(w.warm.status("SHOP/shop-web").copying, vec!["SHOP-21"]);
 
         let warm = w.warm.clone();
         let project = w.project().await;
         let clear = tokio::spawn(async move { warm.clear(&project).await.unwrap() });
         for _ in 0..200 {
-            if w.warm.status("shop-web").clearing {
+            if w.warm.status("SHOP/shop-web").clearing {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(w.warm.status("shop-web").clearing, "Clear waits");
+        assert!(w.warm.status("SHOP/shop-web").clearing, "Clear waits");
         assert!(!clear.is_finished());
 
         release.send(()).unwrap();

@@ -17,6 +17,7 @@ pub mod models;
 pub mod oneoff;
 pub mod permissions;
 pub mod prepare;
+pub mod repo_config;
 pub mod sessions;
 pub mod usage;
 
@@ -198,6 +199,14 @@ impl AgentTool for OpenCode {
 
     fn launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         launch::launch(self, request)
+    }
+
+    fn add_repo_servers(
+        &self,
+        plan: &mut LaunchPlan,
+        servers: &[crate::repos::config::RepoServer],
+    ) {
+        launch::add_repo_servers(&mut plan.env, servers);
     }
 
     fn unavailable(&self) -> Option<LaunchError> {

@@ -360,7 +360,10 @@ pub fn end_marker(started_at: i64, ended_at: i64, reason: Option<&str>) -> EndMa
             clock::duration(ended_at - started_at)
         ),
         text: match reason {
-            Some("exit 0") | None => "The agent’s session finished.".to_owned(),
+            // A delivery session Otaq ended once its work was done (the message writer's) finished too.
+            Some("exit 0" | otaq_core::session::END_FINISHED) | None => {
+                "The agent’s session finished.".to_owned()
+            }
             Some(reason) => format!("The agent’s session ended ({reason})."),
         },
     }
@@ -768,6 +771,11 @@ mod tests {
         assert!(marker.title.starts_with("Session ended · "));
         assert!(marker.title.ends_with(" · 41 min"));
         assert_eq!(marker.text, "The agent’s session finished.");
+        assert_eq!(
+            end_marker(0, 0, Some(otaq_core::session::END_FINISHED)).text,
+            "The agent’s session finished.",
+            "a writer stopped once its message was written"
+        );
         assert_eq!(
             end_marker(0, 0, Some("killed")).text,
             "The agent’s session ended (killed)."

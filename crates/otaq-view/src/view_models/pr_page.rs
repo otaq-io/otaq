@@ -25,6 +25,11 @@ pub struct CommitView {
     pub message: String,
     /// It still holds the message the project's commit-msg hook refused at the last confirm: the field is marked.
     pub refused: bool,
+    /// The repo it was made in, when the ticket's PRs are in several repos (tuq 136): the field's label names it,
+    /// "backend · a1b2c3d4". Absent for one repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub repo: Option<String>,
 }
 
 /// The line under the branch name: "Valid name · not taken on origin", or the problem in red.
@@ -118,7 +123,8 @@ pub struct DialogView {
     pub provider: Option<String>,
     /// "gh: logged in"
     pub login: Option<String>,
-    pub branch_label: &'static str,
+    /// "Branch", or with PRs in several repos "Branch in backend and frontend": one name for the branch in each.
+    pub branch_label: String,
     pub branch: String,
     pub branch_locked: bool,
     pub branch_hint: HintView,
@@ -278,7 +284,7 @@ pub fn dialog_view(d: &PrDialog) -> DialogView {
         },
         provider: d.provider.clone(),
         login: d.login.clone(),
-        branch_label: "Branch",
+        branch_label: d.branch_label(),
         branch: d.branch.clone(),
         branch_locked: d.branch_locked,
         branch_hint: HintView { text: hint, error },
@@ -296,6 +302,7 @@ pub fn dialog_view(d: &PrDialog) -> DialogView {
                 sha: c.sha.clone(),
                 message: c.message.clone(),
                 refused: d.is_refused(&c.message),
+                repo: c.repo.clone(),
             })
             .collect(),
         title_label: "Title",
@@ -390,10 +397,31 @@ pub fn push_intro(ticket: &Ticket, flow: &PrFlowView) -> Option<PushIntro> {
 /// github.com/acme/shop-web/pull/482".
 pub fn success_toast(ticket: &Ticket, kind: FlowKind, target: &str) -> Option<ToastText> {
     let n = ticket.flags.pr_number?;
-    let url = ticket.work.as_ref().and_then(|w| w.pr_url.clone());
     let on = pr_provider_label(ticket)
         .map(|p| format!(" on {p}"))
         .unwrap_or_default();
+    // PRs in several repos (tuq 136): each repo is named, not the first PR's number alone.
+    let with_pr: Vec<&str> = ticket
+        .repos
+        .iter()
+        .filter(|r| r.pr_url.is_some())
+        .map(|r| r.name.as_str())
+        .collect();
+    if with_pr.len() > 1 {
+        let repos = crate::view_models::agent_tools_page::and_list(&with_pr);
+        return Some(ToastText {
+            title: match kind {
+                FlowKind::Open => format!("PRs opened{on} in {repos}"),
+                FlowKind::Push => format!("Pushed to the PRs in {repos}"),
+            },
+            text: Some(format!("{} \u{2192} {target}", ticket.key)),
+        });
+    }
+    let url = ticket
+        .repos
+        .iter()
+        .find_map(|r| r.pr_url.clone())
+        .or_else(|| ticket.pr_url().map(str::to_owned));
     let title = match kind {
         FlowKind::Open => format!("PR #{n} opened{on}"),
         FlowKind::Push => format!("Pushed to PR #{n}"),
@@ -455,14 +483,16 @@ pub struct OpenBox {
 
 /// The box while the ticket's PR is open (REV-13): Otaq doesn't watch it; Mark merged or Mark closed.
 pub fn open_box(ticket: &Ticket, now_ms: i64) -> Option<OpenBox> {
-    if ticket.status != otaq_core::domain::Status::PrOpen {
+    // A several-repo ticket's PRs are its Pull requests rows, each with its own marks (tuq 136).
+    if ticket.status != otaq_core::domain::Status::PrOpen
+        || crate::view_models::ticket_repos::prs_per_repo(ticket)
+    {
         return None;
     }
     let n = ticket.flags.pr_number?;
-    let work = ticket.work.as_ref();
-    let url = work.and_then(|w| w.pr_url.clone());
-    let target = ticket.base.branch().to_owned();
-    let branch = work.and_then(|w| w.branch.clone()).unwrap_or_default();
+    let url = ticket.pr_url().map(str::to_owned);
+    let target = crate::view_models::ticket_repos::targets_short(ticket);
+    let branch = ticket.branch().map(str::to_owned).unwrap_or_default();
     Some(OpenBox {
         label: url
             .as_deref()
@@ -471,7 +501,7 @@ pub fn open_box(ticket: &Ticket, now_ms: i64) -> Option<OpenBox> {
         opened: ticket
             .status_since
             .map(|since| format!("opened {} ago", age_label(now_ms - since))),
-        branch: format!("{branch} \u{2192} {target}"),
+        branch: crate::view_models::ticket_repos::branch_arrows(ticket, &branch),
         note: pd::pr_open_note(pr_provider_label(ticket).as_deref(), &target),
         mark_merged: "Mark merged",
         mark_closed: "Mark closed",
@@ -504,9 +534,9 @@ mod tests {
     fn shop18() -> Ticket {
         let mut t = ticket("SHOP-18", "Checkout API", Status::WaitingForYou);
         t.work = Some(Work {
-            branch: Some(otaq_core::naming::branch("SHOP-18")),
             ..Default::default()
         });
+        t.repos[0].branch = Some(otaq_core::naming::branch("SHOP-18"));
         t
     }
 
@@ -543,21 +573,25 @@ mod tests {
             target: "main".into(),
             branch: otaq_core::naming::branch("SHOP-18"),
             branch_locked: pr.is_some(),
+            branch_repos: Vec::new(),
             commits: vec![
                 FlowCommit {
                     sha: "a1".into(),
                     message: "x".into(),
                     pushed: true,
+                    ..Default::default()
                 },
                 FlowCommit {
                     sha: "b2".into(),
                     message: "y".into(),
                     pushed: false,
+                    ..Default::default()
                 },
                 FlowCommit {
                     sha: "c3".into(),
                     message: "z".into(),
                     pushed: false,
+                    ..Default::default()
                 },
             ],
             pr_number: pr,
@@ -793,10 +827,10 @@ mod tests {
         t.flags.pr_number = Some(481);
         t.status_since = Some(0);
         t.work = Some(Work {
-            branch: Some("feature/SHOP-26-add-sitemap".into()),
-            pr_url: Some("https://github.com/acme/shop-web/pull/481".into()),
             ..Default::default()
         });
+        t.repos[0].branch = Some("feature/SHOP-26-add-sitemap".into());
+        t.repos[0].pr_url = Some("https://github.com/acme/shop-web/pull/481".into());
         let b = open_box(&t, 2 * 3600 * 1000).unwrap();
         assert_eq!(b.label, "acme/shop-web #481");
         assert_eq!(

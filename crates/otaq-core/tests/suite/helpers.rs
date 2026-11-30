@@ -403,6 +403,52 @@ async fn merge_refuses_then_squashes() {
     world.w.stop().await;
 }
 
+/// A one-repo helper's worktree goes as before (tuq 121; 0.4 regression issue 8, reviewed): a merge or a drop touches
+/// no other worktree record of the user's repo, so one of the user's own whose folder is gone stays listed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merged_or_dropped_helper_leaves_the_users_own_worktree_records() {
+    let world = world().await;
+    let w = &world.w;
+    let (t, _worktree, _agent, caller) = at_work(w, "Wishlist").await;
+    let repo = w.repos.root().join("shop-web");
+    let mine = w.repos.root().join("mine");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "mine",
+            &mine.display().to_string(),
+        ],
+    );
+    std::fs::remove_dir_all(&mine).unwrap();
+    let mine_listed =
+        || git(&repo, &["worktree", "list", "--porcelain"]).contains("refs/heads/mine");
+    assert!(mine_listed());
+
+    let merged = start(w, &t, &caller, 1, "Wishlist API").await;
+    commit(
+        Path::new(&merged.worktree),
+        "wishlist.rs",
+        "pub fn add() {}\n",
+    );
+    w.helpers.merge(&caller, "SHOP-1", 1).await.unwrap();
+    assert!(!Path::new(&merged.worktree).exists());
+    assert!(mine_listed());
+
+    let dropped = start(w, &t, &caller, 2, "Wishlist page").await;
+    w.helpers
+        .drop_piece(&caller, "SHOP-1", 2, "Not needed.")
+        .await
+        .unwrap();
+    assert!(!Path::new(&dropped.worktree).exists());
+    assert!(git(&repo, &["branch", "--list", &dropped.branch]).is_empty());
+    assert!(mine_listed());
+    world.w.stop().await;
+}
+
 /// A helper's `done` hands its piece back (refused with uncommitted files, as `stage next` is), its text its comment;
 /// every command that moves the ticket is refused to it.
 #[tokio::test(flavor = "multi_thread")]

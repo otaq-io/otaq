@@ -76,7 +76,7 @@ async fn world() -> World {
 }
 
 fn worktree_of(t: &Ticket) -> PathBuf {
-    PathBuf::from(t.work.as_ref().unwrap().worktree.clone().unwrap())
+    PathBuf::from(t.worktree().unwrap().to_owned())
 }
 
 /// Starts a new ticket on `tool` while waiting to begin; returns it and its agent session once the stand-in said what
@@ -255,7 +255,7 @@ async fn open_pr_and_push_run_in_the_live_session() {
         .await
         .unwrap();
 
-    sqlx::query("UPDATE tickets SET pr_number = 481 WHERE id = ?")
+    sqlx::query("UPDATE ticket_repos SET pr_number = 481 WHERE ticket_id = ?")
         .bind(&t.id)
         .execute(w.board.store().pool())
         .await

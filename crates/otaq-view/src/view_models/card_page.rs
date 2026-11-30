@@ -374,6 +374,17 @@ mod tests {
             line(&at("Run command: ls")).0,
             "Asks you \u{b7} run command: ls"
         );
+        // Decision 142: Claude Code at its own folder-trust prompt says so too.
+        let card = at("Claude Code needs you to trust this folder");
+        assert_eq!(
+            line(&card),
+            (
+                "Claude Code needs you to trust this folder",
+                Palette::Attn,
+                Tone::Attention
+            )
+        );
+        assert_eq!(card.action.as_ref().unwrap().label, "Open");
     }
 
     #[test]

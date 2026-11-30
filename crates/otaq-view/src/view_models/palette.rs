@@ -768,8 +768,10 @@ pub fn gallery() -> Vec<GalleryFrame> {
     let project = |key: &str, name: &str| ProjectInfo {
         key: key.into(),
         name: name.into(),
-        repo_path: format!("/code/{name}"),
-        base_branch: "main".into(),
+        repos: vec![otaq_core::repos::RepoInfo::at(
+            format!("/code/{name}"),
+            "main",
+        )],
         // Agents at work, as drawn: Pause shop-web is offered.
         agents_working: 1,
         needs_you: 0,
@@ -876,8 +878,10 @@ mod tests {
         ProjectInfo {
             key: key.into(),
             name: name.into(),
-            repo_path: format!("/tmp/m29/{name}"),
-            base_branch: "main".into(),
+            repos: vec![otaq_core::repos::RepoInfo::at(
+                format!("/tmp/m29/{name}"),
+                "main",
+            )],
             agents_working: 0,
             needs_you: 0,
             paused_since: None,

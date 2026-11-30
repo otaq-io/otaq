@@ -17,7 +17,7 @@ fn me() -> Actor {
 async fn an_empty_branch_ends_done_counting_as_merged_and_its_dependent_starts() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = Path::new(&project.repo_path);
+    let repo = Path::new(&project.one_repo().path);
     let t = w.create("SHOP", "Configure the CI secret").await;
     let wt = w.start_worktree(&t).await;
     w.force_status(&t, Status::WaitingForYou).await;
@@ -43,19 +43,23 @@ async fn an_empty_branch_ends_done_counting_as_merged_and_its_dependent_starts()
     );
 
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         row.outcome.as_deref(),
         Some(Outcome::DoneWithoutMerge.as_str())
     );
     assert_ne!(row.outcome.as_deref(), Some(Outcome::Merged.as_str()));
-    assert_eq!(row.merge_commit_sha, None, "no merge commit");
+    assert_eq!(row_repo.merge_commit_sha, None, "no merge commit");
     assert_eq!(
         git(repo, &["rev-parse", "main"]),
         main_before,
         "nothing landed"
     );
     assert!(!wt.exists(), "worktree removed");
-    assert_eq!(row.worktree_path, None);
+    assert_eq!(row_repo.worktree_path, None);
     let branch = otaq_core::naming::branch("SHOP-1");
     assert_eq!(
         git(repo, &["branch", "--list", &branch]).trim_start_matches(['*', '+', ' ']),
@@ -115,7 +119,7 @@ async fn a_branch_with_commits_is_refused_and_stays() {
 async fn done_not_merged_keeps_the_commits_on_the_branch_and_counts_as_merged() {
     let w = TestService::start().await;
     let project = w.add_project("shop-web").await;
-    let repo = Path::new(&project.repo_path);
+    let repo = Path::new(&project.one_repo().path);
     let t = w.create("SHOP", "Checkout API").await;
     let wt = w.start_worktree(&t).await;
     commit(&wt, "api.ts", "api\n");
@@ -141,11 +145,15 @@ async fn done_not_merged_keeps_the_commits_on_the_branch_and_counts_as_merged() 
     assert_eq!(done.started, ["SHOP-2".parse().unwrap()]);
 
     let row = w.board.store().ticket(&t.id).await.unwrap().unwrap();
+    let row_repo = otaq_core::repos::tickets::one_of_ticket(w.board.store().pool(), &t.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         row.outcome.as_deref(),
         Some(Outcome::DoneWithoutMerge.as_str())
     );
-    assert_eq!(row.merge_commit_sha, None, "no merge commit");
+    assert_eq!(row_repo.merge_commit_sha, None, "no merge commit");
     assert_eq!(
         git(repo, &["rev-parse", "main"]),
         main_before,

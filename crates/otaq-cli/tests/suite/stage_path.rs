@@ -287,7 +287,7 @@ async fn start_check_fail_resume_send_back_and_local_merge() {
     assert_eq!(w.status(&key).await, Status::Merged);
     let log = std::process::Command::new("git")
         .args(["log", "-1", "--format=%s", "main"])
-        .current_dir(&project.repo_path)
+        .current_dir(&project.one_repo().path)
         .output()
         .unwrap();
     assert_eq!(
@@ -296,7 +296,7 @@ async fn start_check_fail_resume_send_back_and_local_merge() {
     );
     let notes = std::process::Command::new("git")
         .args(["show", "main:notes.txt"])
-        .current_dir(&project.repo_path)
+        .current_dir(&project.one_repo().path)
         .output()
         .unwrap();
     assert_eq!(

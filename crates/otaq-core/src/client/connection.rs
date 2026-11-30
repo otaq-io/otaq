@@ -35,7 +35,7 @@ impl Connection {
     ) -> Result<Self, ClientError> {
         let stream = ipc::connect(socket)
             .await
-            .map_err(ClientError::NotRunning)?;
+            .map_err(ClientError::connect_failed)?;
         let (read, write) = ipc::split(stream);
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Answer>>>> = Arc::default();
         let (closed_tx, closed) = watch::channel(false);

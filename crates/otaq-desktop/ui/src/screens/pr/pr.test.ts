@@ -1,12 +1,12 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createRegistries, registered } from "../../app/registry";
 import type { PrDialogView } from "../../generated/PrDialogView";
 import { pr } from ".";
 import { Intro, OpenBox, Proposed, SkillWaits, Waiting } from "./Dialogs";
-import { checkDue, fieldsOf, isStale, polls, proposalArrived } from "./logic";
+import { checkDue, fieldsOf, isStale, pollAfterAnswers, polls, proposalArrived } from "./logic";
 
 const VIEW: PrDialogView = {
   key: "SHOP-18",
@@ -301,5 +301,45 @@ describe("the PR dialog's interaction rules", () => {
       "feat(checkout): add POST /checkout",
       "test(checkout): cover declined cards",
     ]);
+  });
+});
+
+// Windows repro (several-repos, TWO-5/TWO-6): reading a several-repo flow took about 6 s, and the dialog asked again
+// every second whatever the answer, so its asks piled up on the app's one connection and the terminal over the dialog
+// (Answer in terminal) never attached or took a key. Now it asks again only a second after each answer.
+describe("the PR dialog's poll", () => {
+  it("never has two asks out, and stops when told", async () => {
+    vi.useFakeTimers();
+    try {
+      let out = 0;
+      let most = 0;
+      let asked = 0;
+      const answers: number[] = [];
+      const ask = () => {
+        asked++;
+        out++;
+        most = Math.max(most, out);
+        const n = asked;
+        return new Promise<number>((resolve) =>
+          setTimeout(() => {
+            out--;
+            resolve(n);
+          }, 5_000),
+        );
+      };
+      const stop = pollAfterAnswers(ask, (a) => answers.push(a), 1_000);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(asked).toBe(0);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(most).toBe(1);
+      expect(asked).toBe(4);
+      expect(answers).toEqual([1, 2, 3]);
+      stop();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(asked).toBe(4);
+      expect(answers).toEqual([1, 2, 3]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

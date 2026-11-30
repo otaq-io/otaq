@@ -87,19 +87,19 @@ fn under(glob: &str, file: &str) -> bool {
     false
 }
 
-/// Git: the files `ticket`'s branch adds since its `base_sha` under `globs`, per glob (one `git diff` in the
-/// project's repository). Empty for a ticket without a branch or base, or when git fails (logged).
+/// Git: the files `ticket`'s branch adds since its `base_sha` under `globs`, per glob (one `git diff` in `repo`, the
+/// repo ticket resources run in, whose paths the schema paths are: a one-repo project's, tuq 137). Empty for a ticket
+/// without a branch or base there, or when git fails (logged).
 pub(crate) async fn added_files(
     git: &Git,
-    project: &Project,
+    repo: &crate::repos::Repo,
     ticket: &Ticket,
     globs: &[String],
 ) -> Vec<(String, Vec<String>)> {
-    let Some((branch, base)) = ticket
-        .work
-        .as_ref()
-        .and_then(|w| Some((w.branch.as_deref()?, w.base_sha.as_deref()?)))
-    else {
+    let Some(row) = ticket.repos.iter().find(|r| r.repo == repo.id) else {
+        return Vec::new();
+    };
+    let (Some(branch), Some(base)) = (row.branch.as_deref(), row.base_sha.as_deref()) else {
         return Vec::new();
     };
     let range = format!("{base}...{branch}");
@@ -114,7 +114,7 @@ pub(crate) async fn added_files(
         "--",
     ];
     args.extend(pathspecs.iter().map(String::as_str));
-    let out = match git.run(Path::new(&project.repo_path), &args).await {
+    let out = match git.run(Path::new(&repo.path), &args).await {
         Ok(out) => out,
         Err(e) => {
             tracing::debug!(ticket = %ticket.key, error = %e, "can't read the files the ticket adds");
@@ -140,7 +140,9 @@ pub(crate) async fn added_files(
 /// ticket's history), and the ones that are gone (cleared). Clients hear of every ticket whose warning changed.
 pub(crate) async fn rescan(env: &TicketEnv, project: &Project) -> Result<(), BoardError> {
     let board = env.board();
-    let globs = usable(&board.project_settings(&project.key).await?.schema_paths);
+    let settings = board.project_settings(&project.key).await?;
+    let globs = usable(&settings.schema_paths);
+    let repo = crate::repos::room::resources_repo(project, settings.resources_run_in.as_deref());
     let tickets = board.tickets(&project.key).await?;
     let mut added: Added = Vec::new();
     if !globs.is_empty() {
@@ -149,7 +151,7 @@ pub(crate) async fn rescan(env: &TicketEnv, project: &Project) -> Result<(), Boa
             env.counted_schema_scan();
             added.push((
                 ticket.key.clone(),
-                added_files(git, project, ticket, &globs).await,
+                added_files(git, repo, ticket, &globs).await,
             ));
         }
     }

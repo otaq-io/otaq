@@ -124,7 +124,7 @@ pub fn readiness(ticket: &Ticket, tickets: &[Ticket]) -> ReadyState {
         return ReadyState::ParentClosed { parents: closed };
     }
     for parent in parents {
-        if parent.status == Status::Merged && parent.base == ticket.base {
+        if parent.status == Status::Merged && parent.same_bases(ticket) {
             continue;
         }
         waiting.push(WaitingParent {
@@ -178,7 +178,7 @@ pub fn project_readiness(tickets: &[Ticket]) -> Vec<Readiness> {
                 .depends_on
                 .iter()
                 .filter_map(|key| tickets.iter().find(|p| &p.key == key))
-                .filter(|p| p.status != Status::Merged || p.base != t.base)
+                .filter(|p| p.status != Status::Merged || !p.same_bases(t))
                 .map(|p| WaitingParent {
                     key: p.key.clone(),
                     status: p.status,
@@ -221,7 +221,10 @@ mod tests {
             priority: Default::default(),
             place: crate::domain::Place::of(status, None, None),
             status,
-            base: Base::Branch("main".into()),
+            repos: vec![crate::board::tickets::TicketRepoInfo {
+                base: Base::Branch("main".into()),
+                ..Default::default()
+            }],
             base_locked: false,
             depends_on: Vec::new(),
             flags: Flags::default(),
@@ -375,7 +378,7 @@ mod tests {
     #[test]
     fn a_parent_merged_into_another_base_does_not_count() {
         let mut board = chain(Status::Merged, Status::Merged);
-        board[1].base = Base::Branch("release/2.3".into());
+        board[1].repos[0].base = Base::Branch("release/2.3".into());
         assert_eq!(
             reason_of("SHOP-20", &board).unwrap(),
             "waits for SHOP-18 to merge"
@@ -394,5 +397,46 @@ mod tests {
         assert_eq!(shop20.reason.as_deref(), Some("parent SHOP-19 closed"));
         assert_eq!(shop20.waiting_for.len(), 2);
         assert!(rows[0].ready && rows[0].reason.is_none());
+    }
+
+    /// Two repos on different bases (backend main, frontend develop): a merged parent frees its child when every repo
+    /// they share has the same base; a child whose frontend moved to release/2.3 keeps waiting. The bases read "main
+    /// and develop".
+    #[test]
+    fn a_merged_parent_frees_a_child_only_on_the_same_base_in_every_repo() {
+        let two = |mut t: Ticket| {
+            let repo = |id: &str, name: &str, base: &str| crate::board::tickets::TicketRepoInfo {
+                repo: id.into(),
+                name: name.into(),
+                base: Base::Branch(base.into()),
+                ..Default::default()
+            };
+            t.repos = vec![
+                repo("r1", "backend", "main"),
+                repo("r2", "frontend", "develop"),
+            ];
+            t
+        };
+        let parent = two(ticket("SHOP-1", Status::Merged));
+        let child = deps(two(ticket("SHOP-2", Status::Queued)), &["SHOP-1"]);
+        assert!(parent.same_bases(&child));
+        assert_eq!(parent.base_names(), "main and develop");
+        assert!(readiness(&child, &[parent.clone(), child.clone()]).is_ready());
+        let mut moved = child.clone();
+        moved.repos[1].base = Base::Branch("release/2.3".into());
+        assert!(!parent.same_bases(&moved));
+        let (repo, mine, theirs) = moved.base_apart(&parent).unwrap();
+        assert_eq!(
+            (
+                repo.map(|r| r.name.as_str()),
+                mine.branch(),
+                theirs.branch()
+            ),
+            (Some("frontend"), "release/2.3", "develop")
+        );
+        assert!(!readiness(&moved, &[parent.clone(), moved.clone()]).is_ready());
+        // One repo each: today's comparison.
+        assert!(ticket("SHOP-3", Status::Merged).same_bases(&ticket("SHOP-4", Status::Queued)));
+        assert_eq!(ticket("SHOP-3", Status::Merged).base_names(), "main");
     }
 }

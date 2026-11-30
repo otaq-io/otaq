@@ -36,3 +36,4 @@ Copilot users would never get a written message).
 
 - 2026-11-11: confirmed for the message writer only; a delivery skill turn's prompt (Push to PR, Open PR, automatic PR) reads Needs you, see 044.
 - 2026-11-12: refined: the calm holds only while the ticket is in Review; a writer prompt still open after the ticket leaves Review (a merge conflict sends it to Dev) reads Needs you. Re-test 7 NEW-4.
+- 2026-11-30: refined: once the writer has written its message and nothing is pending (no PR step under way, nothing to type), its session stops while the ticket waits in Review, so nothing counts as running and the card shows no running time; Approve & open PR resumes that conversation (or starts a fresh delivery session if it can't be resumed). A writer still waiting for permission, or whose turn ended without a message, is left as before. Several-repos open issue 5.

@@ -374,6 +374,17 @@ fn one(item: &NeedsYouItem, facts: ItemText, choices: &Choices) -> OsNotificatio
                 Target::Ticket { key: key.clone() },
             )
         }
+        // "SHOP-19 needs you to trust this folder" · "Claude Code needs you to trust this folder" (decision 142).
+        Status::NeedsYou
+            if let Some(prompt) =
+                text.filter(|t| crate::signals::sign_in_screen::is_trust_prompt(t)) =>
+        {
+            (
+                format!("{key}{}", crate::signals::sign_in_screen::TRUST_PROMPT_END),
+                prompt.to_owned(),
+                Target::Ticket { key: key.clone() },
+            )
+        }
         Status::NeedsYou => (
             format!("{key} needs permission"),
             text.unwrap_or_default().to_owned(),
@@ -392,6 +403,27 @@ fn one(item: &NeedsYouItem, facts: ItemText, choices: &Choices) -> OsNotificatio
                 Target::Ticket { key: key.clone() },
             ),
         },
+        // A checker at its tool's sign-in screen or folder-trust prompt (decisions 118, 142): "SHOP-33 needs you to
+        // sign in" / "… to trust this folder"; a click opens the validator's terminal, where it is answered.
+        Status::CheckerNeedsYou
+            if let Some(prompt) = text.filter(|t| crate::signals::sign_in_screen::is_prompt(t)) =>
+        {
+            (
+                format!("{key}{}", crate::signals::sign_in_screen::PROMPT_END),
+                prompt.to_owned(),
+                Target::Validator { key: key.clone() },
+            )
+        }
+        Status::CheckerNeedsYou
+            if let Some(prompt) =
+                text.filter(|t| crate::signals::sign_in_screen::is_trust_prompt(t)) =>
+        {
+            (
+                format!("{key}{}", crate::signals::sign_in_screen::TRUST_PROMPT_END),
+                prompt.to_owned(),
+                Target::Validator { key: key.clone() },
+            )
+        }
         // "SHOP-33 checker permission" · "Allow Bash(pnpm test)?"; a click opens the validator's terminal.
         Status::CheckerNeedsYou => (
             format!("{key} checker permission"),
@@ -1697,6 +1729,45 @@ mod tests {
         let out = notifications(plan(&[waiting], &texts, &mut HashSet::new(), &on()));
         assert_eq!(out[0].title, "SHOP-22 needs you to sign in");
         assert_eq!(out[0].body, "Codex needs you to sign in");
+    }
+
+    /// Decision 142: an agent whose Claude Code stopped at its own folder-trust prompt asks the user to trust the
+    /// folder, not for a permission.
+    #[test]
+    fn a_trust_prompt_says_trust_this_folder() {
+        let waiting = item("SHOP-22", Status::NeedsYou, NeedsYouGroup::Family, 1);
+        let texts = HashMap::from([(
+            "SHOP-22".to_owned(),
+            ItemText::from("Claude Code needs you to trust this folder"),
+        )]);
+        let out = notifications(plan(&[waiting], &texts, &mut HashSet::new(), &on()));
+        assert_eq!(out[0].title, "SHOP-22 needs you to trust this folder");
+        assert_eq!(out[0].body, "Claude Code needs you to trust this folder");
+    }
+
+    /// Decisions 118 and 142 for a checker: its tool's sign-in screen or folder-trust prompt says so, not "checker
+    /// permission", and a click opens the validator's terminal.
+    #[test]
+    fn a_checker_at_its_trust_prompt_or_sign_in_screen_says_so() {
+        for (text, title) in [
+            (
+                "Claude Code needs you to trust this folder",
+                "SHOP-33 needs you to trust this folder",
+            ),
+            ("Codex needs you to sign in", "SHOP-33 needs you to sign in"),
+        ] {
+            let waiting = item("SHOP-33", Status::CheckerNeedsYou, NeedsYouGroup::Family, 1);
+            let texts = HashMap::from([("SHOP-33".to_owned(), ItemText::from(text))]);
+            let out = notifications(plan(&[waiting], &texts, &mut HashSet::new(), &on()));
+            assert_eq!(out[0].title, title);
+            assert_eq!(out[0].body, text);
+            assert_eq!(
+                out[0].target,
+                Target::Validator {
+                    key: "SHOP-33".parse().unwrap()
+                }
+            );
+        }
     }
 
     /// T-0371 (d0090): an unticked kind posts nothing but is still remembered, so ticking it later doesn't bring

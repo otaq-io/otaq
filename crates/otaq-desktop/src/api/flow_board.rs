@@ -165,7 +165,10 @@ pub async fn view(app: &App, params: ViewParams) -> Result<vm::View, RequestErro
     let base = all
         .iter()
         .find(|p| p.key == params.project)
-        .map_or_else(|| "main".to_owned(), |p| p.base_branch.clone());
+        .map_or_else(
+            || "main".to_owned(),
+            |p| otaq_view::view_models::ticket_repos::project_bases_short(&p.repos),
+        );
     let mut others = Vec::new();
     for p in all.iter().filter(|p| p.key != params.project) {
         others.push((p.key.clone(), p.name.clone(), flow_of(app, &p.key).await));

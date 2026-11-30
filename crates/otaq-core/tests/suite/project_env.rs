@@ -199,7 +199,7 @@ async fn every_session_kind_gets_the_rows() {
                 }),
                 program: "sh".into(),
                 args: vec!["-c".into(), write_env(&file)],
-                cwd: PathBuf::from(&project.repo_path),
+                cwd: PathBuf::from(&project.one_repo().path),
                 env: vec![
                     (naming::ticket_env_var(), ticket.key.to_string()),
                     ("PORT".into(), "4019".into()),
@@ -414,7 +414,7 @@ async fn spawn_writing_env(
             }),
             program: "sh".into(),
             args: vec!["-c".into(), write_env(file)],
-            cwd: PathBuf::from(&project.repo_path),
+            cwd: PathBuf::from(&project.one_repo().path),
             env: vec![("PATH".into(), path_without_build_folders())],
             size: TerminalSize::default(),
             tool: None,

@@ -73,8 +73,8 @@ async fn adds_a_repo_with_suggested_key_and_remote_default_base() {
     let project = f.board.add_project(&add(&repo)).await.unwrap();
     assert_eq!(project.key, "SHOP");
     assert_eq!(project.name, "shop-web");
-    assert_eq!(project.base_branch, "develop");
-    assert_eq!(project.repo_path, repo.display().to_string());
+    assert_eq!(project.one_repo().base_branch, "develop");
+    assert_eq!(project.one_repo().path, repo.display().to_string());
     assert_eq!(
         repo_state(&repo),
         before,
@@ -89,7 +89,7 @@ async fn without_a_remote_the_current_branch_is_the_base() {
     git(&repo, &["checkout", "--quiet", "-b", "trunk"]);
     let project = f.board.add_project(&add(&repo)).await.unwrap();
     assert_eq!(project.key, "BILL");
-    assert_eq!(project.base_branch, "trunk");
+    assert_eq!(project.one_repo().base_branch, "trunk");
 }
 
 #[tokio::test]
@@ -106,13 +106,14 @@ async fn validation() {
 
     let shop = f.repos.repo("shop-web", 1);
     f.board.add_project(&add(&shop)).await.unwrap();
-    let err = f
+    // A repo another project has can be a project too (138): the folder reads as a new one, under a free key.
+    let again = f
         .board
-        .add_project(&add(&shop.join(".")))
+        .probe_folder(&shop.join(".").display().to_string())
         .await
-        .unwrap_err();
-    assert_eq!(err.refusal(), Some(Refusal::AlreadyAdded), "{err}");
-    assert_eq!(err.to_string(), "shop-web is already added as SHOP");
+        .unwrap();
+    assert_eq!(again.name, "shop-web");
+    assert_ne!(again.suggested_key, "SHOP");
 
     let other = f.repos.repo("shopify", 1);
     for (key, refusal) in [
@@ -150,7 +151,10 @@ async fn validation() {
         .await
         .unwrap();
     assert_eq!(
-        (project.key.as_str(), project.base_branch.as_str()),
+        (
+            project.key.as_str(),
+            project.one_repo().base_branch.as_str()
+        ),
         ("SHPY", "release/2.3")
     );
 }
@@ -174,7 +178,10 @@ async fn update_changes_name_and_base_but_never_the_key() {
         .await
         .unwrap();
     assert_eq!(
-        (updated.name.as_str(), updated.base_branch.as_str()),
+        (
+            updated.name.as_str(),
+            updated.one_repo().base_branch.as_str()
+        ),
         ("Shop web", "develop")
     );
 

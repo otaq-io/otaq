@@ -9,7 +9,7 @@ use serde_json::json;
 use super::tickets::{EventKind, Ticket, record_event};
 use super::{Board, BoardError};
 use crate::domain::validation::delivery_failed;
-use crate::domain::{Actor, AutoMergeStop, RemoteWarning, Status};
+use crate::domain::{Actor, AutoMergeStop, RemoteWarning, RepoRemoteWarning, Status};
 use crate::flow::Delivers;
 use crate::git::GitError;
 
@@ -46,6 +46,40 @@ impl Board {
         tx.commit().await?;
         tracing::warn!(ticket = ticket_id, remote = %warning.remote, reason = %warning.reason,
                        "went on without the remote");
+        Ok(())
+    }
+
+    /// A several-repo ticket went on without the remote of each of `warnings`' repos (tuq 136): every one is kept on it,
+    /// named, and History logs each, naming its repo. Nothing happens with none.
+    pub async fn record_remote_warnings(
+        &self,
+        ticket_id: &str,
+        warnings: &[RepoRemoteWarning],
+        actor: &Actor,
+    ) -> Result<(), BoardError> {
+        if warnings.is_empty() {
+            return Ok(());
+        }
+        let stored = serde_json::to_string(warnings).expect("serializable");
+        let mut tx = self.store.begin_write().await?;
+        sqlx::query("UPDATE tickets SET remote_warning = ? WHERE id = ?")
+            .bind(&stored)
+            .bind(ticket_id)
+            .execute(&mut *tx)
+            .await?;
+        for warning in warnings {
+            record_event(
+                &mut tx,
+                ticket_id,
+                EventKind::RemoteUnreachable,
+                actor,
+                json!(warning),
+            )
+            .await?;
+            tracing::warn!(ticket = ticket_id, repo = %warning.repo, remote = %warning.warning.remote,
+                           reason = %warning.warning.reason, "went on without the remote");
+        }
+        tx.commit().await?;
         Ok(())
     }
 

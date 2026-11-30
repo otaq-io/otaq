@@ -103,6 +103,7 @@ mod tests {
                 tickets,
                 visible: None,
                 project_base: None,
+                repo_bases: &[],
                 now_ms: NOW,
                 dev_budget: None,
                 folded: &[],

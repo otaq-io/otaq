@@ -94,7 +94,7 @@ impl Review {
             .await
             .map_err(|e| BoardError::refused(Refusal::SessionEnded, e.to_string()))?;
         // A ticket that never got to work (no branch yet) simply goes back to Backlog.
-        let has_work = ticket.work.as_ref().is_some_and(|w| w.branch.is_some());
+        let has_work = ticket.branch().is_some();
         let to = if has_work {
             Status::Parked
         } else {

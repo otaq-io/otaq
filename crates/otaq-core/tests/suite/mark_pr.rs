@@ -94,19 +94,14 @@ async fn mark_merged_fetches_the_base_then_starts_the_waiting_ticket() {
     // The start runs in the background: wait for its worktree.
     let mut child = w.board.ticket(&child.key.to_string()).await.unwrap();
     for _ in 0..100 {
-        if child
-            .work
-            .as_ref()
-            .and_then(|w| w.base_sha.as_ref())
-            .is_some()
-        {
+        if child.base_sha().is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         child = w.board.ticket(&child.key.to_string()).await.unwrap();
     }
     assert_eq!(
-        child.work.as_ref().and_then(|w| w.base_sha.clone()),
+        child.base_sha().map(str::to_owned),
         Some(merged_tip),
         "the dependent starts from the fetched base"
     );
@@ -124,10 +119,9 @@ async fn mark_closed_asks_then_closes_like_close_ticket() {
         .ticket(&key)
         .await
         .unwrap()
-        .work
+        .branch()
         .unwrap()
-        .branch
-        .unwrap();
+        .to_owned();
 
     let err: BoardError = w.review.mark_closed(&key, false, &me()).await.unwrap_err();
     assert_eq!(err.refusal(), Some(Refusal::NeedsConfirmation));

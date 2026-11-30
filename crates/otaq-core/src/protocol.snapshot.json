@@ -1,5 +1,5 @@
 {
-  "protocol_version": 14,
+  "protocol_version": 18,
   "root": "crate::protocol::Message",
   "types": {
     "ActiveLimit": {
@@ -633,6 +633,14 @@
             }
           }
         },
+        "changed_in": {
+          "fields": {
+            "repos": {
+              "ty": "Vec<RepoChanged>",
+              "required": true
+            }
+          }
+        },
         "unchanged": {}
       }
     },
@@ -649,6 +657,14 @@
         },
         "files": {
           "ty": "Vec<String>",
+          "omittable": true
+        },
+        "folder": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "repo": {
+          "ty": "Option<String>",
           "omittable": true
         },
         "sha": {
@@ -845,6 +861,7 @@
         "hook_refused",
         "keeps_conflicting",
         "keeps_failing_merge_check",
+        "partly_landed",
         "push_not_landed"
       ]
     },
@@ -1052,6 +1069,19 @@
         "remote": {
           "ty": "Vec<String>",
           "required": true
+        }
+      }
+    },
+    "BranchesParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },
@@ -1835,6 +1865,10 @@
           "ty": "Option<String>",
           "omittable": true
         },
+        "follow": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "name": {
           "ty": "String",
           "required": true
@@ -2121,6 +2155,10 @@
         "path": {
           "ty": "String",
           "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         },
         "since": {
           "ty": "Option<String>",
@@ -2467,6 +2505,13 @@
           "ty": "String",
           "required": true
         }
+      }
+    },
+    "EmptySetting": {
+      "kind": "enum",
+      "variants": {
+        "app": {},
+        "setup_command": {}
       }
     },
     "EntryKind": {
@@ -2923,6 +2968,7 @@
         "merged_automatically",
         "merged_in",
         "merged_into",
+        "merged_locally",
         "moved",
         "noyan_change_undone",
         "parked",
@@ -2931,6 +2977,7 @@
         "post_merge_hook",
         "pr_cancelled",
         "pr_confirmed",
+        "pr_marked",
         "pr_opened",
         "pr_proposed",
         "question_answered",
@@ -3220,6 +3267,10 @@
         },
         "path": {
           "ty": "String"
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },
@@ -3254,6 +3305,10 @@
         "query": {
           "ty": "String",
           "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },
@@ -3453,6 +3508,10 @@
           "ty": "u32",
           "omittable": true
         },
+        "partly_merged": {
+          "ty": "bool",
+          "omittable": true
+        },
         "piece_wait": {
           "ty": "Option<PieceWait>",
           "omittable": true
@@ -3544,6 +3603,10 @@
         },
         "pushed": {
           "ty": "bool",
+          "omittable": true
+        },
+        "repo": {
+          "ty": "Option<String>",
           "omittable": true
         },
         "sha": {
@@ -3748,6 +3811,36 @@
         }
       }
     },
+    "FollowUpParams": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "FoundRepo": {
+      "kind": "struct",
+      "fields": {
+        "base_branch": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "path": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "FoundSkill": {
       "kind": "struct",
       "fields": {
@@ -3764,6 +3857,10 @@
         },
         "places": {
           "ty": "Vec<SkillPlace>"
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         },
         "skipped": {
           "ty": "Vec<crate::agent_tools::Tool>",
@@ -4106,12 +4203,20 @@
           "ty": "String",
           "required": true
         },
+        "merges_into_repos": {
+          "ty": "Vec<RepoBranch>",
+          "omittable": true
+        },
         "notes": {
           "ty": "Vec<TicketComment>",
           "omittable": true
         },
         "piece": {
           "ty": "Option<Piece>",
+          "omittable": true
+        },
+        "repos": {
+          "ty": "Option<ReposSection>",
           "omittable": true
         },
         "ticket": {
@@ -4238,6 +4343,81 @@
         "tool_unavailable"
       ]
     },
+    "HomeFiles": {
+      "kind": "struct",
+      "fields": {
+        "agents_block": {
+          "ty": "Vec<String>",
+          "required": true
+        },
+        "claude": {
+          "ty": "String",
+          "required": true
+        },
+        "ignore": {
+          "ty": "Vec<String>",
+          "required": true
+        }
+      }
+    },
+    "HomeOffer": {
+      "kind": "enum",
+      "attrs": [
+        "tag=kind"
+      ],
+      "variants": {
+        "already_the_home": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "files_in_the_way": {
+          "fields": {
+            "files": {
+              "ty": "Vec<String>",
+              "required": true
+            },
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "folder_is_repo": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "offered": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "one_repo": {},
+        "other_repos": {
+          "fields": {
+            "folder": {
+              "ty": "String",
+              "required": true
+            },
+            "others": {
+              "ty": "Vec<String>",
+              "required": true
+            }
+          }
+        },
+        "separate_folders": {}
+      }
+    },
     "HookChanges": {
       "kind": "struct",
       "fields": {
@@ -4252,6 +4432,10 @@
         "landed": {
           "ty": "String",
           "required": true
+        },
+        "repos": {
+          "ty": "Vec<RepoHookChanges>",
+          "omittable": true
         },
         "reviewed": {
           "ty": "String",
@@ -4273,6 +4457,42 @@
           "ty": "Option<String>",
           "omittable": true
         },
+        "tool": {
+          "ty": "crate::agent_tools::Tool",
+          "required": true
+        }
+      }
+    },
+    "HookRepo": {
+      "kind": "struct",
+      "fields": {
+        "folder": {
+          "ty": "String",
+          "required": true
+        },
+        "home": {
+          "ty": "bool"
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "trusted": {
+          "ty": "bool"
+        }
+      }
+    },
+    "HookRepoMap": {
+      "kind": "struct",
+      "fields": {
+        "repos": {
+          "ty": "Vec<HookRepo>"
+        }
+      }
+    },
+    "HookReposParams": {
+      "kind": "struct",
+      "fields": {
         "tool": {
           "ty": "crate::agent_tools::Tool",
           "required": true
@@ -4529,6 +4749,19 @@
         }
       }
     },
+    "KeyRepoParams": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        }
+      }
+    },
     "KeyboardChange": {
       "kind": "struct",
       "fields": {
@@ -4712,6 +4945,10 @@
             "output": {
               "ty": "String"
             },
+            "repo": {
+              "ty": "Option<String>",
+              "omittable": true
+            },
             "target": {
               "ty": "String",
               "required": true
@@ -4764,6 +5001,10 @@
               "ty": "Option<HookChanges>",
               "omittable": true
             },
+            "repos": {
+              "ty": "Vec<MergedRepo>",
+              "omittable": true
+            },
             "started": {
               "ty": "Vec<TicketKey>",
               "omittable": true
@@ -4782,6 +5023,38 @@
           "fields": {
             "has": {
               "ty": "Identity",
+              "required": true
+            },
+            "repo": {
+              "ty": "Option<String>",
+              "omittable": true
+            }
+          }
+        },
+        "nothing_to_merge": {
+          "fields": {
+            "started": {
+              "ty": "Vec<TicketKey>",
+              "omittable": true
+            },
+            "ticket": {
+              "ty": "Ticket",
+              "required": true
+            }
+          }
+        },
+        "partly_landed": {
+          "fields": {
+            "landed": {
+              "ty": "Vec<String>",
+              "required": true
+            },
+            "left": {
+              "ty": "Vec<String>",
+              "required": true
+            },
+            "message": {
+              "ty": "String",
               "required": true
             }
           }
@@ -4817,6 +5090,14 @@
         "stopped": {
           "fields": {
             "target": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "target_moved": {
+          "fields": {
+            "message": {
               "ty": "String",
               "required": true
             }
@@ -4912,6 +5193,23 @@
         }
       }
     },
+    "MarkPrParams": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "String",
+          "required": true
+        },
+        "merged": {
+          "ty": "bool",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "MarkedMerged": {
       "kind": "struct",
       "fields": {
@@ -4950,10 +5248,38 @@
             }
           }
         },
+        "conflict_in_repos": {
+          "fields": {
+            "into": {
+              "ty": "TicketKey",
+              "required": true
+            },
+            "repos": {
+              "ty": "Vec<RepoConflict>",
+              "required": true
+            }
+          }
+        },
         "merged": {
           "fields": {
             "commit": {
               "ty": "String",
+              "required": true
+            },
+            "into": {
+              "ty": "Ticket",
+              "required": true
+            },
+            "ticket": {
+              "ty": "Ticket",
+              "required": true
+            }
+          }
+        },
+        "merged_in_repos": {
+          "fields": {
+            "commits": {
+              "ty": "Vec<RepoSquash>",
               "required": true
             },
             "into": {
@@ -5019,6 +5345,10 @@
           "ty": "Option<String>",
           "omittable": true
         },
+        "repos": {
+          "ty": "Vec<RepoCommits>",
+          "omittable": true
+        },
         "target": {
           "ty": "String",
           "required": true
@@ -5074,6 +5404,23 @@
           "required": true
         },
         "title": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "MergedRepo": {
+      "kind": "struct",
+      "fields": {
+        "commit": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "target": {
           "ty": "String",
           "required": true
         }
@@ -5544,6 +5891,19 @@
         }
       }
     },
+    "NoHomeParams": {
+      "kind": "struct",
+      "fields": {
+        "no_home": {
+          "ty": "bool",
+          "required": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "NoWorktree": {
       "kind": "struct",
       "fields": {
@@ -5692,6 +6052,32 @@
         "kept",
         "open"
       ]
+    },
+    "OutsideFile": {
+      "kind": "struct",
+      "fields": {
+        "lines": {
+          "ty": "Option<u32>",
+          "omittable": true
+        },
+        "path": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "OutsideFiles": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<OutsideFile>",
+          "required": true
+        },
+        "more": {
+          "ty": "u32",
+          "omittable": true
+        }
+      }
     },
     "OwnerLines": {
       "kind": "struct",
@@ -6207,6 +6593,10 @@
           "ty": "bool",
           "required": true
         },
+        "branch_repos": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
         "commits": {
           "ty": "Vec<FlowCommit>",
           "required": true
@@ -6254,6 +6644,10 @@
         "key": {
           "ty": "String",
           "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
         },
         "url": {
           "ty": "String",
@@ -6429,6 +6823,10 @@
           "ty": "Option<PrimePr>",
           "omittable": true
         },
+        "repos": {
+          "ty": "Option<ReposSection>",
+          "omittable": true
+        },
         "restack_skill": {
           "ty": "String",
           "required": true
@@ -6462,8 +6860,57 @@
           "ty": "Option<String>",
           "omittable": true
         },
+        "repos": {
+          "ty": "Vec<PrimePrRepo>",
+          "omittable": true
+        },
         "view": {
           "ty": "PrFlowView",
+          "required": true
+        }
+      }
+    },
+    "PrimePrRepo": {
+      "kind": "struct",
+      "fields": {
+        "commits": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
+        "delivery": {
+          "ty": "String",
+          "required": true
+        },
+        "folder": {
+          "ty": "String",
+          "omittable": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "pr_number": {
+          "ty": "Option<u32>",
+          "omittable": true
+        },
+        "pr_url": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "provider": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "remote": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "target": {
+          "ty": "String",
           "required": true
         }
       }
@@ -6852,6 +7299,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "ticket": {
           "ty": "String",
           "required": true
@@ -6872,6 +7323,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "worktree": {
           "ty": "Option<String>",
           "omittable": true
@@ -6889,6 +7344,10 @@
           "ty": "String",
           "required": true
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "worktree": {
           "ty": "Option<String>",
           "omittable": true
@@ -6900,10 +7359,6 @@
       "fields": {
         "agents_working": {
           "ty": "u32",
-          "required": true
-        },
-        "base_branch": {
-          "ty": "String",
           "required": true
         },
         "key": {
@@ -6926,8 +7381,8 @@
           "ty": "Option<i64>",
           "omittable": true
         },
-        "repo_path": {
-          "ty": "String",
+        "repos": {
+          "ty": "Vec<RepoInfo>",
           "required": true
         }
       }
@@ -7030,8 +7485,25 @@
           "ty": "String",
           "required": true
         },
+        "repos": {
+          "ty": "Option<ReposSection>",
+          "omittable": true
+        },
         "tickets": {
           "ty": "Vec<PrimeTicket>",
+          "required": true
+        }
+      }
+    },
+    "ProjectRepoParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
           "required": true
         }
       }
@@ -7107,6 +7579,10 @@
         "resource_template_refresh": {
           "ty": "String"
         },
+        "resources_run_in": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "schema_paths": {
           "ty": "Vec<String>"
         },
@@ -7144,6 +7620,10 @@
         "problems": {
           "ty": "Vec<SettingProblem>",
           "required": true
+        },
+        "repos": {
+          "ty": "Vec<RepoSettingsReply>",
+          "omittable": true
         },
         "settings": {
           "ty": "ProjectSettings",
@@ -7761,6 +8241,9 @@
         "files_changes": {
           "newtype": "FilesChanges"
         },
+        "files_repos": {
+          "newtype": "TicketRepoChanges"
+        },
         "files_search": {
           "newtype": "FilesSearch"
         },
@@ -7794,6 +8277,9 @@
         "folder_probe": {
           "newtype": "FolderProbe"
         },
+        "found_repos": {
+          "newtype": "Vec<FoundRepo>"
+        },
         "git_identity": {
           "newtype": "Option<Identity>"
         },
@@ -7817,6 +8303,9 @@
         },
         "history": {
           "newtype": "Vec<HistoryEvent>"
+        },
+        "hook_repos": {
+          "newtype": "HookRepoMap"
         },
         "human_answers": {
           "newtype": "Vec<HumanAnswer>"
@@ -7988,6 +8477,9 @@
         "sessions": {
           "newtype": "Vec<SessionInfo>"
         },
+        "shared_docs": {
+          "newtype": "SharedDocs"
+        },
         "skill_write": {
           "newtype": "SkillWrite"
         },
@@ -8059,6 +8551,390 @@
         }
       }
     },
+    "RepoAddParams": {
+      "kind": "struct",
+      "fields": {
+        "path": {
+          "ty": "String",
+          "required": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoBase": {
+      "kind": "struct",
+      "fields": {
+        "base_branch": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoBaseParams": {
+      "kind": "struct",
+      "fields": {
+        "base_branch": {
+          "ty": "String"
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoBranch": {
+      "kind": "struct",
+      "fields": {
+        "merges_into": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoChanged": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<ChangedFile>",
+          "required": true
+        },
+        "head": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "new_commits": {
+          "ty": "Vec<NewCommit>",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "reviewed": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoChanges": {
+      "kind": "struct",
+      "fields": {
+        "changes": {
+          "ty": "FilesChanges",
+          "required": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoCommits": {
+      "kind": "struct",
+      "fields": {
+        "commits": {
+          "ty": "u32",
+          "required": true
+        },
+        "lands": {
+          "ty": "Option<bool>"
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "repo_id": {
+          "ty": "String",
+          "required": true
+        },
+        "target": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoConflict": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<String>",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoHomeParams": {
+      "kind": "struct",
+      "fields": {
+        "home": {
+          "ty": "bool",
+          "required": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoHookChanges": {
+      "kind": "struct",
+      "fields": {
+        "files": {
+          "ty": "Vec<String>",
+          "required": true
+        },
+        "hook": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "landed": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "reviewed": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoInfo": {
+      "kind": "struct",
+      "fields": {
+        "also_in": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
+        "base_branch": {
+          "ty": "String",
+          "required": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "id": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "path": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoMcpServer": {
+      "kind": "struct",
+      "fields": {
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "on": {
+          "ty": "bool",
+          "required": true
+        },
+        "server": {
+          "ty": "String",
+          "required": true
+        },
+        "sources": {
+          "ty": "Vec<String>",
+          "required": true
+        }
+      }
+    },
+    "RepoMcpServerParams": {
+      "kind": "struct",
+      "fields": {
+        "on": {
+          "ty": "bool",
+          "required": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "server": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoMergeStep": {
+      "kind": "enum",
+      "variants": {
+        "checking": {},
+        "landed": {},
+        "landing": {},
+        "preparing": {},
+        "ready": {}
+      }
+    },
+    "RepoPrFeedback": {
+      "kind": "struct",
+      "fields": {
+        "..feedback": {
+          "ty": "PrFeedback",
+          "attrs": [
+            "flatten"
+          ]
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoRemoteWarning": {
+      "kind": "struct",
+      "fields": {
+        "..warning": {
+          "ty": "RemoteWarning",
+          "attrs": [
+            "flatten"
+          ]
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoRemoveParams": {
+      "kind": "struct",
+      "fields": {
+        "check": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoSettingsParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "settings": {
+          "ty": "ProjectSettings",
+          "required": true
+        }
+      }
+    },
+    "RepoSettingsReply": {
+      "kind": "struct",
+      "fields": {
+        "mcp_servers": {
+          "ty": "Vec<RepoMcpServer>",
+          "omittable": true
+        },
+        "problems": {
+          "ty": "Vec<SettingProblem>",
+          "required": true
+        },
+        "repo": {
+          "ty": "RepoInfo",
+          "required": true
+        },
+        "settings": {
+          "ty": "ProjectSettings",
+          "required": true
+        }
+      }
+    },
+    "RepoSkill": {
+      "kind": "struct",
+      "fields": {
+        "description": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "file": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
+    "RepoSquash": {
+      "kind": "struct",
+      "fields": {
+        "commit": {
+          "ty": "String",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "ReportFile": {
       "kind": "struct",
       "fields": {
@@ -8092,6 +8968,23 @@
         },
         "text": {
           "newtype": "String"
+        }
+      }
+    },
+    "ReposSection": {
+      "kind": "struct",
+      "fields": {
+        "has_home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "repos": {
+          "ty": "Vec<SectionRepo>",
+          "required": true
+        },
+        "sandboxed_git": {
+          "ty": "bool",
+          "omittable": true
         }
       }
     },
@@ -8192,13 +9085,13 @@
           "newtype": "DiffFileParams"
         },
         "diff.files": {
-          "newtype": "KeyParams"
+          "newtype": "KeyRepoParams"
         },
         "events.subscribe": {
           "newtype": "SubscribeParams"
         },
         "files.changes": {
-          "newtype": "KeyParams"
+          "newtype": "KeyRepoParams"
         },
         "files.diff": {
           "newtype": "FilesPathParams"
@@ -8212,6 +9105,9 @@
         "files.project_read": {
           "newtype": "ProjectFilesPathParams"
         },
+        "files.project_repo_changes": {
+          "newtype": "ProjectRepoParams"
+        },
         "files.project_search": {
           "newtype": "ProjectFilesSearchParams"
         },
@@ -8224,11 +9120,14 @@
         "files.read": {
           "newtype": "FilesPathParams"
         },
+        "files.repos": {
+          "newtype": "KeyParams"
+        },
         "files.search": {
           "newtype": "FilesSearchParams"
         },
         "files.stages": {
-          "newtype": "KeyParams"
+          "newtype": "KeyRepoParams"
         },
         "files.tree": {
           "newtype": "FilesPathParams"
@@ -8324,6 +9223,9 @@
         "hook": {
           "newtype": "HookParams"
         },
+        "hook.repos": {
+          "newtype": "HookReposParams"
+        },
         "limits.resume_tool": {
           "newtype": "ToolParams"
         },
@@ -8352,9 +9254,15 @@
           "newtype": "AddProject"
         },
         "project.branches": {
+          "newtype": "BranchesParams"
+        },
+        "project.home_make": {
           "newtype": "ProjectParams"
         },
         "project.list": {},
+        "project.no_home": {
+          "newtype": "NoHomeParams"
+        },
         "project.pr_provider": {
           "newtype": "ProjectParams"
         },
@@ -8363,6 +9271,27 @@
         },
         "project.remove": {
           "newtype": "KeyParams"
+        },
+        "project.repo_add": {
+          "newtype": "RepoAddParams"
+        },
+        "project.repo_base": {
+          "newtype": "RepoBaseParams"
+        },
+        "project.repo_home": {
+          "newtype": "RepoHomeParams"
+        },
+        "project.repo_pr_provider": {
+          "newtype": "ProjectRepoParams"
+        },
+        "project.repo_remove": {
+          "newtype": "RepoRemoveParams"
+        },
+        "project.repos_inside": {
+          "newtype": "PathParams"
+        },
+        "project.shared_docs": {
+          "newtype": "ProjectParams"
         },
         "project.update": {
           "newtype": "ProjectUpdateParams"
@@ -8405,6 +9334,12 @@
         },
         "project_settings.set": {
           "newtype": "ProjectSettingsParams"
+        },
+        "project_settings.set_in_repo": {
+          "newtype": "RepoSettingsParams"
+        },
+        "project_settings.set_mcp_server": {
+          "newtype": "RepoMcpServerParams"
         },
         "project_terminal.close": {
           "newtype": "SessionIdParams"
@@ -8471,7 +9406,7 @@
           "newtype": "RunParams"
         },
         "run.suggest": {
-          "newtype": "ProjectParams"
+          "newtype": "RunSuggestParams"
         },
         "run.suggest_cancel": {
           "newtype": "ProjectParams"
@@ -8600,6 +9535,9 @@
         "ticket.fail": {
           "newtype": "FailParams"
         },
+        "ticket.follow_up": {
+          "newtype": "FollowUpParams"
+        },
         "ticket.get": {
           "newtype": "KeyParams"
         },
@@ -8632,6 +9570,9 @@
         },
         "ticket.mark_merged": {
           "newtype": "KeyParams"
+        },
+        "ticket.mark_pr": {
+          "newtype": "MarkPrParams"
         },
         "ticket.merge_check_stop": {
           "newtype": "KeyParams"
@@ -8680,6 +9621,9 @@
         },
         "ticket.pr_propose": {
           "newtype": "PrProposeParams"
+        },
+        "ticket.pr_provider": {
+          "newtype": "KeyParams"
         },
         "ticket.pr_retry": {
           "newtype": "OpenPrParams"
@@ -8950,6 +9894,10 @@
           "ty": "Option<PrFeedback>",
           "omittable": true
         },
+        "prs": {
+          "ty": "Vec<RepoPrFeedback>",
+          "omittable": true
+        },
         "round": {
           "ty": "u32",
           "required": true
@@ -9163,6 +10111,10 @@
           "ty": "String",
           "required": true
         },
+        "cwd": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "key": {
           "ty": "String",
           "required": true
@@ -9183,6 +10135,19 @@
         "starting": {},
         "stopped": {},
         "stopped_by_restart": {}
+      }
+    },
+    "RunSuggestParams": {
+      "kind": "struct",
+      "fields": {
+        "project": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        }
       }
     },
     "RunUndoParams": {
@@ -9344,6 +10309,31 @@
         "path": {
           "ty": "String",
           "required": true
+        }
+      }
+    },
+    "SectionRepo": {
+      "kind": "struct",
+      "fields": {
+        "folder": {
+          "ty": "String",
+          "omittable": true
+        },
+        "home": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "instructions": {
+          "ty": "Vec<String>",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "skills": {
+          "ty": "Vec<RepoSkill>",
+          "omittable": true
         }
       }
     },
@@ -9833,6 +10823,57 @@
           "ty": "Vec<SetupFailure>",
           "required": true
         }
+      }
+    },
+    "SharedDocs": {
+      "kind": "struct",
+      "fields": {
+        "answer": {
+          "ty": "SharedDocsAnswer",
+          "required": true
+        },
+        "offer": {
+          "ty": "HomeOffer",
+          "required": true
+        },
+        "still_empty": {
+          "ty": "Vec<StillEmpty>",
+          "required": true
+        },
+        "writes": {
+          "ty": "Option<HomeFiles>",
+          "omittable": true
+        }
+      }
+    },
+    "SharedDocsAnswer": {
+      "kind": "enum",
+      "attrs": [
+        "tag=kind"
+      ],
+      "variants": {
+        "home": {
+          "fields": {
+            "made_by_otaq": {
+              "ty": "bool",
+              "required": true
+            },
+            "name": {
+              "ty": "String",
+              "required": true
+            },
+            "remote": {
+              "ty": "bool",
+              "required": true
+            },
+            "repo": {
+              "ty": "String",
+              "required": true
+            }
+          }
+        },
+        "no_home": {},
+        "undecided": {}
       }
     },
     "ShellOpenParams": {
@@ -10441,6 +11482,23 @@
         "worktree": {}
       }
     },
+    "StillEmpty": {
+      "kind": "struct",
+      "fields": {
+        "empty": {
+          "ty": "Vec<EmptySetting>",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        }
+      }
+    },
     "StopCause": {
       "kind": "enum",
       "attrs": [
@@ -10731,10 +11789,6 @@
           "ty": "Option<AutoMergeStop>",
           "omittable": true
         },
-        "base": {
-          "ty": "Base",
-          "required": true
-        },
         "base_locked": {
           "ty": "bool",
           "required": true
@@ -10798,6 +11852,10 @@
         "ready_since": {
           "ty": "Option<i64>",
           "omittable": true
+        },
+        "repos": {
+          "ty": "Vec<TicketRepoInfo>",
+          "required": true
         },
         "signal": {
           "ty": "Option<AgentSignal>",
@@ -11075,6 +12133,84 @@
       "kind": "custom",
       "serde_impl": "ad2eb6a12c24f701"
     },
+    "TicketRepoChanges": {
+      "kind": "struct",
+      "fields": {
+        "key": {
+          "ty": "TicketKey",
+          "required": true
+        },
+        "outside": {
+          "ty": "OutsideFiles",
+          "omittable": true
+        },
+        "repos": {
+          "ty": "Vec<RepoChanges>",
+          "required": true
+        }
+      }
+    },
+    "TicketRepoInfo": {
+      "kind": "struct",
+      "fields": {
+        "base": {
+          "ty": "Base",
+          "required": true
+        },
+        "base_sha": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "branch": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "changed": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "followed_up_in": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "landed": {
+          "ty": "bool",
+          "omittable": true
+        },
+        "merge_step": {
+          "ty": "Option<RepoMergeStep>",
+          "omittable": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "pr_number": {
+          "ty": "Option<u32>",
+          "omittable": true
+        },
+        "pr_state": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "pr_url": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "repo": {
+          "ty": "String",
+          "required": true
+        },
+        "start_from": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "worktree": {
+          "ty": "Option<String>",
+          "omittable": true
+        }
+      }
+    },
     "TicketReportParams": {
       "kind": "struct",
       "fields": {
@@ -11134,6 +12270,10 @@
         },
         "priority": {
           "ty": "Option<Priority>",
+          "omittable": true
+        },
+        "repo_bases": {
+          "ty": "Vec<RepoBase>",
           "omittable": true
         },
         "title": {
@@ -11484,7 +12624,24 @@
           "ty": "bool",
           "required": true
         },
-        "repo_path": {
+        "repos": {
+          "ty": "Vec<UninstallProjectRepo>",
+          "required": true
+        }
+      }
+    },
+    "UninstallProjectRepo": {
+      "kind": "struct",
+      "fields": {
+        "exists": {
+          "ty": "bool",
+          "required": true
+        },
+        "name": {
+          "ty": "String",
+          "required": true
+        },
+        "path": {
           "ty": "String",
           "required": true
         }
@@ -11722,6 +12879,14 @@
         "path": {
           "ty": "String",
           "required": true
+        },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
+        "repo_name": {
+          "ty": "Option<String>",
+          "omittable": true
         }
       }
     },
@@ -11730,6 +12895,10 @@
       "fields": {
         "approved": {
           "ty": "Option<ApprovedEarlier>",
+          "omittable": true
+        },
+        "approved_in": {
+          "ty": "Vec<ApprovedEarlier>",
           "omittable": true
         },
         "children": {
@@ -11766,6 +12935,10 @@
         },
         "parents": {
           "ty": "Vec<Parent>",
+          "omittable": true
+        },
+        "repos": {
+          "ty": "Option<ReposSection>",
           "omittable": true
         },
         "review": {
@@ -12334,14 +13507,6 @@
           "ty": "Vec<AppPort>",
           "omittable": true
         },
-        "base_sha": {
-          "ty": "Option<String>",
-          "omittable": true
-        },
-        "branch": {
-          "ty": "Option<String>",
-          "omittable": true
-        },
         "branch_locked": {
           "ty": "bool",
           "omittable": true
@@ -12354,12 +13519,12 @@
           "ty": "BuildState",
           "omittable": true
         },
-        "pr_url": {
-          "ty": "Option<String>",
-          "omittable": true
-        },
         "remote_warning": {
           "ty": "Option<RemoteWarning>",
+          "omittable": true
+        },
+        "remote_warnings": {
+          "ty": "Vec<RepoRemoteWarning>",
           "omittable": true
         },
         "resource_name": {
@@ -12372,10 +13537,6 @@
         },
         "schema_overlap": {
           "ty": "Vec<SchemaOverlap>",
-          "omittable": true
-        },
-        "worktree": {
-          "ty": "Option<String>",
           "omittable": true
         }
       }

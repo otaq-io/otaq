@@ -136,6 +136,53 @@ impl Tool {
             .collect()
     }
 
+    /// Where a repo keeps its MCP servers for the tool, inside the repo, `/`-separated (tuq 140): `.mcp.json` (Claude
+    /// Code, Copilot), `.codex/config.toml` (Codex), `opencode.json` (OpenCode). Project settings lists each server
+    /// with the files that have it.
+    pub fn repo_mcp_file(self) -> &'static str {
+        match self {
+            Self::Claude => claude::repo_config::REPO_MCP_FILE,
+            Self::Codex => codex::repo_config::REPO_MCP_FILE,
+            Self::Copilot => copilot::repo_config::REPO_MCP_FILE,
+            Self::OpenCode => opencode::repo_config::REPO_MCP_FILE,
+        }
+    }
+
+    /// The MCP servers the tool would read from the repo at `repo` ([`Self::repo_mcp_file`]), by name, each entry
+    /// as the file has it (Codex's TOML read as JSON): the common shape [`crate::repos::config`] adds to a launch. A
+    /// missing or unreadable file has none.
+    pub fn repo_mcp_servers(self, repo: &Path) -> Vec<(String, serde_json::Map<String, Value>)> {
+        match self {
+            Self::Claude => claude::repo_config::repo_mcp_servers(repo),
+            Self::Codex => codex::repo_config::repo_mcp_servers(repo),
+            Self::Copilot => copilot::repo_config::repo_mcp_servers(repo),
+            Self::OpenCode => opencode::repo_config::repo_mcp_servers(repo),
+        }
+    }
+
+    /// The repo's own hooks of `event` as the tool reads them from the repo's files, in file order, for
+    /// `otaq hook-dispatch` (tuq 139, [`crate::repos::hooks`]); the dispatcher has no registry, so this asks the
+    /// adapter's module. OpenCode's hooks are its plugins, which Otaq's own OpenCode plugin imports: none.
+    pub fn repo_hooks(self, repo: &Path, event: &str) -> Vec<crate::repos::hooks::RepoHook> {
+        match self {
+            Self::Claude => claude::repo_config::repo_hooks(repo, event),
+            Self::Codex => codex::repo_config::repo_hooks(repo, event),
+            Self::Copilot => copilot::repo_config::repo_hooks(repo, event),
+            Self::OpenCode => Vec::new(),
+        }
+    }
+
+    /// What `otaq hook-dispatch` prints, with exit 0, when a repo's `event` hook refused (exit 2) with `reason` (the
+    /// hooks' stderr) and `printed` (their strongest stdout), for a tool that doesn't show the agent the stderr of an
+    /// exit 2: Copilot's `preToolUse` deny JSON. `None`: the tool shows the reason on exit 2 (Claude Code, Codex),
+    /// which is relayed as it is.
+    pub fn repo_hook_refusal(self, event: &str, reason: &str, printed: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::Copilot => copilot::repo_config::refusal_answer(event, reason, printed),
+            Self::Claude | Self::Codex | Self::OpenCode => None,
+        }
+    }
+
     /// The project's skills folders the tool also reads in the main checkout from a worktree, committed or not:
     /// Claude Code's `.claude/skills`; none for the others.
     pub fn checkout_skill_folders(self) -> &'static [&'static [&'static str]] {
@@ -949,6 +996,34 @@ pub trait AgentTool: Send + Sync {
     /// the tool's config. Called for every tool by the service's [`setup::Trust`].
     fn record_project(&self, repo: &Path) -> Option<SetupOutcome>;
 
+    /// Whether the tool trusts a project repo's checkout, read only (tuq 139: `otaq hook-dispatch` runs a repo's
+    /// hooks only then; a worktree is trusted through its repo). `None` when the tool keeps no folder trust
+    /// (OpenCode), so nothing gates its repos' hooks; a config that can't be located or read is `Some(false)`.
+    /// Synchronous and short.
+    fn trusts_folder(&self, _repo: &Path) -> Option<bool> {
+        None
+    }
+
+    /// Adds a several-repo room's MCP servers (tuq 140, [`crate::repos::config`]) to `plan`, a launch this adapter
+    /// built: each under its name in the session (`backend-db`), started in its repo's folder, the tool's own servers
+    /// and the home's left to load as they do. Called only with servers; a one-repo launch never comes here. The
+    /// default adds nothing.
+    fn add_repo_servers(
+        &self,
+        _plan: &mut LaunchPlan,
+        _servers: &[crate::repos::config::RepoServer],
+    ) {
+    }
+
+    /// Lets a several-repo room's session write the git folders its repos' worktrees commit through
+    /// ([`crate::repos::room::git_write_folders`]: each worktree's own git folder and its checkout's objects, refs and
+    /// logs, all outside the room). Codex's sandbox writes only inside the folder the session starts in, so a `git -C
+    /// backend commit` there failed on `index.lock` and asked for approval at every git write; Codex also turns off
+    /// git's automatic maintenance in the session's environment, which writes the checkout's `packed-refs` outside
+    /// those folders. Called only with folders; a one-repo launch never comes here. The default adds nothing: the
+    /// other tools' sandboxes don't stop git there.
+    fn add_repo_git_folders(&self, _plan: &mut LaunchPlan, _folders: &[PathBuf]) {}
+
     /// The tool-wide setup when the tool is connected: Codex records hook trust before the first launch (the
     /// hash from its app-server's `hooks/list`), writes `rules/otaq.rules` and installs Otaq's local plugin.
     /// Claude Code, Copilot and OpenCode need nothing (an empty report): their hooks, pre-approval and skills
@@ -1072,12 +1147,33 @@ pub trait AgentTool: Send + Sync {
         false
     }
 
+    /// Whether the tool may stop at a folder-trust prompt of its own when a session starts, before it sends any hook,
+    /// though Otaq recorded the folder's trust (Claude Code's "Quick safety check", decision 142): Otaq then reads such
+    /// a session's screen until its first hook ([`crate::signals::sign_in_screen`]). Only Claude Code.
+    fn has_trust_prompt(&self) -> bool {
+        false
+    }
+
+    /// Whether `screen` (a session's screen as text, [`crate::session::Sessions::visible_screen`]) is the tool's own
+    /// folder-trust prompt ([`Self::has_trust_prompt`]).
+    fn shows_trust_prompt(&self, _screen: &str) -> bool {
+        false
+    }
+
     // Turn ends and models (ADP-12, AGT-05).
 
     /// Whether the tool's sessions pass long text to `otaq` through a file (`--stdin-file`) instead of stdin: Codex
     /// sandboxes a command its `otaq` prefix rule doesn't match (a heredoc, a pipe, a redirect), and a sandboxed
     /// command can't reach the service (fixes-before-0-3, piece 1). Its prime then names the file. Only Codex.
     fn long_text_through_file(&self) -> bool {
+        false
+    }
+
+    /// Whether the tool's sessions in a several-repo room run git in a sandbox that writes only the room and each
+    /// worktree's own git folders ([`Self::add_repo_git_folders`]), never a checkout's `.git` folder: every commit
+    /// there prints git's harmless `packed-refs.lock` error, which their prime then explains
+    /// ([`crate::prime::SANDBOXED_GIT_NOTE`]). Only Codex.
+    fn sandboxed_room_git(&self) -> bool {
         false
     }
 
@@ -1185,6 +1281,23 @@ impl Adapters {
         )
     }
 
+    /// Adapters with each tool's own home given, none read from the environment (tests in scratch homes).
+    #[cfg(test)]
+    pub(crate) fn of(
+        claude: claude::ClaudeCode,
+        codex: codex::Codex,
+        copilot: copilot::Copilot,
+        opencode: opencode::OpenCode,
+    ) -> Self {
+        Self {
+            shipped_skills: None,
+            claude: Arc::new(claude),
+            codex: Arc::new(codex),
+            copilot: Arc::new(copilot),
+            opencode: Arc::new(opencode),
+        }
+    }
+
     /// Where the shipped skills are read from to show what an agent reads: the installed app's bundle.
     pub fn shipped_skills(&self) -> Option<&Path> {
         self.shipped_skills.as_deref()
@@ -1243,6 +1356,28 @@ impl Adapters {
             theme: request.theme,
         })
     }
+
+    /// Adds a several-repo room's MCP servers to `launched` on its own tool ([`AgentTool::add_repo_servers`]); no
+    /// servers leave it as it was.
+    pub fn add_repo_servers(
+        &self,
+        launched: &mut Launched,
+        servers: &[crate::repos::config::RepoServer],
+    ) {
+        if !servers.is_empty() {
+            self.get(launched.tool)
+                .add_repo_servers(&mut launched.plan, servers);
+        }
+    }
+
+    /// Lets a several-repo room's session write its repos' git folders on its own tool
+    /// ([`AgentTool::add_repo_git_folders`]); no folders leave it as it was.
+    pub fn add_repo_git_folders(&self, launched: &mut Launched, folders: &[PathBuf]) {
+        if !folders.is_empty() {
+            self.get(launched.tool)
+                .add_repo_git_folders(&mut launched.plan, folders);
+        }
+    }
 }
 
 /// A launch ready to spawn, with what the session stores (ADP-04): the tool, its id (empty until a tool that
@@ -1267,6 +1402,82 @@ mod test_support {
     use std::path::Path;
 
     use super::ToolContext;
+    use crate::repos::room::{Room, RoomRepo};
+
+    /// A room without a home in `dir` (`room/backend`, `room/frontend`), each repo with a `db` server in every tool's
+    /// own file; backend also has `stripe`, switched off in its settings, frontend `docs`, reached at a URL (tuq 140).
+    pub fn two_repo_room(dir: &Path) -> Room {
+        let root = dir.join("room");
+        let write = |path: std::path::PathBuf, text: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let repos = ["backend", "frontend"]
+            .into_iter()
+            .map(|name| {
+                let folder = root.join(name);
+                let extra = if name == "backend" {
+                    (
+                        r#""stripe": {"command": "stripe", "args": ["mcp"]}"#,
+                        "[mcp_servers.stripe]\ncommand = \"stripe\"\n",
+                        r#""stripe": {"type": "local", "command": ["stripe", "mcp"]}"#,
+                    )
+                } else {
+                    (
+                        r#""docs": {"type": "http", "url": "https://docs.example/mcp"}"#,
+                        "[mcp_servers.docs]\nurl = \"https://docs.example/mcp\"\n",
+                        r#""docs": {"type": "remote", "url": "https://docs.example/mcp"}"#,
+                    )
+                };
+                write(
+                    folder.join(".mcp.json"),
+                    format!(
+                        r#"{{"mcpServers": {{"db": {{"command": "node", "args": ["tools/db-server.js", "{name}"], "env": {{"DB": "{name}"}}}}, {}}}}}"#,
+                        extra.0
+                    ),
+                );
+                write(
+                    folder.join(".codex").join("config.toml"),
+                    format!(
+                        "[mcp_servers.db]\ncommand = \"node\"\nargs = [\"tools/db-server.js\", \"{name}\"]\n{}",
+                        extra.1
+                    ),
+                );
+                write(
+                    folder.join("opencode.json"),
+                    format!(
+                        r#"{{"mcp": {{"db": {{"type": "local", "command": ["node", "tools/db-server.js", "{name}"]}}, {}}}}}"#,
+                        extra.2
+                    ),
+                );
+                let mut repo = crate::repos::Repo::unsaved("p", folder.display().to_string(), "main");
+                repo.id = format!("r-{name}");
+                repo.name = name.to_owned();
+                if name == "backend" {
+                    repo.mcp_off_json = r#"["stripe"]"#.to_owned();
+                }
+                RoomRepo {
+                    repo,
+                    worktree: folder,
+                    row: None,
+                }
+            })
+            .collect();
+        Room { root, repos }
+    }
+
+    /// [`two_repo_room`] with backend alone: a one-repo room, whose root is the repo.
+    pub fn one_repo_room(dir: &Path) -> Room {
+        let mut room = two_repo_room(dir);
+        room.repos.truncate(1);
+        room.root = room.repos[0].worktree.clone();
+        room
+    }
+
+    /// The servers `tool` gets in `room`, every repo trusted.
+    pub fn servers(tool: super::Tool, room: &Room) -> Vec<crate::repos::config::RepoServer> {
+        crate::repos::config::room_servers(tool, room, |_| true)
+    }
 
     /// A context whose PATH is `bin` only, with `home` as the home folder.
     pub fn context(bin: &Path, home: Option<&Path>) -> ToolContext {

@@ -354,6 +354,30 @@ pub enum Command {
         /// The tool's own event name (Claude Code: Notification, Stop, StopFailure or UserPromptSubmit)
         event: String,
     },
+    /// Internal: runs each repo's own hooks in a session started above the repos (`otaq hook-dispatch --tool claude
+    /// PreToolUse`, payload on stdin; `--repos` prints the session's repos for OpenCode's plugin)
+    #[command(hide = true)]
+    HookDispatch {
+        /// The agent tool whose hook this is (`claude`)
+        #[arg(long)]
+        tool: String,
+        /// Print the session's repos as JSON instead of running hooks
+        #[arg(long)]
+        repos: bool,
+        /// The tool's own event name (`PreToolUse`, Copilot's `preToolUse`)
+        event: Option<String>,
+    },
+    /// Internal: starts a command in a folder, as if started there (`otaq run-in <dir> -- <command> <args…>`): a repo's
+    /// MCP server in a session started above the repos (tuq 140). Its stdin, stdout and stderr are the command's, and
+    /// so is its exit code.
+    #[command(hide = true)]
+    RunIn {
+        /// The folder the command starts in
+        dir: PathBuf,
+        /// The command and its arguments, after `--`
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
     /// Internal: the status line agents run with (status-line JSON on stdin; runs your own status line)
     #[command(hide = true)]
     Statusline,
@@ -526,6 +550,9 @@ pub enum PrCommand {
     Opened {
         /// The PR's URL, e.g. https://github.com/acme/shop-web/pull/481
         url: String,
+        /// The repo the PR is in, when the ticket has several (`--repo backend`); report each repo's PR
+        #[arg(long, value_name = "NAME")]
+        repo: Option<String>,
     },
 }
 

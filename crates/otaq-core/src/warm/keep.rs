@@ -74,7 +74,7 @@ pub(crate) async fn keep(
 ) -> Option<Added> {
     let result = async {
         // Off: Done removes the worktree and its build with it, as before.
-        if !warm.enabled(&project.key).await.map_err(failed)? {
+        if !warm.enabled(project).await.map_err(failed)? {
             return Ok(None);
         }
         let collected = collect(board, project, worktree).await?;
@@ -109,7 +109,9 @@ pub(crate) async fn collect(
     project: &Project,
     worktree: &Path,
 ) -> Result<Collected, KeepError> {
-    let settings = board.project_settings(&project.key).await.map_err(failed)?;
+    let settings = super::store::repo_settings(board, project)
+        .await
+        .map_err(failed)?;
     let env_files: Vec<PathBuf> = settings
         .env_files
         .iter()
@@ -150,7 +152,10 @@ pub(crate) async fn collect(
         .trim()
         .to_owned();
     let base = git
-        .run(worktree, &["merge-base", "HEAD", &project.base_branch])
+        .run(
+            worktree,
+            &["merge-base", "HEAD", &project.one_repo().base_branch],
+        )
         .await
         .map_err(failed)?
         .trim()
