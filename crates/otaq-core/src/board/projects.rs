@@ -147,8 +147,9 @@ impl Board {
 
     /// The git repos inside a folder picked as a project's home (121), each with its detected base branch: Add project
     /// offers them as the project's repos. The folder needn't be a git repo itself when it holds some: it is then the
-    /// repos' shared folder (134); a folder with no git repo in it or inside it is refused as not a git repository.
-    /// Read only.
+    /// repos' shared folder (134); a folder with no git repo in it or inside it is refused as not a git repository, and
+    /// so is the user's home folder or a filesystem root that isn't one, without looking inside (134, refined
+    /// 2026-11-30). Read only.
     pub async fn repos_inside(&self, path: &str) -> Result<Vec<FoundRepo>, BoardError> {
         let (home, in_a_repo) = match self.repo_root(Path::new(path)).await {
             Ok(root) => (root, true),
@@ -156,7 +157,7 @@ impl Board {
                 code: Refusal::NotAGitRepo,
                 message,
             }) => match crate::paths::canonical(Path::new(path)) {
-                Ok(folder) if folder.is_dir() => (folder, false),
+                Ok(folder) if folder.is_dir() && !Self::too_wide(&folder) => (folder, false),
                 _ => return Err(BoardError::refused(Refusal::NotAGitRepo, message)),
             },
             Err(e) => return Err(e),
@@ -452,6 +453,12 @@ impl Board {
         crate::repos::home::set_no_home(&self.store, &project.id, false).await?;
         tracing::info!(key = %project.key, folder = %project.folder().display(), "project removed");
         Ok(())
+    }
+
+    /// The user's home folder or a filesystem root: never looked in for the repos' shared folder (134).
+    fn too_wide(folder: &Path) -> bool {
+        let home = std::env::home_dir().map(|h| crate::paths::canonical(&h).unwrap_or(h));
+        crate::repos::inside::too_wide(folder, home.as_deref())
     }
 
     async fn repo_root(&self, path: &Path) -> Result<PathBuf, BoardError> {

@@ -326,6 +326,19 @@ async fn a_home_offers_the_git_repos_inside_its_folder() {
         .await
         .is_err()
     );
+    // A filesystem root that isn't a git repo is refused as before, without being looked into (134, refined
+    // 2026-11-30).
+    let root = plain.ancestors().last().unwrap().display().to_string();
+    let refused = c
+        .request(Request::ProjectReposInside(PathParams {
+            path: root.clone(),
+        }))
+        .await
+        .unwrap_err();
+    let ClientError::Service(body) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(body.message, format!("{root} isn't a git repository"));
     s.stop().await;
 }
 
