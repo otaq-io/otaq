@@ -580,40 +580,55 @@ pub struct SaveParams {
     pub repo: Option<String>,
 }
 
-/// Where a save goes: the app's name and its repo's settings (`None`: the one-repo project's).
+/// Where a save goes: the app's name and its repo's settings (`None`: the one-repo project's). With several repos
+/// (143) only the app the dialog was opened on (`opened_on`) is an existing app, kept in its repo whatever the request
+/// says; the new-app form's app (`new_app`, the name it opened with) is always a new app in the repo the request names,
+/// under a name no repo of the project has for it (137), so picking a repo that has an app never overwrites that app
+/// (143 refined, 0.4 regression issue 7).
 fn save_target<'a>(
     reply: &'a otaq_core::protocol::ProjectSettingsReply,
     params: &SaveParams,
+    opened_on: Option<&str>,
+    new_app: Option<&str>,
 ) -> Result<(String, Option<&'a otaq_core::protocol::RepoSettingsReply>), RequestError> {
-    let Some((name, holder)) =
-        several_repo_target(reply, params.app.as_deref(), params.repo.as_deref())
-    else {
+    if reply.repos.len() < 2 {
         let name = params
             .app
             .clone()
             .or_else(|| reply.settings.only_app().map(|a| a.name.clone()))
             .unwrap_or_else(|| DEFAULT_APP.to_owned());
         return Ok((name, None));
-    };
-    // An existing app keeps its repo (143); a new one goes in the repo the request names, never a default one.
-    if let Some(holder) = holder {
-        return Ok((name, Some(holder)));
     }
+    if let Some(name) = opened_on
+        && let Some(holder) = repo_of_app(reply, Some(name))
+    {
+        return Ok((name.to_owned(), Some(holder)));
+    }
+    let base = new_app.or(opened_on).unwrap_or(DEFAULT_APP);
     let Some(id) = params.repo.as_deref() else {
         return Err(RequestError::plain(format!(
-            "pick the repo {name} belongs to: the project has several repos"
+            "pick the repo {base} belongs to: the project has several repos"
         )));
     };
-    match reply.repos.iter().find(|r| r.repo.id == id) {
-        Some(r) => Ok((name, Some(r))),
-        None => Err(RequestError::plain(format!(
+    let Some(repo) = reply.repos.iter().find(|r| r.repo.id == id) else {
+        return Err(RequestError::plain(format!(
             "the project has no repo {id}"
-        ))),
-    }
+        )));
+    };
+    // Another repo's app of that name is the service's to settle (two default apps are named after their repos, 137).
+    let name = if repo.settings.app(base).is_none() {
+        base.to_owned()
+    } else {
+        (2..)
+            .map(|n| format!("{base}{n}"))
+            .find(|n| reply.repos.iter().all(|r| r.settings.app(n).is_none()))
+            .expect("a free name")
+    };
+    Ok((name, Some(repo)))
 }
 
 pub async fn command_save(app: &App, params: SaveParams) -> Result<CommandView, RequestError> {
-    let (can, ticket) = {
+    let (can, ticket, opened_on, new_app) = {
         let mut models = app.run_commands.lock().unwrap_or_else(|e| e.into_inner());
         let model = models.get_mut(&params.project).ok_or_else(|| {
             RequestError::plain(format!("no run-command dialog for {}", params.project))
@@ -628,9 +643,15 @@ pub async fn command_save(app: &App, params: SaveParams) -> Result<CommandView, 
                 "pick the repo this app belongs to: the project has several repos".to_owned(),
             ));
         }
+        // The app the dialog was opened on, or the new app it sets up (143 refined).
+        let opened_on = (model.several_repos() && !model.asks_repo)
+            .then(|| model.app.clone())
+            .flatten();
         (
             model.can_save(&params.command),
             model.ticket.as_ref().map(|(k, _)| k.to_string()),
+            opened_on,
+            model.app.clone(),
         )
     };
     if !can {
@@ -638,7 +659,12 @@ pub async fn command_save(app: &App, params: SaveParams) -> Result<CommandView, 
     }
     let mut run_app = params.app.clone();
     let saved = match settings_reply(app, &params.project).await {
-        Ok(reply) => match save_target(&reply, &params) {
+        Ok(reply) => match save_target(
+            &reply,
+            &params,
+            opened_on.as_deref(),
+            new_app.as_deref(),
+        ) {
             Ok((name, in_repo)) => {
                 // With several repos the Run starts the app by name, in its repo's copy in the ticket's room (143).
                 if in_repo.is_some() {
@@ -1171,6 +1197,107 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(opened["view"]["title"], "What command runs frontend?");
+        h.service.stop_all().await;
+    }
+
+    /// 143 refined (0.4 regression issue 7, reviewed): the new-app form opened from frontend's page, its Repo choice
+    /// switched to backend (which has an app), saves a new app in backend under a name of its own; backend's app keeps
+    /// its command.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_app_saved_in_a_repo_with_an_app_never_overwrites_it() {
+        let h = Harness::new(None);
+        h.wait_for("connected", connected).await;
+        let repos = TempRepos::new();
+        let backend = repos.repo("backend", 1);
+        let frontend = repos.repo("frontend", 1);
+        let Reply::ProjectAdded { project, .. } = h
+            .app
+            .service
+            .send(Request::ProjectAdd(AddProject {
+                path: backend.display().to_string(),
+                key: Some("SHOP".into()),
+                base_branch: None,
+            }))
+            .await
+            .unwrap()
+        else {
+            panic!("no project");
+        };
+        h.app
+            .service
+            .send(Request::ProjectRepoAdd(otaq_core::protocol::RepoAddParams {
+                project: project.key.clone(),
+                path: frontend.display().to_string(),
+            }))
+            .await
+            .unwrap();
+        let key = project.key.clone();
+        let before = settings(&h, &key).await;
+        let id = |name: &str| {
+            before
+                .repos
+                .iter()
+                .find(|r| r.repo.name == name)
+                .map(|r| r.repo.id.clone())
+                .unwrap()
+        };
+        let (backend_id, frontend_id) = (id("backend"), id("frontend"));
+        let none: Vec<(String, String)> = Vec::new();
+        // Backend's one app.
+        table(
+            &h.app,
+            "run.command_open",
+            json!({ "project": key, "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        table(
+            &h.app,
+            "run.command_save",
+            json!({ "project": key, "command": "cargo run", "open_url": "", "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        table(&h.app, "run.command_cancel", json!({ "project": key }))
+            .await
+            .unwrap();
+
+        let opened = table(
+            &h.app,
+            "run.command_open",
+            json!({ "project": key, "repo": frontend_id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened["view"]["repo"]["value"], "frontend", "{opened}");
+        let picked = table(
+            &h.app,
+            "run.command_repo",
+            json!({ "project": key, "command": "pnpm dev", "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(picked["repo"]["value"], "backend");
+        table(
+            &h.app,
+            "run.command_save",
+            json!({ "project": key, "command": "pnpm dev", "open_url": "", "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            apps_by_repo(&settings(&h, &key).await),
+            [
+                (
+                    "backend".to_owned(),
+                    vec![
+                        ("app".to_owned(), "cargo run".to_owned()),
+                        ("app2".to_owned(), "pnpm dev".to_owned())
+                    ]
+                ),
+                ("frontend".to_owned(), none)
+            ]
+        );
         h.service.stop_all().await;
     }
 }
