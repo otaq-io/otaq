@@ -306,6 +306,8 @@ struct Inner {
     gate: OnceLock<LaunchGate>,
     /// One helper start or merge at a time per ticket: git's worktree and branch steps share the repository.
     working: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The merged or dropped helpers' rooms tried again in the background (0.4 regression issue 8).
+    room_retries: room::RoomRetries,
     /// The ticket's status follows a helper's passed-on question and its prompt (set by the service; unset, it
     /// doesn't).
     signals: OnceLock<crate::signals::Signals>,
@@ -333,6 +335,7 @@ impl Helpers {
                 seeder: OnceLock::new(),
                 gate: OnceLock::new(),
                 working: Mutex::new(HashMap::new()),
+                room_retries: room::RoomRetries::default(),
                 signals: OnceLock::new(),
             }),
         }
@@ -745,18 +748,16 @@ impl Helpers {
             // A merged or dropped piece's room is left over from its merge or drop (a folder Windows still held
             // then): it goes whole, whatever is left in it, and its branches with it.
             if matches!(helper.status, HelperStatus::Merged | HelperStatus::Dropped) {
-                room::remove_whole_room(&git, &self.inner.data, &room.room).await;
-                for in_repo in &room.repos {
-                    if let Err(e) = git
-                        .run(
-                            Path::new(&in_repo.repo.path),
-                            &["branch", "--quiet", "-D", &helper.branch],
-                        )
-                        .await
-                    {
-                        tracing::debug!(branch = helper.branch, error = %e, "a helper's branch wasn't deleted");
-                    }
-                }
+                self.remove_whole_room(
+                    &git,
+                    &room.room,
+                    room::RoomRemoval {
+                        helper: &helper.id,
+                        branch: Some(&helper.branch),
+                        force: true,
+                    },
+                )
+                .await;
                 continue;
             }
             // Its whole room (122), inside worktrees first. A worktree with uncommitted files stays, and so does every

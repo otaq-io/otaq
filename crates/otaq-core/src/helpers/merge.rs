@@ -282,7 +282,16 @@ impl Helpers {
         {
             tracing::warn!(helper = helper.id, error = %e, "can't end a merged helper's session");
         }
-        super::room::remove_whole_room(&git, &inner.data, &room.room).await;
+        self.remove_whole_room(
+            &git,
+            &room.room,
+            super::room::RoomRemoval {
+                helper: &helper.id,
+                branch: None,
+                force: false,
+            },
+        )
+        .await;
         let helper = self.piece(&ticket, piece).await?;
         self.record(&ticket, &helper, "merged", None).await?;
         let files_text = |count: usize| {

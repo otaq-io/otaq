@@ -8,8 +8,6 @@
 //!
 //! A dropped piece is never merged and can't start again. The agent in charge then takes it out of the Plan.
 
-use std::path::Path;
-
 use super::{HelperReply, HelperStatus, Helpers, dropped_already, store};
 use crate::board::questions::AnsweredVia;
 use crate::board::{BoardError, Refusal};
@@ -88,8 +86,8 @@ impl Helpers {
         {
             tracing::warn!(helper = helper.id, error = %e, "can't stop a dropped helper's session");
         }
-        // The whole room (122): every repo's worktree, inside ones first, and the room's folder (tried again later
-        // while it can't go yet), then each repo's branch.
+        // The whole room (122): every repo's worktree, inside ones first, and the room's folder, then each repo's
+        // branch (tried again later while they can't go yet).
         let project = board.project(ticket.key.project.as_str()).await?;
         let git = board.project_git(&project.key).await?;
         let room = match self.room_of(&ticket, &helper).await {
@@ -102,18 +100,16 @@ impl Helpers {
                 }
             }
         };
-        super::room::remove_whole_room(&git, &inner.data, &room).await;
-        for in_room in &room.repos {
-            if let Err(e) = git
-                .run(
-                    Path::new(&in_room.repo.path),
-                    &["branch", "--quiet", "-D", &helper.branch],
-                )
-                .await
-            {
-                tracing::warn!(branch = helper.branch, error = %e, "can't delete a dropped helper's branch");
-            }
-        }
+        self.remove_whole_room(
+            &git,
+            &room,
+            super::room::RoomRemoval {
+                helper: &helper.id,
+                branch: Some(&helper.branch),
+                force: true,
+            },
+        )
+        .await;
 
         let helper = self.piece(&ticket, piece).await?;
         self.record(&ticket, &helper, "dropped", Some(&reason))

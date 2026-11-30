@@ -572,8 +572,125 @@ async fn a_helper_room_that_cant_go_yet_is_removed_on_a_later_try() {
     while root.exists() && std::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    // The records are pruned right after the folder goes.
+    // A record git kept goes right after the folder.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     no_helper_room_left(&root, &repos);
+    w.stop().await;
+}
+
+/// Waits up to 10 s for `done`.
+async fn eventually(mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// A user's own worktree of `repo` whose folder they deleted: git keeps its record until the user prunes it. The list
+/// of `repo`'s worktrees then.
+fn users_gone_worktree(w: &TestService, repo: &Path) -> String {
+    let mine = w.repos.root().join("mine");
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "mine",
+            &mine.display().to_string(),
+        ],
+    );
+    std::fs::remove_dir_all(&mine).unwrap();
+    git(repo, &["worktree", "list", "--porcelain"])
+}
+
+/// Removing a helper's room touches no other worktree record of the user's repo (0.4 regression issue 8, reviewed):
+/// one of the user's own whose folder is gone stays listed, as git keeps it until the user prunes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_room_going_leaves_the_users_own_worktree_records() {
+    let w = TestService::start_with(sh_launch).await;
+    let (repos, caller) = home_with_two_repos(&w).await;
+    let before = users_gone_worktree(&w, &repos[1]);
+    let helper = start(&w, &caller, 1, "Tests line in backend").await;
+    let root = PathBuf::from(&helper.worktree);
+    commit(&root.join("backend"), "AGENTS.md", "Tests\n");
+    w.helpers.merge(&caller, "SHOP-1", 1).await.unwrap();
+    assert!(!root.exists());
+    assert!(before.contains("branch refs/heads/mine"), "{before}");
+    let after = git(&repos[1], &["worktree", "list", "--porcelain"]);
+    assert!(after.contains("branch refs/heads/mine"), "{after}");
+    w.stop().await;
+}
+
+/// A dropped piece's branch that a worktree record still held while its room couldn't go (here a locked worktree in a
+/// room whose root can't be written) is deleted on the later try that removes the room (0.4 regression issue 8,
+/// reviewed).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_pieces_branch_held_by_its_room_goes_with_the_room() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let w = TestService::start_with(sh_launch).await;
+    let (repos, caller) = home_with_two_repos(&w).await;
+    let helper = start(&w, &caller, 1, "Not needed").await;
+    let root = PathBuf::from(&helper.worktree);
+    let front = root.join("frontend");
+    commit(&front, "x.md", "x\n");
+    git(
+        &repos[2],
+        &["worktree", "lock", &front.display().to_string()],
+    );
+    let held = |mode: u32| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    held(0o555);
+    w.helpers
+        .drop_piece(&caller, "SHOP-1", 1, "Not needed after all.")
+        .await
+        .unwrap();
+    assert!(root.exists(), "the room couldn't go yet");
+    assert!(
+        has_branch(&repos[2], &helper.branch),
+        "the locked worktree still holds frontend's branch"
+    );
+    assert!(!has_branch(&repos[1], &helper.branch));
+    held(0o755);
+    eventually(|| !root.exists() && !has_branch(&repos[2], &helper.branch)).await;
+    assert!(
+        !has_branch(&repos[2], &helper.branch),
+        "the branch goes with the room"
+    );
+    no_helper_room_left(&root, &repos);
+    w.stop().await;
+}
+
+/// The later tries stop once the helper no longer has that room (0.4 regression issue 8, reviewed): its folder is then
+/// left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_room_isnt_tried_again_once_its_helper_moved_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let w = TestService::start_with(sh_launch).await;
+    let (_repos, caller) = home_with_two_repos(&w).await;
+    let helper = start(&w, &caller, 1, "Tests line in backend").await;
+    let root = PathBuf::from(&helper.worktree);
+    commit(&root.join("backend"), "AGENTS.md", "Tests\n");
+    let held = |mode: u32| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    held(0o555);
+    w.helpers.merge(&caller, "SHOP-1", 1).await.unwrap();
+    assert!(root.exists(), "the room couldn't go yet");
+    sqlx::query("UPDATE helpers SET worktree = ? WHERE id = ?")
+        .bind("/elsewhere")
+        .bind(&helper.id)
+        .execute(w.board.store().pool())
+        .await
+        .unwrap();
+    held(0o755);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert!(root.exists(), "no longer tried");
     w.stop().await;
 }
