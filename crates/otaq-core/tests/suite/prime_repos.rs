@@ -332,20 +332,33 @@ async fn a_stage_naming_a_repos_skill_is_given_its_file_in_every_tool() {
 
 /// 135 (refined, 0.4 regression issue 6): `skills.list` for a several-repo project, which Pick a skill… shows, lists
 /// each repo's skills by `<repo>:<skill>`, read in the user's checkout of that repo (no ticket is open), the
-/// project's repos in order: two repos' `run-tests` are two skills. A one-repo project's list has none.
+/// project's repos in order: two repos' `run-tests` are two skills. The repo whose skills are the project's own (here
+/// the first, with no home) has no group, nor has a repo named `otaq` or `tuq` (refined 2026-11-30). A one-repo
+/// project's list has none.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_flow_editors_skills_list_each_repos_skills_by_repo() {
     let w = TestService::start().await;
     let web = w.repos.repo("shop-web", 1);
     let backend = w.repos.repo("backend", 1);
+    let frontend = w.repos.repo("frontend", 1);
+    let otaq = w.repos.repo("otaq", 1);
+    let tuq = w.repos.repo("tuq", 1);
     skill(
         &backend,
         ".claude/skills",
         "run-tests",
         "Runs the API's tests.",
     );
-    skill(&web, ".agents/skills", "run-tests", "Runs the UI's tests.");
-    project(&w, &web, &[&backend], None).await;
+    skill(
+        &frontend,
+        ".agents/skills",
+        "run-tests",
+        "Runs the UI's tests.",
+    );
+    skill(&web, ".claude/skills", "deploy", "Deploys the shop.");
+    skill(&otaq, ".claude/skills", "lint", "Lints.");
+    skill(&tuq, ".claude/skills", "lint", "Lints.");
+    project(&w, &web, &[&backend, &frontend, &otaq, &tuq], None).await;
     let skills = w.board.found_skills("SHOP").await.unwrap();
     type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [Tool]);
     let repos: Vec<Row> = skills
@@ -364,15 +377,15 @@ async fn the_flow_editors_skills_list_each_repos_skills_by_repo() {
         repos,
         [
             (
-                "shop-web:run-tests",
-                Some("shop-web"),
-                Some("Runs the UI's tests."),
-                Tool::ALL
-            ),
-            (
                 "backend:run-tests",
                 Some("backend"),
                 Some("Runs the API's tests."),
+                Tool::ALL
+            ),
+            (
+                "frontend:run-tests",
+                Some("frontend"),
+                Some("Runs the UI's tests."),
                 Tool::ALL
             ),
         ]
@@ -398,6 +411,31 @@ async fn the_flow_editors_skills_list_each_repos_skills_by_repo() {
     project(&w, &web, &[], None).await;
     let skills = w.board.found_skills("SHOP").await.unwrap();
     assert!(skills.iter().all(|s| s.repo.is_none()));
+    w.stop().await;
+}
+
+/// 135 (refined 2026-11-30): with a home, the home's skills are the project's own and get no `<repo>:` group; the
+/// repos inside it do.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_homes_skills_get_no_repo_group() {
+    let w = TestService::start().await;
+    let backend = w.repos.repo("backend", 1);
+    let home = w.repos.repo("product", 1);
+    skill(&home, ".claude/skills", "release", "Releases.");
+    skill(
+        &backend,
+        ".claude/skills",
+        "run-tests",
+        "Runs the API's tests.",
+    );
+    project(&w, &backend, &[&home], Some("product")).await;
+    let skills = w.board.found_skills("SHOP").await.unwrap();
+    let groups: Vec<&str> = skills
+        .iter()
+        .filter(|s| s.repo.is_some())
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(groups, ["backend:run-tests"]);
     w.stop().await;
 }
 

@@ -62,7 +62,8 @@ impl Board {
     /// Every skill the user already has for `project` plus Otaq's own, read only, each with the tools that have it
     /// for the project's tickets ([`found::list_in`]): its project skills count when committed at the project's base.
     /// In a several-repo project, each repo's skills follow, by `<repo>:<skill>` and read in the user's checkout of
-    /// that repo (tuq 135: Pick a skill… lists them by repo); a one-repo project has none.
+    /// that repo (tuq 135: Pick a skill… lists them by repo), but the project's own skills' repo's and a repo named
+    /// `otaq` or `tuq`; a one-repo project has none.
     pub async fn found_skills(&self, project: &str) -> Result<Vec<FoundSkill>, BoardError> {
         let mut skills = self.found_skills_for(project, None).await?;
         let Ok(found) = self.project(project).await else {
@@ -70,7 +71,21 @@ impl Board {
         };
         if let Some(section) = self.checkout_repos(&found).await {
             let start = crate::repos::room::project_agent_folder(&found);
+            // The repo whose skills already show as the project's own (the home, or with no home the repo
+            // `skill_folders` reads) gets no group, nor does a repo named as Otaq's or tuq's namespace, which a
+            // `<repo>:` skill never names (135, refined 2026-11-30).
+            let plain = found
+                .repos
+                .iter()
+                .find(|r| Path::new(&r.path) == start)
+                .map(|r| r.name.as_str());
             for repo in section.repos {
+                if Some(repo.name.as_str()) == plain
+                    || repo.name == crate::skills::OTAQ_NAMESPACE
+                    || repo.name == crate::skills::TUQ_NAMESPACE
+                {
+                    continue;
+                }
                 skills.extend(repo.skills.into_iter().map(|skill| {
                     let name = format!("{}:{}", repo.name, skill.name);
                     repo_skill_found(&name, &repo.name, skill, &start)
