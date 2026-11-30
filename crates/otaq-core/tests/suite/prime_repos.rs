@@ -330,6 +330,77 @@ async fn a_stage_naming_a_repos_skill_is_given_its_file_in_every_tool() {
     w.stop().await;
 }
 
+/// 135 (refined, 0.4 regression issue 6): `skills.list` for a several-repo project, which Pick a skill… shows, lists
+/// each repo's skills by `<repo>:<skill>`, read in the user's checkout of that repo (no ticket is open), the
+/// project's repos in order: two repos' `run-tests` are two skills. A one-repo project's list has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_flow_editors_skills_list_each_repos_skills_by_repo() {
+    let w = TestService::start().await;
+    let web = w.repos.repo("shop-web", 1);
+    let backend = w.repos.repo("backend", 1);
+    skill(
+        &backend,
+        ".claude/skills",
+        "run-tests",
+        "Runs the API's tests.",
+    );
+    skill(&web, ".agents/skills", "run-tests", "Runs the UI's tests.");
+    project(&w, &web, &[&backend], None).await;
+    let skills = w.board.found_skills("SHOP").await.unwrap();
+    type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [Tool]);
+    let repos: Vec<Row> = skills
+        .iter()
+        .filter(|s| s.repo.is_some())
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.repo.as_deref(),
+                s.description.as_deref(),
+                s.tools.as_slice(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        repos,
+        [
+            (
+                "shop-web:run-tests",
+                Some("shop-web"),
+                Some("Runs the UI's tests."),
+                Tool::ALL
+            ),
+            (
+                "backend:run-tests",
+                Some("backend"),
+                Some("Runs the API's tests."),
+                Tool::ALL
+            ),
+        ]
+    );
+    // Read where it is, in the user's checkout: nothing is copied.
+    let place = &skills
+        .iter()
+        .find(|s| s.name == "backend:run-tests")
+        .unwrap()
+        .places[0];
+    assert_eq!(
+        place.path.canonicalize().unwrap(),
+        backend
+            .join(".claude/skills/run-tests")
+            .canonicalize()
+            .unwrap()
+    );
+    w.stop().await;
+
+    let w = TestService::start().await;
+    let web = w.repos.repo("shop-web", 1);
+    skill(&web, ".claude/skills", "run-tests", "Runs the tests.");
+    project(&w, &web, &[], None).await;
+    let skills = w.board.found_skills("SHOP").await.unwrap();
+    assert!(skills.iter().all(|s| s.repo.is_none()));
+    w.stop().await;
+}
+
 /// A one-repo ticket gets no Repos section; a stage naming its repo's skill still gets the file.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_one_repo_ticket_has_no_repos_section() {

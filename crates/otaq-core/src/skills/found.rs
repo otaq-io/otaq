@@ -218,6 +218,10 @@ pub struct FoundSkill {
     /// byte order mark ([`Tool::reads_skill_with_bom`]), in [`Tool::ALL`]'s order: none of [`Self::tools`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Tool>,
+    /// The repo whose skill it is, in a several-repo project (tuq 135): named `<repo>:<skill>` (`backend:run-tests`)
+    /// and read in that repo's own folder, never copied. `None` for any other skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 impl FoundSkill {
@@ -463,6 +467,7 @@ pub fn list_in(homes: &Homes, project: &ProjectFolders) -> Vec<FoundSkill> {
                 places: Vec::new(),
                 tools: Vec::new(),
                 skipped: Vec::new(),
+                repo: None,
             });
             if skill.description.is_none() {
                 skill.description = read.description;
@@ -543,6 +548,7 @@ fn shipped_skills() -> Vec<FoundSkill> {
             places: Vec::new(),
             tools: Tool::ALL.to_vec(),
             skipped: Vec::new(),
+            repo: None,
         })
         .collect()
 }
@@ -572,6 +578,7 @@ fn tuq_skills(homes: &Homes) -> Vec<FoundSkill> {
             places: Vec::new(),
             tools: Tool::ALL.to_vec(),
             skipped: Vec::new(),
+            repo: None,
         })
         .collect()
 }
