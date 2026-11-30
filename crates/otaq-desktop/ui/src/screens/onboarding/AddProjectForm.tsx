@@ -198,7 +198,8 @@ function FlowChoice({
 }
 
 /** A folder with git repos inside (121; frame D5-A3): "<folder> is the home", and while it is on the repos found
- * inside it, ticked; an unticked one is left out. */
+ * inside it, ticked; an unticked one is left out. The repos' shared folder that isn't a git repo (134) has no box to
+ * tick: its repos are listed at once. */
 function HomeChoice({
   home,
   onHome,
@@ -210,7 +211,7 @@ function HomeChoice({
 }) {
   return (
     <fieldset className="add-project-home">
-      <Checkbox checked={home.on} label={home.label} onChange={onHome} />
+      {home.toggle && <Checkbox checked={home.on} label={home.label} onChange={onHome} />}
       <span className="add-project-detected-note">{home.note}</span>
       {home.on && (
         <div className="add-project-home-found">

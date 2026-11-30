@@ -538,6 +538,9 @@ pub struct AddProjectPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(rename = "AddProjectHome")]
 pub struct HomeChoice {
+    /// The "is the home" box shows. Not for the repos' shared folder that isn't a git repo (134): its repos are the
+    /// project's, listed ticked, and the guide offers making the folder the home after adding.
+    pub toggle: bool,
     /// "shop is the home".
     pub label: String,
     /// "Its own files are the shared ones; the repos inside it are offered."
@@ -697,7 +700,8 @@ pub fn add_project(
             label: "Name".to_owned(),
             value: p.name.clone(),
         }),
-        base: probe.map(|p| BaseField {
+        // The repos of a shared folder show their own base branches (137).
+        base: probe.filter(|_| !model.shared).map(|p| BaseField {
             icon: IconName::GitBranch,
             label: "Base branch".to_owned(),
             value: model.base_branch.clone(),
@@ -707,7 +711,12 @@ pub fn add_project(
         }),
         key: probe.map(|_| KeyField {
             label: "Ticket key".to_owned(),
-            note: "prefilled from the repo name".to_owned(),
+            note: if model.shared {
+                "prefilled from the folder name"
+            } else {
+                "prefilled from the repo name"
+            }
+            .to_owned(),
             value: model.key.clone(),
             placeholder: "KEY".to_owned(),
             hint: key_error.is_none().then(|| model.key_hint()),
@@ -725,8 +734,46 @@ pub fn add_project(
         trust_error: Some(model.trust_errors().join(" ")).filter(|e| !e.is_empty()),
         continue_label: "Continue".to_owned(),
         flow: None,
-        home: probe.and_then(|p| home_choice(model, &p.name)),
+        home: if model.shared {
+            shared_repos(model)
+        } else {
+            probe.and_then(|p| home_choice(model, &p.name))
+        },
     }
+}
+
+/// The repos of a shared folder that isn't a git repo (134, refined 2026-11-30): the project's, ticked, with no home
+/// to mark.
+fn shared_repos(model: &AddProjectModel) -> Option<HomeChoice> {
+    let name = otaq_core::repos::folder_name(model.folder.as_deref().unwrap_or_default());
+    Some(HomeChoice {
+        toggle: false,
+        label: String::new(),
+        note: format!(
+            "{name} isn\u{2019}t a git repo: the repos inside it are the project\u{2019}s. With several, {} can make \
+             {name} their home next.",
+            naming::PRODUCT_NAME
+        ),
+        on: true,
+        found_title: format!("Found inside {name}"),
+        found: found_rows(model),
+        foot: "Untick a repo to leave it out. Folders that aren\u{2019}t git repos aren\u{2019}t offered.".to_owned(),
+    })
+}
+
+/// The found repos as the form lists them, ticked unless left out.
+fn found_rows(model: &AddProjectModel) -> Vec<FoundRow> {
+    model
+        .found
+        .iter()
+        .map(|f| FoundRow {
+            path: f.path.clone(),
+            name: f.name.clone(),
+            folder: tilde(&f.path),
+            base_branch: f.base_branch.clone(),
+            ticked: !model.left_out.contains(&f.path),
+        })
+        .collect()
 }
 
 /// The home choice, for a folder with git repos inside it (121).
@@ -735,22 +782,13 @@ fn home_choice(model: &AddProjectModel, name: &str) -> Option<HomeChoice> {
         return None;
     }
     Some(HomeChoice {
+        toggle: true,
         label: format!("{name} is the home"),
         note: "Its own files are the shared ones; the repos inside it are offered.".to_owned(),
         on: model.home,
         found_title: format!("Found inside {name}"),
         found: if model.home {
-            model
-                .found
-                .iter()
-                .map(|f| FoundRow {
-                    path: f.path.clone(),
-                    name: f.name.clone(),
-                    folder: tilde(&f.path),
-                    base_branch: f.base_branch.clone(),
-                    ticked: !model.left_out.contains(&f.path),
-                })
-                .collect()
+            found_rows(model)
         } else {
             Vec::new()
         },
@@ -1306,6 +1344,75 @@ mod tests {
         );
         let more: Vec<&str> = m.more_repos().iter().map(|f| f.name.as_str()).collect();
         assert_eq!(more, ["backend"]);
+    }
+
+    /// 134 refined (0.4 regression issue 2): the repos' shared folder that isn't a git repo is taken. Its repos are the
+    /// project's, listed ticked with no home box, the first ticked one added as its first repo and the rest after it;
+    /// the project is named after the folder. A folder with no repo in it stays refused.
+    #[test]
+    fn the_repos_shared_folder_lists_its_repos() {
+        let refused = || {
+            Err((
+                Some("not_a_git_repo".to_owned()),
+                "/code/product isn't a git repository".to_owned(),
+            ))
+        };
+        let mut m = AddProjectModel::default();
+        m.pick("/code/product".into());
+        m.probed(refused(), &[], &fixtures::base());
+        // No repo inside: refused as today.
+        m.found_shared(Vec::new(), Vec::new());
+        let page = add_project(&m, &[], false);
+        assert_eq!(page.error.unwrap().title, "Not a git repository");
+        assert!(!page.can_add && page.home.is_none());
+
+        let found = |name: &str, base: &str| otaq_core::board::projects::FoundRepo {
+            path: format!("/code/product/{name}"),
+            name: name.into(),
+            base_branch: base.into(),
+        };
+        let both = vec![found("backend", "main"), found("frontend", "develop")];
+        m.pick("/code/product".into());
+        m.probed(refused(), &[], &fixtures::base());
+        m.found_shared(both.clone(), Vec::new());
+        assert_eq!(m.first_shared().unwrap().name, "backend");
+        m.probed(
+            Ok(FolderProbe {
+                repo_path: "/code/product/backend".into(),
+                name: "backend".into(),
+                suggested_key: "BACK".into(),
+                ..probe()
+            }),
+            &[],
+            &fixtures::base(),
+        );
+        m.set_home(true, Vec::new());
+        assert!(!m.home, "no home to mark: the guide offers making one");
+        let page = add_project(&m, &[], false);
+        assert_eq!(page.error, None);
+        assert!(page.can_add);
+        assert_eq!(page.name.unwrap().value, "product");
+        assert_eq!(page.key.unwrap().value, "PROD");
+        assert_eq!(page.repo_path.as_deref(), Some("/code/product/backend"));
+        assert!(page.base.is_none(), "each repo shows its own base branch");
+        let home = page.home.expect("the shared folder's repos");
+        assert!(!home.toggle && home.on);
+        assert_eq!(home.found_title, "Found inside product");
+        let rows: Vec<(&str, bool)> = home
+            .found
+            .iter()
+            .map(|f| (f.name.as_str(), f.ticked))
+            .collect();
+        assert_eq!(rows, [("backend", true), ("frontend", true)]);
+        let more: Vec<&str> = m.more_repos().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(more, ["frontend"]);
+
+        // backend unticked: frontend is the first repo, nothing more.
+        m.pick("/code/product".into());
+        m.probed(refused(), &[], &fixtures::base());
+        m.found_shared(both, vec!["/code/product/backend".into()]);
+        assert_eq!(m.first_shared().unwrap().name, "frontend");
+        assert!(m.more_repos().is_empty());
     }
 
     #[test]

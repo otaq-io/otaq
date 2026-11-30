@@ -297,7 +297,27 @@ async fn a_home_offers_the_git_repos_inside_its_folder() {
         .map(|f| (f.name.as_str(), f.base_branch.as_str()))
         .collect();
     assert_eq!(found, [("backend", "develop"), ("frontend", "develop")]);
-    // A folder that isn't a git repo can't be a home.
+    // The repos' shared folder needn't be a git repo itself (134, refined 2026-11-30): its repos are found.
+    let product = s.repos.plain_folder("product");
+    for inside in ["backend", "frontend"] {
+        let repo = product.join(inside);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "--quiet", "-b", "main"]);
+        commit(&repo, "README.md", "hi\n");
+    }
+    let shared = match c
+        .request(Request::ProjectReposInside(PathParams {
+            path: product.display().to_string(),
+        }))
+        .await
+        .unwrap()
+    {
+        Reply::FoundRepos(found) => found,
+        other => panic!("{other:?}"),
+    };
+    let shared: Vec<&str> = shared.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(shared, ["backend", "frontend"]);
+    // A folder with no git repo in it or inside it is refused as not a git repository.
     let plain = s.repos.plain_folder("plain");
     assert!(
         c.request(Request::ProjectReposInside(PathParams {

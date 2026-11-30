@@ -53,6 +53,10 @@ pub struct AddProjectModel {
     pub home: bool,
     /// The found repos the user unticked, by path.
     pub left_out: Vec<String>,
+    /// The picked folder isn't a git repo but holds the repos found (134, refined 2026-11-30): it is the repos' shared
+    /// folder. The ticked ones are the project's, the first of them added as its first repo, and the project is named
+    /// after the folder; with several, the guide then offers Otaq making the folder the home.
+    pub shared: bool,
 }
 
 impl AddProjectModel {
@@ -64,6 +68,7 @@ impl AddProjectModel {
         self.probing = true;
         self.found.clear();
         self.home = false;
+        self.shared = false;
     }
 
     /// The probe's answer: the detected values, or the refusal (code and message) for the folder.
@@ -75,7 +80,15 @@ impl AddProjectModel {
     ) {
         self.probing = false;
         match result {
-            Ok(probe) => {
+            Ok(mut probe) => {
+                if self.shared {
+                    // The project is the shared folder's ("product"), not its first repo's (134).
+                    probe.name =
+                        otaq_core::repos::folder_name(self.folder.as_deref().unwrap_or_default());
+                    let taken: Vec<String> = projects.iter().map(|p| p.key.clone()).collect();
+                    probe.suggested_key =
+                        otaq_core::board::projects::suggest_key(&probe.name, &taken);
+                }
                 if !self.key_edited {
                     self.key = probe.suggested_key.clone();
                 }
@@ -100,21 +113,44 @@ impl AddProjectModel {
         self.found = found;
     }
 
-    /// The user's home choice: the picked folder is the home, with these found repos unticked.
+    /// The picked folder isn't a git repo (the probe refused it) but holds these git repos (134): the refusal goes,
+    /// and the repos are the project's, these unticked. [`Self::first_shared`] is then probed as the project's first
+    /// repo; none found leaves the refusal.
+    pub fn found_shared(&mut self, found: Vec<FoundRepo>, left_out: Vec<String>) {
+        if found.is_empty() {
+            return;
+        }
+        self.found = found;
+        self.left_out = left_out;
+        self.shared = true;
+        self.folder_error = None;
+    }
+
+    /// The shared folder's first ticked repo: the project is added with it (134).
+    pub fn first_shared(&self) -> Option<&FoundRepo> {
+        if !self.shared {
+            return None;
+        }
+        self.found.iter().find(|f| !self.left_out.contains(&f.path))
+    }
+
+    /// The user's home choice: the picked folder is the home, with these found repos unticked. A shared folder that
+    /// isn't a git repo can't be marked: the guide offers making it the home (134).
     pub fn set_home(&mut self, home: bool, left_out: Vec<String>) {
-        self.home = home && !self.found.is_empty();
+        self.home = home && !self.found.is_empty() && !self.shared;
         self.left_out = left_out;
     }
 
-    /// The repos added with the project besides the picked folder: those found inside the home, ticked. None
-    /// without a home.
+    /// The repos added with the project besides the picked folder: those found inside the home, ticked; for the
+    /// repos' shared folder, the ticked ones after the first (134). None without a home or a shared folder.
     pub fn more_repos(&self) -> Vec<&FoundRepo> {
-        if !self.home {
+        if !self.home && !self.shared {
             return Vec::new();
         }
+        let first = self.first_shared().map(|f| f.path.as_str());
         self.found
             .iter()
-            .filter(|f| !self.left_out.contains(&f.path))
+            .filter(|f| !self.left_out.contains(&f.path) && Some(f.path.as_str()) != first)
             .collect()
     }
 
