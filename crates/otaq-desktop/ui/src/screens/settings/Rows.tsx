@@ -41,14 +41,25 @@ function TextControl({ field, control }: { field: string; control: Of<"text"> })
   const { edit } = useSettings();
   const [draft, setDraft] = useState(control.value);
   const [base, setBase] = useState(control.value);
+  // The last value saved from here: when the service kept the old value and sent a problem, the problem is that
+  // value's refusal (a taken app name, tuq 137).
+  const [sent, setSent] = useState<string | null>(null);
   // A fresh value from the service (another window, a reload) replaces the draft.
   if (base !== control.value) {
     setBase(control.value);
     setDraft(control.value);
+    setSent(null);
   }
   const save = () => {
-    if (draft !== control.value) edit(field, draft);
+    if (draft !== control.value) {
+      setSent(draft);
+      edit(field, draft);
+    }
   };
+  // A refusal shows only while the refused value is in the field: it clears as the user types another (0.4
+  // regression issue 3). A problem of the saved value stays, as before.
+  const refusal = control.problem !== null && sent !== null && sent !== control.value;
+  const problem = refusal && draft !== sent ? null : control.problem;
   const onKeyDown = (e: KeyboardEvent) => {
     const submit = control.multiline ? e.key === "Enter" && (e.metaKey || e.ctrlKey) : e.key === "Enter";
     if (submit) {
@@ -63,12 +74,12 @@ function TextControl({ field, control }: { field: string; control: Of<"text"> })
     onBlur: save,
     placeholder: control.placeholder,
     mono: control.mono,
-    invalid: control.problem !== null,
+    invalid: problem !== null,
   };
   return (
     <div className="settings-field" onKeyDown={onKeyDown} role="presentation">
       {control.multiline ? <TextArea {...common} rows={3} /> : <TextInput {...common} />}
-      {control.problem !== null && <span className="settings-problem">{control.problem}</span>}
+      {problem !== null && <span className="settings-problem">{problem}</span>}
     </div>
   );
 }
