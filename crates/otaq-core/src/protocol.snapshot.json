@@ -3858,6 +3858,10 @@
         "places": {
           "ty": "Vec<SkillPlace>"
         },
+        "repo": {
+          "ty": "Option<String>",
+          "omittable": true
+        },
         "skipped": {
           "ty": "Vec<crate::agent_tools::Tool>",
           "omittable": true

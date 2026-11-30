@@ -25,6 +25,7 @@ use crate::tools::Os;
 /// read its file ([`crate::skills::in_repos::follow_prompt`]); its place is its folder in the repo.
 fn repo_skill_found(
     name: &str,
+    repo: &str,
     skill: crate::skills::in_repos::RepoSkill,
     start: &Path,
 ) -> FoundSkill {
@@ -48,6 +49,7 @@ fn repo_skill_found(
         }],
         tools: Tool::ALL.to_vec(),
         skipped: Vec::new(),
+        repo: Some(repo.to_owned()),
     }
 }
 
@@ -59,8 +61,23 @@ const TUQ_MISSING: &str = "tuq_missing";
 impl Board {
     /// Every skill the user already has for `project` plus Otaq's own, read only, each with the tools that have it
     /// for the project's tickets ([`found::list_in`]): its project skills count when committed at the project's base.
+    /// In a several-repo project, each repo's skills follow, by `<repo>:<skill>` and read in the user's checkout of
+    /// that repo (tuq 135: Pick a skill… lists them by repo); a one-repo project has none.
     pub async fn found_skills(&self, project: &str) -> Result<Vec<FoundSkill>, BoardError> {
-        self.found_skills_for(project, None).await
+        let mut skills = self.found_skills_for(project, None).await?;
+        let Ok(found) = self.project(project).await else {
+            return Ok(skills);
+        };
+        if let Some(section) = self.checkout_repos(&found).await {
+            let start = crate::repos::room::project_agent_folder(&found);
+            for repo in section.repos {
+                skills.extend(repo.skills.into_iter().map(|skill| {
+                    let name = format!("{}:{}", repo.name, skill.name);
+                    repo_skill_found(&name, &repo.name, skill, &start)
+                }));
+            }
+        }
+        Ok(skills)
     }
 
     /// Every skill the user already has plus Otaq's own, each with the tools that have it for `ticket` (a key) of
@@ -101,8 +118,8 @@ impl Board {
         name: &str,
     ) -> Option<FoundSkill> {
         // A repo's skill named `<repo>:<skill>` (tuq 135): every tool has it, by reading its file where it is.
-        if let Some((_, skill, start)) = self.repo_skill(project, ticket, name).await {
-            return Some(repo_skill_found(name, skill, &start));
+        if let Some((repo, skill, start)) = self.repo_skill(project, ticket, name).await {
+            return Some(repo_skill_found(name, &repo, skill, &start));
         }
         let (homes, folders) = match self.skill_folders(project, ticket).await {
             Ok(found) => found,
