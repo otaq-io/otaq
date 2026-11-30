@@ -1,7 +1,7 @@
 # 132 · Otaq doesn't suggest or make a home; the user brings one
 
 - **Date:** 2026-11-27
-- **Status:** Partly superseded by 134
+- **Status:** Partly superseded by 134, 144
 - **Related:** 121
 
 ## Summary

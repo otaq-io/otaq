@@ -1,7 +1,7 @@
 # 134 · Otaq guides the setup of a project with several repos, and can make its home
 
 - **Date:** 2026-11-27
-- **Status:** Accepted
+- **Status:** Partly superseded by 144
 - **Related:** 121, 132, 133
 
 ## Summary

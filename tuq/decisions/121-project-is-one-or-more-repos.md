@@ -1,7 +1,7 @@
 # 121 · A project is one or more git repos, one of them optionally a home
 
 - **Date:** 2026-11-27
-- **Status:** Partly superseded by 135, 139, 140
+- **Status:** Partly superseded by 135, 139, 140, 144
 - **Related:** 047, 135, 139, 140
 
 ## Summary
