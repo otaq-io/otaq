@@ -226,6 +226,13 @@ pub fn runnable(run: Option<&RunInfo>) -> bool {
     run.is_some_and(|r| !r.command.trim().is_empty() || r.state.is_live())
 }
 
+/// Whether Run shows for the ticket (Overview's Run and the switch's Run): [`runnable`]; with several repos also a
+/// started ticket whose project has no run command yet, so Run opens the new app's form with its Repo choice (tuq
+/// 143 refined, 0.4 regression issue 7). A one-repo ticket's Run shows only once there is a command, as before.
+pub fn shows_run(ticket: &Ticket, run: Option<&RunInfo>) -> bool {
+    runnable(run) || (run.is_some() && super::ticket_repos::several(ticket))
+}
+
 /// The switch (SHT-04): Agent, the check's agent once a check ran, Run (once the ticket can be run), Shell, each with
 /// its dot.
 pub fn parts(f: &Facts) -> Vec<PartView> {
@@ -266,7 +273,7 @@ pub fn parts(f: &Facts) -> Vec<PartView> {
     }]
     .into_iter()
     .chain(check)
-    .chain(runnable(f.run).then(|| PartView {
+    .chain(shows_run(f.ticket, f.run).then(|| PartView {
         content: Content::Run,
         label: "Run".to_owned(),
         dot: run_dot(f.run),
@@ -767,5 +774,44 @@ mod tests {
             typing.unfocused,
             "Click to type to Spec writer \u{b7} DEMO-15"
         );
+    }
+
+    /// tuq 143 refined (0.4 regression issue 7): with several repos a started ticket has Run before the project has
+    /// any run command, so Run opens the new app's form; a one-repo ticket's Run waits for a command, as before.
+    #[test]
+    fn with_several_repos_run_shows_before_there_is_a_command() {
+        let none_yet = RunInfo {
+            command: String::new(),
+            session: None,
+            started_at: None,
+            ..run(RunState::NotStarted)
+        };
+        let has_run = |t: &Ticket, run: Option<&RunInfo>| {
+            parts(&Facts {
+                ticket: t,
+                sessions: &[],
+                checks: &[],
+                run,
+            })
+            .iter()
+            .any(|p| p.content == Content::Run)
+        };
+        let one = ticket("SHOP-22", "Fix flaky login redirect", Status::Working);
+        assert!(!shows_run(&one, Some(&none_yet)));
+        assert!(
+            !has_run(&one, Some(&none_yet)),
+            "one repo: no command, no Run"
+        );
+        let mut two = one.clone();
+        let repo = |id: &str, name: &str| otaq_core::board::tickets::TicketRepoInfo {
+            repo: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        two.repos = vec![repo("r1", "backend"), repo("r2", "frontend")];
+        assert!(shows_run(&two, Some(&none_yet)));
+        assert!(has_run(&two, Some(&none_yet)));
+        // Not started (no Run to ask about): none.
+        assert!(!shows_run(&two, None));
     }
 }

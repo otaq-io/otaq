@@ -688,9 +688,10 @@ export function CheckboxRow({ row, control }: { row: SettingsRow; control: Of<"c
   );
 }
 
-/** Run command's Ask the agent (T-0232, T-0342): the run-command dialog opens and the agent starts on this click (P1). */
+/** Run command's Ask the agent (T-0232, T-0342): the run-command dialog opens and the agent starts on this click (P1).
+ * On a repo's page (several repos) the dialog opens with that repo chosen (tuq 143 refined). */
 function RowButton({ button }: { button: SettingsRowButton }) {
-  const { project } = useSettings();
+  const { project, repo } = useSettings();
   if (project === null) return null;
   const shown = (
     <Button
@@ -699,7 +700,10 @@ function RowButton({ button }: { button: SettingsRowButton }) {
       icon={button.icon}
       label={button.label}
       onClick={() => {
-        openOverlay("run_command", { project, ask: true });
+        openOverlay(
+          "run_command",
+          repo === undefined ? { project, ask: true } : { project, ask: true, repo },
+        );
       }}
     />
   );

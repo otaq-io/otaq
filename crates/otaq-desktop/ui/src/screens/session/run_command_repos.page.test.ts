@@ -95,15 +95,19 @@ afterEach(() => {
   ask.mockReset();
 });
 
-/** The dialog opened from SHOP-40's Run with `opened`; `after` answers the other requests. */
-async function open(opened: RunCommandOpened, after: (method: string) => RunCommandView) {
+/** The dialog opened from SHOP-40's Run (or with `params`) with `opened`; `after` answers the other requests. */
+async function open(
+  opened: RunCommandOpened,
+  after: (method: string) => RunCommandView,
+  params: object = { project: "SHOP", ticket: "SHOP-40", app: null },
+) {
   ask.mockImplementation((method: string) =>
     Promise.resolve(method === "run.command_open" ? opened : after(method)),
   );
   await act(async () => {
     root.render(
       createElement(RunCommandDialog, {
-        params: { project: "SHOP", ticket: "SHOP-40", app: null },
+        params,
         close: () => undefined,
       } as never),
     );
@@ -174,8 +178,29 @@ describe("the run-command dialog with several repos (tuq 143)", () => {
     });
   });
 
+  // tuq 143 refined (0.4 regression issue 7): a repo page's Ask the agent opens the form with its repo chosen, and
+  // the title names the app.
+  it("opened from a repo's page, asks for that repo's app with the repo chosen", async () => {
+    const chosen = { ...view(repo("r-be"), false), title: "What command runs backend?" };
+    await open({ view: chosen, command: "", open_url: "" }, () => chosen, {
+      project: "SHOP",
+      ask: true,
+      repo: "r-be",
+    });
+    expect(ask).toHaveBeenCalledWith("run.command_open", {
+      project: "SHOP",
+      ticket: null,
+      app: null,
+      repo: "r-be",
+    });
+    expect(ask).toHaveBeenCalledWith("run.command_ask", { project: "SHOP", command: "" });
+    expect(select()?.textContent).toContain("backend");
+    expect(document.body.textContent).toContain("What command runs backend?");
+  });
+
   it("is unchanged in a one-repo project: no Repo choice, and the request carries no repo", async () => {
     await open({ view: view(null, true), command: "pnpm dev", open_url: "" }, () => view(null, false));
+    expect(ask).toHaveBeenCalledWith("run.command_open", { project: "SHOP", ticket: "SHOP-40", app: null });
     expect(select()).toBeNull();
     expect(document.body.textContent).not.toContain("Repo");
     await click(button("Save & start"));

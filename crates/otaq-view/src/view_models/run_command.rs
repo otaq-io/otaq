@@ -45,6 +45,8 @@ pub struct RunCommandModel {
     /// The repo the app is saved in and tried in: the user's pick, the one repo that can take it, or an existing
     /// app's own (editing never moves it). `None` for a one-repo project, or before the pick.
     pub repo: Option<String>,
+    /// With several repos (143), the app the dialog is for ([`Self::for_app`]): the title names it.
+    pub app: Option<String>,
 }
 
 /// One repo of the project in the Repo choice (143).
@@ -82,7 +84,14 @@ impl RunCommandModel {
             repos: Vec::new(),
             asks_repo: false,
             repo: None,
+            app: None,
         }
+    }
+
+    /// The app the dialog is for, in a project with several repos (143 refined): the title names it.
+    pub fn for_app(mut self, name: &str) -> Self {
+        self.app = Some(name.to_owned());
+        self
     }
 
     /// The dialog with no agent tool connected: no Ask the agent.
@@ -144,8 +153,17 @@ impl RunCommandModel {
         self.repos.len() > 1
     }
 
+    /// "What command runs shop-web?". With several repos it names the app (143 refined): "What command runs
+    /// backend?"; a new app is named by the repo it goes in once that is chosen, else by the project.
     pub fn title(&self) -> String {
-        format!("What command runs {}?", self.project_name)
+        let runs = if !self.several_repos() {
+            None
+        } else if self.asks_repo {
+            self.repo_name()
+        } else {
+            self.app.as_deref()
+        };
+        format!("What command runs {}?", runs.unwrap_or(&self.project_name))
     }
 
     pub fn thinking(&self) -> bool {
@@ -452,6 +470,29 @@ mod tests {
         assert!(m.can_save("pnpm dev --turbo"));
         assert!(!m.pick_repo("r-be"), "editing never moves it");
         assert_eq!(m.repo.as_deref(), Some("r-fe"));
+    }
+
+    /// tuq 143 refined (0.4 regression issue 7): with several repos the title names the app, not the project; a new
+    /// app's names the repo it goes in once chosen.
+    #[test]
+    fn with_several_repos_the_title_names_the_app() {
+        let existing = RunCommandModel::new("SHOP", "product", "Strong", None, "pnpm dev")
+            .with_repos(repos(true), Some("r-be"))
+            .for_app("backend");
+        assert_eq!(existing.title(), "What command runs backend?");
+        let mut new = RunCommandModel::new("SHOP", "product", "Strong", Some(&run()), "")
+            .with_repos(repos(true), None)
+            .for_app("app");
+        assert_eq!(
+            new.title(),
+            "What command runs product?",
+            "nothing chosen yet"
+        );
+        assert!(new.pick_repo("r-fe"));
+        assert_eq!(new.title(), "What command runs frontend?");
+        // One repo: the project, as before.
+        let one = RunCommandModel::new("SHOP", "shop-web", "Strong", None, "").for_app("app");
+        assert_eq!(one.title(), "What command runs shop-web?");
     }
 
     /// tuq 143: a one-repo project's dialog is unchanged: no Repo choice, Save as before.

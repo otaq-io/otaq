@@ -12,6 +12,8 @@ export interface SettingsContextValue {
   page: SettingsPage;
   /** The project whose page is open; `null` on the global page. */
   project: string | null;
+  /** With several repos, the repo whose page this section is (tuq 137); absent elsewhere. */
+  repo?: string;
   /** Saves one field (`settings.edit`); the fresh view replaces the page. */
   edit: (field: string, value: SettingsValue) => void;
   /** A button's action; `target` is what it acts on: the row's field (`edit_field`: `apps.add`, `apps.1.remove`) or

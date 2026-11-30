@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { overlays } from "../../app/overlays";
 import { RegistriesContext, registerScreens } from "../../app/registry";
 import type { ProjectSettingsView } from "../../generated/ProjectSettingsView";
 import type { SettingsControl } from "../../generated/SettingsControl";
@@ -63,6 +64,20 @@ const removeApp: SettingsControl = {
   action: "edit_field",
 };
 
+/** frontend's page with no app yet: its run command to set, with Ask the agent (tuq 143 refined). */
+const frontendPage: SettingsSection<string> = {
+  id: "repo:r3",
+  title: "frontend",
+  intro: null,
+  rows: [
+    {
+      ...row("run_command", "Run command", text("")),
+      button: { label: "Ask the agent", icon: "sparkles", tooltip: null },
+    },
+  ],
+  note: null,
+};
+
 /** backend's page: its setup command and its app `api`, the name flagged when `taken`. */
 const backendPage = (taken: string | null): SettingsSection<string> => ({
   id: "repo:r2",
@@ -91,6 +106,8 @@ function view(taken: string | null = null): ProjectSettingsView {
     path: "~/code/shop",
     nav: [
       { id: "repo:r2", label: "backend" },
+      { id: "repo:r3", label: "frontend" },
+      { id: "run", label: "Run" },
       { id: "project_notes", label: "Notes for agents" },
     ],
     app_settings: "App-wide settings (agents, notifications, appearance) are under the gear on the rail.",
@@ -99,7 +116,12 @@ function view(taken: string | null = null): ProjectSettingsView {
       key: "SHOP",
       title: "shop",
       intro: "",
-      sections: [backendPage(taken), notes] as SettingsSection<never>[],
+      sections: [
+        backendPage(taken),
+        frontendPage,
+        { ...frontendPage, id: "run", title: "Run" },
+        notes,
+      ] as SettingsSection<never>[],
     },
   };
 }
@@ -121,6 +143,7 @@ afterEach(() => {
     root.unmount();
   });
   document.body.replaceChildren();
+  overlays.store.set([]);
 });
 
 async function settle() {
@@ -232,6 +255,33 @@ describe("A repo's page in Project settings", () => {
     const name = () => card("repo:r2")?.querySelectorAll("input")[1];
     type(name(), "ap");
     expect(card("repo:r2")?.querySelector(".settings-problem")?.textContent).toBe("api is not a good name");
+  });
+
+  // tuq 143 refined (0.4 regression issue 7): a repo with no run command has Ask the agent, as a one-repo project's
+  // Run card has; the dialog opens with that repo chosen.
+  it("opens the run-command dialog from a repo's Ask the agent with that repo chosen", async () => {
+    await draw();
+    const askAgent = [...(card("repo:r3")?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent === "Ask the agent",
+    );
+    expect(askAgent).toBeDefined();
+    act(() => {
+      askAgent?.click();
+    });
+    expect(overlays.store.get()).toEqual([
+      { id: "run_command", params: { project: "SHOP", ask: true, repo: "r3" } },
+    ]);
+  });
+
+  it("opens it from a project's own Run card with no repo, as before", async () => {
+    await draw();
+    const askAgent = [...(card("run")?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent === "Ask the agent",
+    );
+    act(() => {
+      askAgent?.click();
+    });
+    expect(overlays.store.get()).toEqual([{ id: "run_command", params: { project: "SHOP", ask: true } }]);
   });
 
   it("removes an app from its repo", async () => {

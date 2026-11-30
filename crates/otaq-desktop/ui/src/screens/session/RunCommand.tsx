@@ -150,6 +150,8 @@ export function RunCommandDialog({ params, close }: OverlayProps<"run_command">)
         project,
         ticket: params.ticket ?? null,
         app: params.app ?? null,
+        // From a repo's settings page: that repo, already chosen (tuq 143 refined).
+        ...(params.repo === undefined ? {} : { repo: params.repo }),
       }) as Promise<RunCommandOpened>
     ).then((o) => {
       typed.current = o.command;
@@ -159,7 +161,7 @@ export function RunCommandDialog({ params, close }: OverlayProps<"run_command">)
       // Settings' Ask the agent was the click (P1).
       if (params.ask === true) ask();
     }, close);
-  }, [project, params.ticket, params.app, params.ask, ask, close]);
+  }, [project, params.ticket, params.app, params.repo, params.ask, ask, close]);
   // Ask the agent's progress and answer go back to Rust, which keeps the dialog's state.
   useEffect(() => {
     const listening = pageEvents.listen((event) => {

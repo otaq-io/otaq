@@ -380,8 +380,15 @@ fn repo_page(
             ..files_to_copy_row(s, p)
         },
     ];
-    // Ask the agent asks the Project agent for the project's one run command: not on a repo's page.
-    rows.extend(app_rows_in(s, p, false, input.project_agent, true));
+    // With no app yet, the run command row has Ask the agent, as a one-repo project's has: the dialog opens with this
+    // repo chosen (143 refined, 0.4 regression issue 7).
+    rows.extend(app_rows_in(
+        s,
+        p,
+        input.tool_connected,
+        input.project_agent,
+        true,
+    ));
     rows.push(merge_check_row(s, p));
     rows.push(warm_builds_row_in(info, Some(&repo.name), s, input.warm));
     Section {
@@ -1392,7 +1399,7 @@ mod tests {
             &page.rows[9].control,
             Control::Text { value, .. } if value == "pnpm test"
         ));
-        // Ask the agent is the project's one run command's: not on a repo's page.
+        // A repo with an app has no Ask the agent: its app's rows are named.
         assert!(page.rows.iter().all(|r| r.button.is_none()));
 
         // frontend's page, nothing set yet: a run command to fill, as a one-app project's.
@@ -1413,6 +1420,21 @@ mod tests {
                 "merge_check",
                 "warm_builds"
             ]
+        );
+        // With no run command yet, Ask the agent is on it, as on a one-repo project's Run card (143 refined, 0.4
+        // regression issue 7).
+        let asks: Vec<(&str, &str)> = sections(&v)[3]
+            .rows
+            .iter()
+            .filter_map(|r| {
+                r.button
+                    .as_ref()
+                    .map(|b| (r.field.as_str(), b.label.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            asks,
+            [("run_command", crate::view_models::run_page::ASK_LABEL)]
         );
 
         // The project's cards.
