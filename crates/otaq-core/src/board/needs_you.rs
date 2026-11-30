@@ -418,6 +418,14 @@ fn reason(ticket: &Ticket, tickets: &[Ticket], waiting_in: Option<&WaitingIn>) -
         },
         // The M12 items of frame *10 → New item types · group 1 (M12)* (d0063, d0064).
         Status::CheckerNeedsYou => match signal {
+            // A checker's tool at its own sign-in screen or folder-trust prompt reads as an agent's does (decisions
+            // 118, 142), so the strip says "sign in" / "trust the folder", not "allow a command".
+            Some(prompt)
+                if crate::signals::sign_in_screen::is_prompt(prompt)
+                    || crate::signals::sign_in_screen::is_trust_prompt(prompt) =>
+            {
+                prompt.to_owned()
+            }
             Some(prompt) => format!("checker permission: {prompt}"),
             None => "checker permission".into(),
         },

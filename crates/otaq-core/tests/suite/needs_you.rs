@@ -296,6 +296,40 @@ fn states_that_arrive_later_slot_in_by_status() {
     assert_eq!(list[3].2, "resume failed");
 }
 
+/// Decisions 118 and 142 for a checker: its tool's sign-in screen or folder-trust prompt is the item's line as it
+/// is for an agent, not a "checker permission", so the strip reads "sign in" / "trust the folder".
+#[test]
+fn a_checker_at_its_tools_own_screen_reads_as_an_agent_does() {
+    let trust = needs_you(
+        "SHOP-33",
+        "Shipping estimate",
+        Status::CheckerNeedsYou,
+        "Claude Code needs you to trust this folder",
+        2,
+    );
+    let sign_in = needs_you(
+        "SHOP-34",
+        "Tax display",
+        Status::CheckerNeedsYou,
+        "Codex needs you to sign in",
+        1,
+    );
+    let lines: Vec<(String, String)> = items(&[trust, sign_in], &[])
+        .into_iter()
+        .map(|(key, _, reason, _)| (key, reason))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (
+                "SHOP-33".into(),
+                "Claude Code needs you to trust this folder".into()
+            ),
+            ("SHOP-34".into(), "Codex needs you to sign in".into()),
+        ]
+    );
+}
+
 /// T-0196 (ATT-06, d0063, d0064): the M12 items' lines of frame *10 → New item types · group 1 (M12)*, and
 /// "validated · round 2" on group 3.
 #[test]

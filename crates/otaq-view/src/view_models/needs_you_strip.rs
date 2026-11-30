@@ -985,6 +985,15 @@ mod tests {
         let chip = ticket_chip(&trust, item(trust.clone()).target()).unwrap();
         assert_eq!(chip.reason, "trust the folder");
         assert_eq!(chip.tone, Tone::Attn);
+        // The same for a checker (its line is the prompt itself, as an agent's).
+        let mut checker_trust = trust.clone();
+        checker_trust.status = Status::CheckerNeedsYou;
+        let chip = ticket_chip(&checker_trust, item(checker_trust.clone()).target()).unwrap();
+        assert_eq!(chip.reason, "trust the folder");
+        let mut checker_sign_in = sign_in.clone();
+        checker_sign_in.status = Status::CheckerNeedsYou;
+        let chip = ticket_chip(&checker_sign_in, item(checker_sign_in.clone()).target()).unwrap();
+        assert_eq!(chip.reason, "sign in");
 
         let short = ticket(
             "SHOP-22",
