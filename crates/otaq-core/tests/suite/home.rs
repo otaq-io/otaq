@@ -60,7 +60,7 @@ fn add(path: &Path) -> Request {
 
 /// SHOP with `backend` (a README and an AGENTS.md) and `frontend` (an AGENTS.md only), both in `<tmp>/code/shop`.
 async fn shop_in_one_folder(s: &TestService) -> (Client, PathBuf) {
-    let folder = s.repos.root().join("code/shop");
+    let folder = s.repos.root().join("code").join("shop");
     let backend = s.repos.repo("code/shop/backend", 1);
     commit(
         &backend,

@@ -1057,11 +1057,14 @@ mod tests {
         assert_eq!(plan.args[at + 2], "--plugin-dir");
         let config: serde_json::Value = serde_json::from_str(&plan.args[at + 1]).unwrap();
         let folder = |repo: &str| room.root.join(repo).display().to_string();
-        let otaq = format!(
-            "/opt/cb/bin/{}{}",
-            naming::COMMAND_NAME,
-            std::env::consts::EXE_SUFFIX
-        );
+        let otaq = std::path::Path::new("/opt/cb/bin")
+            .join(format!(
+                "{}{}",
+                naming::COMMAND_NAME,
+                std::env::consts::EXE_SUFFIX
+            ))
+            .display()
+            .to_string();
         assert_eq!(
             config,
             serde_json::json!({"mcpServers": {

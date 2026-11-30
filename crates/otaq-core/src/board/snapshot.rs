@@ -234,7 +234,9 @@ mod tests {
             ("/code/shop/backend", false),
             ("/code/shop/frontend", false),
         ];
-        assert_eq!(project_folder(shared).as_deref(), Some("/code/shop"));
+        // The shared folder is built from the repos' path parts, so it reads with the platform's separator.
+        let shop = "/code/shop".replace('/', std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(project_folder(shared), Some(shop));
         let home = [("/code/shop/backend", false), ("/code/shop", true)];
         assert_eq!(project_folder(home).as_deref(), Some("/code/shop"));
         let apart = [("/srv/backend", false), ("/opt/frontend", false)];

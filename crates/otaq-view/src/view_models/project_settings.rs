@@ -1145,7 +1145,11 @@ mod tests {
                 row.control
             );
         }
-        assert_eq!(v.path, "/code/shop");
+        // The folder the repos share is built from their path parts: the platform's separator.
+        assert_eq!(
+            v.path,
+            "/code/shop".replace('/', std::path::MAIN_SEPARATOR_STR)
+        );
         let home = ProjectInfo {
             repos: vec![
                 repo("r1", "/code/shop/backend", "main", false),

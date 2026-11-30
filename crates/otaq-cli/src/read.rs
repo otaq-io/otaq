@@ -1083,10 +1083,14 @@ mod tests {
             RepoInfo::at("/code/shop/backend", "main"),
             RepoInfo::at("/code/shop/frontend", "develop"),
         ];
+        // The folder the repos share is built from their path parts: the platform's separator.
+        let shop = "/code/shop".replace('/', std::path::MAIN_SEPARATOR_STR);
         assert_eq!(
             project_text(&p),
-            "SHOP \u{b7} shop\nFolder:      /code/shop\nRepos:\n  backend: /code/shop/backend on main\n  frontend: \
-             /code/shop/frontend on develop\nAgents:      1 working, 0 need you"
+            format!(
+                "SHOP \u{b7} shop\nFolder:      {shop}\nRepos:\n  backend: /code/shop/backend on main\n  frontend: \
+                 /code/shop/frontend on develop\nAgents:      1 working, 0 need you"
+            )
         );
         let line = project_line(&p);
         let rows: Vec<Vec<&str>> = line

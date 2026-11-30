@@ -214,7 +214,15 @@ async fn an_agent_sets_a_run_command_on_the_repo_it_ran_in() {
             &key,
             dev,
             None,
-            &format!("pwd > '{}' && sleep 30", ran_in.display()),
+            &if cfg!(windows) {
+                // cmd.exe: `cd` alone prints the folder; no `pwd`, `sleep` or single quotes there.
+                format!(
+                    "cd > \"{}\"& powershell -NoProfile -Command \"Start-Sleep 30\"",
+                    ran_in.display()
+                )
+            } else {
+                format!("pwd > '{}' && sleep 30", ran_in.display())
+            },
             None,
             Some(&Path::new(&in_backend).join(".")),
         )

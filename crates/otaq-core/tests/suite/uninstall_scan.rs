@@ -467,7 +467,12 @@ async fn a_several_repo_projects_scratch_room_lists_each_repos_worktree() {
             )
         })
         .collect();
-    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+    let canonical = |p: &Path| {
+        otaq_core::paths::canonical(p)
+            .unwrap()
+            .display()
+            .to_string()
+    };
     let mut expected = vec![
         (
             canonical(&room.join("backend")),
