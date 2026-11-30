@@ -88,7 +88,8 @@ impl Helpers {
         {
             tracing::warn!(helper = helper.id, error = %e, "can't stop a dropped helper's session");
         }
-        // The whole room (122): every repo's worktree, inside ones first, then each repo's branch and the room's folder.
+        // The whole room (122): every repo's worktree, inside ones first, and the room's folder (tried again later
+        // while it can't go yet), then each repo's branch.
         let project = board.project(ticket.key.project.as_str()).await?;
         let git = board.project_git(&project.key).await?;
         let room = match self.room_of(&ticket, &helper).await {
@@ -101,18 +102,7 @@ impl Helpers {
                 }
             }
         };
-        for in_room in room.removal_order() {
-            let repo = Path::new(&in_room.repo.path);
-            let worktree = in_room.worktree.display().to_string();
-            if in_room.worktree.is_dir()
-                && let Err(e) = git
-                    .run(repo, &["worktree", "remove", "--force", &worktree])
-                    .await
-            {
-                tracing::warn!(helper = helper.id, error = %e, "can't remove a dropped helper's worktree");
-            }
-        }
-        crate::repos::room::remove_room_folder(&inner.data, &room);
+        super::room::remove_whole_room(&git, &inner.data, &room).await;
         for in_room in &room.repos {
             if let Err(e) = git
                 .run(

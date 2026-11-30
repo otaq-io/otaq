@@ -719,8 +719,8 @@ impl Helpers {
     }
 
     /// The ticket reached Done (Merged or Closed, d0018): every helper session ends, each helper worktree left is
-    /// removed when clean (one with uncommitted files stays, listed in Cleanup under its ticket), the helpers' branches
-    /// go and their ports return to the pool.
+    /// removed when clean (one with uncommitted files stays, listed in Cleanup under its ticket; a merged or dropped
+    /// piece's room goes whole), the helpers' branches go and their ports return to the pool.
     pub async fn finished(&self, ticket_id: &str) -> Result<(), BoardError> {
         self.stop_all(ticket_id).await?;
         let helpers = self.of_ticket(ticket_id).await?;
@@ -742,6 +742,23 @@ impl Helpers {
                     continue;
                 }
             };
+            // A merged or dropped piece's room is left over from its merge or drop (a folder Windows still held
+            // then): it goes whole, whatever is left in it, and its branches with it.
+            if matches!(helper.status, HelperStatus::Merged | HelperStatus::Dropped) {
+                room::remove_whole_room(&git, &self.inner.data, &room.room).await;
+                for in_repo in &room.repos {
+                    if let Err(e) = git
+                        .run(
+                            Path::new(&in_repo.repo.path),
+                            &["branch", "--quiet", "-D", &helper.branch],
+                        )
+                        .await
+                    {
+                        tracing::debug!(branch = helper.branch, error = %e, "a helper's branch wasn't deleted");
+                    }
+                }
+                continue;
+            }
             // Its whole room (122), inside worktrees first. A worktree with uncommitted files stays, and so does every
             // worktree holding it (a home's).
             let mut kept: Vec<PathBuf> = Vec::new();

@@ -573,17 +573,26 @@ fn text_lines(path: &Path) -> Option<u32> {
 /// Removes a several-repo room's folder (`rooms/<PROJECT>/<KEY>/`) once its worktrees are gone, and its project's
 /// folder when that is empty then. A one-repo room is its worktree: nothing more to remove. Never fails.
 pub fn remove_room_folder(data: &DataDir, room: &Room) {
-    if room.is_one_repo() || !room.root.starts_with(data.rooms_dir()) || !room.root.exists() {
-        return;
-    }
-    if let Err(e) = std::fs::remove_dir_all(&room.root) {
+    if let Err(e) = try_remove_room_folder(data, room) {
         tracing::warn!(path = %room.root.display(), error = %e, "can't remove the ticket's room folder");
     }
+}
+
+/// [`remove_room_folder`], its error returned: a folder Windows can't delete yet because a process still holds it.
+pub fn try_remove_room_folder(data: &DataDir, room: &Room) -> std::io::Result<()> {
+    if room.is_one_repo() || !room.root.starts_with(data.rooms_dir()) || !room.root.exists() {
+        return Ok(());
+    }
+    let removed = match std::fs::remove_dir_all(&room.root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
     if let Some(project_dir) = room.root.parent()
         && std::fs::read_dir(project_dir).is_ok_and(|mut d| d.next().is_none())
     {
         let _ = std::fs::remove_dir(project_dir);
     }
+    removed
 }
 
 #[cfg(test)]

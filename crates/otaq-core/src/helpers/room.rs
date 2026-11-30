@@ -4,10 +4,12 @@
 //! room is today's `wt/<repo>/<KEY>.<n>` worktree; the helper's row keeps the room's root as its worktree.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::{Helpers, folder_name};
 use crate::board::tickets::Ticket;
 use crate::board::{BoardError, Refusal};
+use crate::data_dir::DataDir;
 use crate::git::Git;
 use crate::repos::Repo;
 use crate::repos::room::{self, Room};
@@ -166,4 +168,81 @@ pub(crate) async fn uncommitted(
         .filter(|l| l.len() > 3)
         .map(|l| l[3..].to_owned())
         .collect())
+}
+
+/// The first wait before a helper's room that couldn't be removed is tried again ([`remove_whole_room`]); each wait
+/// after doubles, up to [`RETRY_AT_MOST`].
+const RETRY_FIRST: Duration = Duration::from_millis(250);
+const RETRY_AT_MOST: Duration = Duration::from_secs(60);
+
+/// Removes a merged or dropped helper's whole room (122; 0.4 regression issue 8): every repo's worktree, inside ones
+/// first, whatever it holds; then the room's folder with anything a repo left inside it, and each repo's worktree
+/// records. Windows refuses to delete a folder a process still holds (the helper's session that just stopped, a
+/// scanner reading what it wrote), and git then drops a worktree's record but leaves its folder: what can't go yet is
+/// tried again in the background, waiting longer each time, until it is gone. Never fails.
+pub(crate) async fn remove_whole_room(git: &Git, data: &DataDir, room: &Room) {
+    for in_room in room.removal_order() {
+        let worktree = in_room.worktree.display().to_string();
+        if in_room.worktree.is_dir()
+            && let Err(e) = git
+                .run(
+                    Path::new(&in_room.repo.path),
+                    &["worktree", "remove", "--force", &worktree],
+                )
+                .await
+        {
+            tracing::debug!(worktree, error = %e, "git couldn't remove a helper's worktree; its folder goes below");
+        }
+    }
+    let Err(e) = remove_room_folder(data, room) else {
+        prune(git, room).await;
+        return;
+    };
+    tracing::warn!(path = %room.root.display(), error = %e, "can't remove a helper's room yet; tried again later");
+    let (git, data, room) = (git.clone(), data.clone(), room.clone());
+    tokio::spawn(async move {
+        let mut wait = RETRY_FIRST;
+        loop {
+            tokio::time::sleep(wait).await;
+            match remove_room_folder(&data, &room) {
+                Ok(()) => {
+                    prune(&git, &room).await;
+                    tracing::info!(path = %room.root.display(), "a helper's room removed on a later try");
+                    return;
+                }
+                Err(e) => {
+                    tracing::debug!(path = %room.root.display(), error = %e, "a helper's room can't go yet");
+                }
+            }
+            wait = (wait * 2).min(RETRY_AT_MOST);
+        }
+    });
+}
+
+/// The helper's room's folder under Otaq's data folder: a several-repo room's `rooms/<PROJECT>/<KEY>.<n>/`
+/// ([`room::try_remove_room_folder`]), a one-repo helper's worktree `wt/<repo>/<KEY>.<n>`. Gone already is done.
+fn remove_room_folder(data: &DataDir, room: &Room) -> std::io::Result<()> {
+    if !room.is_one_repo() {
+        return room::try_remove_room_folder(data, room);
+    }
+    if !room.root.starts_with(data.worktrees_dir()) || !room.root.exists() {
+        return Ok(());
+    }
+    match std::fs::remove_dir_all(&room.root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// `git worktree prune` in each repo of the room once its folder is gone: a worktree whose folder went before git
+/// removed it leaves no record, and its branch no longer shows as checked out.
+async fn prune(git: &Git, room: &Room) {
+    for in_room in &room.repos {
+        if let Err(e) = git
+            .run(Path::new(&in_room.repo.path), &["worktree", "prune"])
+            .await
+        {
+            tracing::warn!(repo = %in_room.repo.name, error = %e, "can't prune a helper room's worktree records");
+        }
+    }
 }

@@ -282,19 +282,7 @@ impl Helpers {
         {
             tracing::warn!(helper = helper.id, error = %e, "can't end a merged helper's session");
         }
-        for in_room in room.room.removal_order() {
-            if in_room.worktree.is_dir()
-                && let Err(e) = crate::review::finish::remove_worktree(
-                    &git,
-                    Path::new(&in_room.repo.path),
-                    &in_room.worktree,
-                )
-                .await
-            {
-                tracing::warn!(helper = helper.id, error = %e, "can't remove a merged helper's worktree");
-            }
-        }
-        crate::repos::room::remove_room_folder(&inner.data, &room.room);
+        super::room::remove_whole_room(&git, &inner.data, &room.room).await;
         let helper = self.piece(&ticket, piece).await?;
         self.record(&ticket, &helper, "merged", None).await?;
         let files_text = |count: usize| {

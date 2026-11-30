@@ -456,3 +456,124 @@ async fn a_failed_start_removes_what_it_made_in_every_repo() {
     assert!(has_branch(&backend, "otaq/SHOP-1.2") && has_branch(&frontend, "otaq/SHOP-1.2"));
     w.stop().await;
 }
+
+/// The project SHOP with a home `product` holding `backend` and `frontend`, as an Otaq-made home is laid out (0.4
+/// regression issue 8's PROD), and a ticket at work in its room.
+async fn home_with_two_repos(w: &TestService) -> ([PathBuf; 3], Caller) {
+    let home = w.repos.repo("product", 1);
+    let backend = w.repos.repo("product/backend", 1);
+    let frontend = w.repos.repo("product/frontend", 1);
+    project(w, &home, &[&backend, &frontend], Some("product")).await;
+    let (_t, _agent, caller) = at_work(w).await;
+    ([home, backend, frontend], caller)
+}
+
+/// No folder and no worktree record of the helper's room is left in any repo: only the repo's own checkout and the
+/// ticket's worktree.
+fn no_helper_room_left(root: &Path, repos: &[PathBuf]) {
+    assert!(!root.exists(), "the whole room goes: {}", root.display());
+    for repo in repos {
+        let worktrees = git(repo, &["worktree", "list", "--porcelain"]);
+        assert_eq!(
+            worktrees.matches("worktree ").count(),
+            2,
+            "only the ticket's worktree is left in {}: {worktrees}",
+            repo.display()
+        );
+    }
+}
+
+/// With a home, a piece changing one repo (frontend) is brought back and its whole room goes: the home's worktree, both
+/// repos' worktrees inside it and what a repo held beside its tracked files (an ignored `node_modules/`).
+#[tokio::test(flavor = "multi_thread")]
+async fn with_a_home_bringing_back_a_piece_changing_one_repo_removes_its_whole_room() {
+    let w = TestService::start_with(sh_launch).await;
+    let (repos, caller) = home_with_two_repos(&w).await;
+    std::fs::write(repos[2].join(".git/info/exclude"), "node_modules/\n").unwrap();
+    let helper = start(&w, &caller, 2, "Tests line in the frontend guide").await;
+    let root = PathBuf::from(&helper.worktree);
+    let h_front = root.join("frontend");
+    commit(&h_front, "guide.md", "Tests: run node test.js\n");
+    std::fs::create_dir_all(h_front.join("node_modules/pkg")).unwrap();
+    std::fs::write(h_front.join("node_modules/pkg/index.js"), "x").unwrap();
+
+    let reply = w.helpers.merge(&caller, "SHOP-1", 2).await.unwrap();
+    assert_eq!(reply.helper.files, ["frontend/guide.md"]);
+    no_helper_room_left(&root, &repos);
+    w.stop().await;
+}
+
+/// With a home, a piece changing two repos (backend and frontend, inside the home) is brought back and its whole room
+/// goes, as a dropped piece's does.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_a_home_bringing_back_a_piece_changing_two_repos_removes_its_whole_room() {
+    let w = TestService::start_with(sh_launch).await;
+    let (repos, caller) = home_with_two_repos(&w).await;
+    let helper = start(&w, &caller, 1, "Tests line in both AGENTS.md").await;
+    let root = PathBuf::from(&helper.worktree);
+    commit(
+        &root.join("backend"),
+        "AGENTS.md",
+        "Tests: run node test.js\n",
+    );
+    commit(
+        &root.join("frontend"),
+        "AGENTS.md",
+        "Tests: run node test.js\n",
+    );
+
+    let reply = w.helpers.merge(&caller, "SHOP-1", 1).await.unwrap();
+    let mut files = reply.helper.files.clone();
+    files.sort();
+    assert_eq!(files, ["backend/AGENTS.md", "frontend/AGENTS.md"]);
+    no_helper_room_left(&root, &repos);
+
+    let helper = start(&w, &caller, 3, "Not needed").await;
+    let root = PathBuf::from(&helper.worktree);
+    commit(&root.join("backend"), "x.md", "x\n");
+    commit(&root.join("frontend"), "x.md", "x\n");
+    w.helpers
+        .drop_piece(&caller, "SHOP-1", 3, "Not needed after all.")
+        .await
+        .unwrap();
+    no_helper_room_left(&root, &repos);
+    w.stop().await;
+}
+
+/// A room that can't be removed yet (as Windows refuses a folder a process still holds; here its root can't be
+/// written) is tried again later: once it can go, the whole room and its worktree records go without anyone asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_room_that_cant_go_yet_is_removed_on_a_later_try() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let w = TestService::start_with(sh_launch).await;
+    let (repos, caller) = home_with_two_repos(&w).await;
+    let helper = start(&w, &caller, 1, "Tests line in both AGENTS.md").await;
+    let root = PathBuf::from(&helper.worktree);
+    commit(
+        &root.join("backend"),
+        "AGENTS.md",
+        "Tests: run node test.js\n",
+    );
+    commit(
+        &root.join("frontend"),
+        "AGENTS.md",
+        "Tests: run node test.js\n",
+    );
+    let held = |mode: u32| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    held(0o555);
+    w.helpers.merge(&caller, "SHOP-1", 1).await.unwrap();
+    assert!(root.exists(), "the room couldn't go yet");
+    held(0o755);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while root.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The records are pruned right after the folder goes.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    no_helper_room_left(&root, &repos);
+    w.stop().await;
+}
