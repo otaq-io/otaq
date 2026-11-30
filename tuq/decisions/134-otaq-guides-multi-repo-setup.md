@@ -13,6 +13,9 @@ home from the folder its repos already share. The user can instead pick a home t
 
 - **The guide appears when a project has more than one repo:** when it is added with several, or when a second repo
   is added later (133). A one-repo project sees nothing new.
+- **Add project takes the repos' shared folder:** picking a folder that isn't a git repo but holds git repos
+  (`~/code/shop` with `backend/` and `frontend/`) lists those repos as the project's and opens the guide, with Otaq
+  makes the home offered. Only a folder with no git repo in it or inside it is refused as not a git repository.
 - **The guide asks where the product's shared docs live,** and doesn't recommend an answer. The three answers are
   equal:
   - **Otaq makes the home,** offered only when the project's repos already share a folder of their own
@@ -71,3 +74,5 @@ unless the user picks it.
   elsewhere and is a normal choice.
 - 2026-11-28: refined: Otaq makes a home only from a folder the repos already share; the new home repo with a link per
   repo, and the default folder next to the first repo, are gone. Separate repos bring their own home or have none.
+- 2026-11-30: refined (0.4 regression issue 2): Add project takes a non-git folder holding git repos, lists them and
+  opens the guide; "Not a git repository" only for a folder with no git repo in or inside it.

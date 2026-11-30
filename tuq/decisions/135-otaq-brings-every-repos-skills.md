@@ -21,6 +21,9 @@ for it. Nothing is copied or renamed, and two repos' skills with the same name s
 - **Same-named skills in two repos stay apart:** each line names its repo and points at its own file.
 - **A flow stage can name a repo's skill as `<repo>:<skill>`** (`backend:run-tests`). Otaq gives that stage the
   skill's file to follow.
+  Edit flow's Pick a skill… lists each repo's skills in a group per repo, after the user's own skills and before
+  Otaq's, with their descriptions; picking one writes `backend:run-tests`, and same-named skills of two repos are two
+  entries. A one-repo project's picker is unchanged.
 - **The skills of the folder the agent starts in** (the home, 121) load as the tool loads them today.
 - **A skill typed by hand** in a ticket's session (`/run-tests`) is the tool's own business: it finds only the
   skills the tool loads itself.
@@ -36,3 +39,7 @@ Two alternatives were turned down:
   Copilot drop one of two same-named skills unless Otaq makes a link per repo, and OpenCode needs a plugin. That
   would mean four mechanisms with different gaps. It can still be added later where a tool supports it cleanly.
 - **Copying skills into the ticket folder:** it goes against the 2026-11-05 agreement.
+
+## Changelog
+
+- 2026-11-30: refined (0.4 regression issue 6): Pick a skill… lists each repo's skills, grouped by repo.
