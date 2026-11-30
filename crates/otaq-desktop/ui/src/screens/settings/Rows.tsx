@@ -248,8 +248,10 @@ function Themes() {
 /** Where a provider is set up on this computer: app Settings → Git & pull requests. */
 export const PROVIDER_SET_UP_SECTION = "git";
 
-/** The PR provider, detected when the page opens (it reads the remote and asks the CLI for its login). */
-function useProvider(project: string | null): SettingsProvider | null {
+/** The PR provider, detected when the page opens (it reads the remote and asks the CLI for its login), and again
+ * when a repo is added or removed (`repos`, the page's repo pages), so the line follows the project's repos (tuq 137;
+ * 0.4 regression issue 4). */
+function useProvider(project: string | null, repos: string): SettingsProvider | null {
   const [provider, setProvider] = useState<SettingsProvider | null>(null);
   useEffect(() => {
     if (project === null) return;
@@ -263,15 +265,21 @@ function useProvider(project: string | null): SettingsProvider | null {
     return () => {
       live = false;
     };
-  }, [project]);
+  }, [project, repos]);
   return provider;
 }
 
 /** "Pull requests through: GitHub · otaq-io/shop-web": the repository's provider, a fact of its remote, and how its
  * tool stands on this computer, with Set up… (app Settings) when it isn't ready here. */
 function ProviderRow({ row }: { row: SettingsRow }) {
-  const { project } = useSettings();
-  const provider = useProvider(project);
+  const { project, page } = useSettings();
+  // With several repos each has a page ("repo:<id>"); a one-repo project has none, so its line is asked for once.
+  const sections: readonly SettingsSection<string>[] = page.sections;
+  const repos = sections
+    .map((s) => s.id)
+    .filter((id) => id.startsWith("repo:"))
+    .join(" ");
+  const provider = useProvider(project, repos);
   return (
     <div className="settings-row">
       <div className="settings-row-text">
