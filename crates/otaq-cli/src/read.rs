@@ -1100,7 +1100,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                vec!["SHOP", "shop", "/code/shop"],
+                vec!["SHOP", "shop", shop.as_str()],
                 vec!["backend", "main", "/code/shop/backend"],
                 vec!["frontend", "develop", "/code/shop/frontend"],
             ]
