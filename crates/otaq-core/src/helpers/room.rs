@@ -423,7 +423,7 @@ mod tests {
     fn one_loop_per_room() {
         let retries = RoomRetries::default();
         let root = Path::new("/rooms/SHOP/SHOP-1.1");
-        let branch = |repo: &str| (PathBuf::from(repo), "otaq/SHOP-1.1".to_owned());
+        let branch = |repo: &str| (PathBuf::from(repo), crate::naming::branch("SHOP-1.1"));
         assert!(retries.claim(root, Vec::new()));
         assert!(!retries.claim(root, vec![branch("/backend")]));
         assert!(retries.claim(Path::new("/rooms/SHOP/SHOP-1.2"), Vec::new()));
