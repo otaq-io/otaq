@@ -7,4 +7,9 @@ export type RunCommandOpenParams = { project: string, ticket: string | null,
 /**
  * The app whose command it edits (agents run the app); `None`: the project's one app.
  */
-app: string | null, };
+app: string | null, 
+/**
+ * With several repos, opened from a repo's settings page (143 refined): that repo's app, or a new app with that
+ * repo already chosen. `None` from a ticket or a one-repo project.
+ */
+repo?: string, };

@@ -652,8 +652,9 @@ pub fn view_of(f: &Facts) -> View {
     // Run is built here (T-0232); `actions::buttons` leaves it out.
     // In your check the review bar under every tab holds Approve and Send back: Overview doesn't repeat them.
     let in_review = otaq_view::view_models::files_tab::waits_for_you(ticket);
-    // Run shows once the project has a run command (or a Run is up).
-    let runnable = session_tab::runnable(f.run);
+    // Run shows once the project has a run command (or a Run is up); with several repos also before, to open the new
+    // app's form (tuq 143).
+    let runnable = session_tab::shows_run(ticket, f.run);
     let hook_refusal = otaq_view::view_models::card::hook_refusal(ticket)
         .map(|r| {
             HookRefusal::from(hook_refusals::view(
@@ -3024,6 +3025,49 @@ mod tests {
         assert!(!switch(&view).contains(&"Run".to_owned()), "nor in Session's switch");
         // Its badge is the ticket's own status, in plain words.
         assert_eq!(view_of(&facts(&review, &all, &[])).pill.label, "Ready for you");
+    }
+
+    /// tuq 143 refined (0.4 regression issue 7): with several repos a started ticket has Run before any app has a
+    /// command, so Run opens the new app's form with its Repo choice; a one-repo ticket's Run still waits for one.
+    #[test]
+    fn with_several_repos_run_shows_before_any_app_has_a_command() {
+        use otaq_core::terminals::run::{RunInfo, RunState};
+        let mut review = fixture("SHOP-18", "Checkout API", Status::WaitingForYou);
+        let run = RunInfo {
+            project: "SHOP".into(),
+            project_name: "shop".into(),
+            key: review.key.clone(),
+            title: review.title.clone(),
+            app: otaq_core::board::settings::DEFAULT_APP.into(),
+            state: RunState::NotStarted,
+            port: Some(4020),
+            command: String::new(),
+            open_url: None,
+            session: None,
+            started_at: None,
+            ended_at: None,
+            exit_code: None,
+            stopped_by: None,
+            started_by: None,
+            command_set_by: None,
+        };
+        let has_run = |t: &Ticket| {
+            let all = vec![t.clone()];
+            let view = view_of(&Facts {
+                run: Some(&run),
+                ..facts(t, &all, &[])
+            });
+            let switch = view.sheet.tabs[1].parts.iter().any(|p| p.label == "Run");
+            (labels(&view) == ["Run"], switch)
+        };
+        assert_eq!(has_run(&review), (false, false), "one repo: no command, no Run");
+        let repo = |id: &str, name: &str| otaq_core::board::tickets::TicketRepoInfo {
+            repo: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        review.repos = vec![repo("r1", "backend"), repo("r2", "frontend")];
+        assert_eq!(has_run(&review), (true, true));
     }
 
     /// *Row · validation (0063)*: the round in the header, the token split, Answer the agent's box, the Auto-merge

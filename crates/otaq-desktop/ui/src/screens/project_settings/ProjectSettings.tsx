@@ -133,6 +133,7 @@ export function ProjectSettings({ project, wanted = null }: ProjectSettingsProps
       if (!context || repo === null) return context;
       return {
         ...context,
+        repo,
         edit: (field, value) => {
           editIn(repo, field, value);
         },

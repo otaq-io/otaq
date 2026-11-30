@@ -267,6 +267,11 @@ pub struct CommandOpenParams {
     /// The app whose command it edits (agents run the app); `None`: the project's one app.
     #[serde(default)]
     pub app: Option<String>,
+    /// With several repos, opened from a repo's settings page (143 refined): that repo's app, or a new app with that
+    /// repo already chosen. `None` from a ticket or a one-repo project.
+    #[serde(default)]
+    #[ts(optional)]
+    pub repo: Option<String>,
 }
 
 /// The dialog as it opens, with the fields' first values (the project's settings).
@@ -303,15 +308,27 @@ fn repo_of_app<'a>(
     reply.repos.iter().find(|r| r.settings.app(name).is_some())
 }
 
-/// With several repos (143), the app the dialog is for and the repo that already holds it: `app`, else the
+/// With several repos (143), the app the dialog is for and the repo that already holds it: `app`; else, with `in_repo`
+/// (the repo's page it was opened from, or the repo picked), that repo's one app or a new one there; else the
 /// project's one app across its repos, else a new [`DEFAULT_APP`] that no repo holds yet. `None` for a one-repo
 /// project.
 fn several_repo_target<'a>(
     reply: &'a otaq_core::protocol::ProjectSettingsReply,
     app: Option<&str>,
+    in_repo: Option<&str>,
 ) -> Option<(String, Option<&'a otaq_core::protocol::RepoSettingsReply>)> {
     if reply.repos.len() < 2 {
         return None;
+    }
+    // A repo's own: another repo's app is never the one its page sets up (143 refined).
+    if app.is_none()
+        && let Some(r) = in_repo.and_then(|id| reply.repos.iter().find(|r| r.repo.id == id))
+    {
+        match r.settings.apps.as_slice() {
+            [] => return Some((DEFAULT_APP.to_owned(), None)),
+            [only] => return Some((only.name.clone(), Some(r))),
+            _ => {}
+        }
     }
     let name = match app {
         Some(name) => name.to_owned(),
@@ -332,7 +349,7 @@ pub async fn command_open(
     params: CommandOpenParams,
 ) -> Result<CommandOpened, RequestError> {
     let reply = settings_reply(app, &params.project).await?;
-    let several = several_repo_target(&reply, params.app.as_deref());
+    let several = several_repo_target(&reply, params.app.as_deref(), params.repo.as_deref());
     let target = match &several {
         Some((name, holder)) => holder.and_then(|r| r.settings.app(name)),
         None => match params.app.as_deref() {
@@ -370,9 +387,10 @@ pub async fn command_open(
     )
     .with_tool_connected(any_tool);
     // With several repos the dialog says which repo the app belongs to (143); from a ticket, a repo added after it
-    // started has no copy in its room, so it can't take the app.
+    // started has no copy in its room, so it can't take the app. Opened from a repo's page, that repo is chosen, and
+    // the title names the app (143 refined).
     let model = match &several {
-        Some((_, holder)) => {
+        Some((name, holder)) => {
             let in_ticket = match &params.ticket {
                 Some(key) => ticket(app, key)
                     .await
@@ -392,7 +410,13 @@ pub async fn command_open(
                         .is_some_and(|ids| !ids.contains(&r.repo.id)),
                 })
                 .collect();
-            model.with_repos(repos, holder.map(|r| r.repo.id.as_str()))
+            let mut model = model
+                .with_repos(repos, holder.map(|r| r.repo.id.as_str()))
+                .for_app(name);
+            if let Some(repo) = params.repo.as_deref() {
+                model.pick_repo(repo);
+            }
+            model
         }
         None => model,
     };
@@ -561,7 +585,9 @@ fn save_target<'a>(
     reply: &'a otaq_core::protocol::ProjectSettingsReply,
     params: &SaveParams,
 ) -> Result<(String, Option<&'a otaq_core::protocol::RepoSettingsReply>), RequestError> {
-    let Some((name, holder)) = several_repo_target(reply, params.app.as_deref()) else {
+    let Some((name, holder)) =
+        several_repo_target(reply, params.app.as_deref(), params.repo.as_deref())
+    else {
         let name = params
             .app
             .clone()
@@ -1094,6 +1120,57 @@ mod tests {
                 )
             ]
         );
+        table(&h.app, "run.command_cancel", json!({ "project": key }))
+            .await
+            .unwrap();
+
+        // 143 refined (0.4 regression issue 7): backend's page, with no app, opens a new app's form with backend
+        // chosen, never frontend's app; the title names the app it sets up.
+        let opened = table(
+            &h.app,
+            "run.command_open",
+            json!({ "project": key, "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        let repo = &opened["view"]["repo"];
+        assert_eq!(repo["value"], "backend", "{opened}");
+        assert_eq!(repo["picked"], backend_id.as_str());
+        assert_eq!(repo["editable"], true);
+        assert_eq!(opened["command"], "", "not frontend's command");
+        assert_eq!(opened["view"]["title"], "What command runs backend?");
+        table(
+            &h.app,
+            "run.command_save",
+            json!({ "project": key, "command": "cargo run", "open_url": "", "repo": backend_id }),
+        )
+        .await
+        .unwrap();
+        // Two default apps are named after their repos (137).
+        assert_eq!(
+            apps_by_repo(&settings(&h, &key).await),
+            [
+                (
+                    "backend".to_owned(),
+                    vec![("backend".to_owned(), "cargo run".to_owned())]
+                ),
+                (
+                    "frontend".to_owned(),
+                    vec![("frontend".to_owned(), "pnpm dev --turbo".to_owned())]
+                )
+            ]
+        );
+        table(&h.app, "run.command_cancel", json!({ "project": key }))
+            .await
+            .unwrap();
+        let opened = table(
+            &h.app,
+            "run.command_open",
+            json!({ "project": key, "app": "frontend" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened["view"]["title"], "What command runs frontend?");
         h.service.stop_all().await;
     }
 }

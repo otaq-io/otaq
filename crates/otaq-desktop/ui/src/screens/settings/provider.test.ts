@@ -67,13 +67,20 @@ afterEach(() => {
   vi.mocked(request).mockReset();
 });
 
-async function draw(provider: SettingsProvider) {
+/** A page with a repo page per id (several repos, tuq 137); none for one repo. */
+const pageWith = (repos: string[]) =>
+  ({
+    ...PAGE,
+    sections: [...repos.map((id) => ({ ...SECTION, id: `repo:${id}`, title: id, rows: [] })), SECTION],
+  }) as SettingsPage;
+
+async function draw(provider: SettingsProvider, page: SettingsPage = PAGE) {
   vi.mocked(request).mockResolvedValue(provider);
   await act(async () => {
     root.render(
       createElement(
         SettingsContext,
-        { value: { page: PAGE, project: "SHOP", edit: () => undefined, act: () => undefined } },
+        { value: { page, project: "SHOP", edit: () => undefined, act: () => undefined } },
         createElement(Section, { section: SECTION }),
       ),
     );
@@ -93,6 +100,26 @@ describe("the PR provider line", () => {
       setUp?.click();
     });
     expect(overlays.store.get()).toEqual([{ id: "settings", params: { section: PROVIDER_SET_UP_SECTION } }]);
+  });
+
+  // 0.4 regression issue 4: the line follows the project's repos as soon as one is added or removed.
+  it("asks again when a repo is removed or added, and only then", async () => {
+    const three = { ...SIGNED_OUT, line: "api: None detected · web: None detected · backend: None detected" };
+    await draw(three, pageWith(["api", "web", "backend"]));
+    expect(box.textContent).toContain(three.line);
+    await draw({ ...SIGNED_OUT, line: "None detected" }, pageWith([]));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(box.textContent).toContain("None detected");
+    expect(box.textContent).not.toContain("web: None detected");
+    await draw({ ...SIGNED_OUT, line: "api: None detected · web: None detected" }, pageWith(["api", "web"]));
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(box.textContent).toContain("api: None detected · web: None detected");
+  });
+
+  it("asks once for a one-repo project, whatever else on its page changes", async () => {
+    await draw(SIGNED_OUT);
+    await draw(SIGNED_OUT, { ...PAGE, title: "shop" });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("has no Set up… once the provider is ready on this computer", async () => {
