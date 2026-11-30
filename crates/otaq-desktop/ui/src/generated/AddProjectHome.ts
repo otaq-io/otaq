@@ -7,6 +7,11 @@ import type { AddProjectFoundRepo } from "./AddProjectFoundRepo";
  */
 export type AddProjectHome = { 
 /**
+ * The "is the home" box shows. Not for the repos' shared folder that isn't a git repo (134): its repos are the
+ * project's, listed ticked, and the guide offers making the folder the home after adding.
+ */
+toggle: boolean, 
+/**
  * "shop is the home".
  */
 label: string, 

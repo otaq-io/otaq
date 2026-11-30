@@ -5,7 +5,8 @@
 //!
 //! A project is one or more git repos (tuq 121): it is added with its first, and Project settings → Repos adds more,
 //! removes them (refused while an open ticket changed one, 133), and marks one as the home. A folder picked as a home
-//! offers the git repos inside it ([`Board::repos_inside`]). The rows are `repos`'s.
+//! offers the git repos inside it ([`Board::repos_inside`]), and so does the repos' shared folder that isn't a git repo
+//! (134). The rows are `repos`'s.
 
 use std::path::{Path, PathBuf};
 
@@ -41,7 +42,8 @@ pub struct AddProject {
     pub base_branch: Option<String>,
 }
 
-/// A git repo inside a folder picked as a project's home (121): what Add project offers.
+/// A git repo inside a folder picked as a project's home (121), or inside the repos' shared folder (134): what Add
+/// project offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundRepo {
     pub path: String,
@@ -144,9 +146,21 @@ impl Board {
     }
 
     /// The git repos inside a folder picked as a project's home (121), each with its detected base branch: Add project
-    /// offers them as the project's repos. Read only.
+    /// offers them as the project's repos. The folder needn't be a git repo itself when it holds some: it is then the
+    /// repos' shared folder (134); a folder with no git repo in it or inside it is refused as not a git repository.
+    /// Read only.
     pub async fn repos_inside(&self, path: &str) -> Result<Vec<FoundRepo>, BoardError> {
-        let home = self.repo_root(Path::new(path)).await?;
+        let (home, in_a_repo) = match self.repo_root(Path::new(path)).await {
+            Ok(root) => (root, true),
+            Err(BoardError::Refused {
+                code: Refusal::NotAGitRepo,
+                message,
+            }) => match crate::paths::canonical(Path::new(path)) {
+                Ok(folder) if folder.is_dir() => (folder, false),
+                _ => return Err(BoardError::refused(Refusal::NotAGitRepo, message)),
+            },
+            Err(e) => return Err(e),
+        };
         let git = self.git()?;
         let folders = {
             let home = home.clone();
@@ -154,6 +168,12 @@ impl Board {
                 .await
                 .unwrap_or_default()
         };
+        if !in_a_repo && folders.is_empty() {
+            return Err(BoardError::refused(
+                Refusal::NotAGitRepo,
+                format!("{path} isn't a git repository and holds none"),
+            ));
+        }
         let mut found = Vec::new();
         for folder in folders {
             found.push(FoundRepo {

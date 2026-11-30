@@ -36,6 +36,7 @@ const FORM: AddProjectView = {
 };
 
 const HOME = {
+  toggle: true,
   label: "shop is the home",
   note: "Its own files are the shared ones; the repos inside it are offered.",
   on: true,
@@ -76,6 +77,25 @@ describe("Add project with a home", () => {
     expect(html.match(/type="checkbox"[^>]*checked/g)).toHaveLength(2);
     // Off: the choice alone.
     expect(draw({ ...FORM, home: { ...HOME, on: false, found: [] } })).not.toContain("Found inside");
+  });
+
+  // tuq 134 refined (0.4 regression issue 2): the repos' shared folder that isn't a git repo lists its repos at once,
+  // with no home box to tick.
+  it("lists a shared folder's repos with no home box", () => {
+    const html = draw({
+      ...FORM,
+      home: {
+        ...HOME,
+        toggle: false,
+        label: "",
+        note: "product isn’t a git repo: the repos inside it are the project’s. With several, Otaq can make product their home next.",
+        found_title: "Found inside product",
+      },
+    });
+    expect(html).not.toContain("is the home");
+    expect(html).toContain("Found inside product");
+    expect(html).toContain("~/code/shop/backend");
+    expect(html.match(/type="checkbox"/g)).toHaveLength(2);
   });
 
   it("sends the home and the repos left out, and forgets them for another folder", () => {

@@ -13,12 +13,13 @@
 
 use otaq_core::agent_tools::SetupOutcome as Outcome;
 use otaq_core::agent_tools::Tool;
-use otaq_core::board::projects::AddProject;
+use otaq_core::board::Refusal;
+use otaq_core::board::projects::{AddProject, ProjectUpdate};
 use otaq_core::board::snapshot::ProjectInfo;
 use otaq_core::flow::draft::DraftEdit;
 use otaq_core::flow::apply::{ApplyParams, ProposeFrom};
 use otaq_core::protocol::{
-    OnboardingState, PathParams, Reply, RepoAddParams, RepoHomeParams, Request,
+    OnboardingState, PathParams, ProjectUpdateParams, Reply, RepoAddParams, RepoHomeParams, Request,
 };
 use otaq_view::view_models::add_project::AddProjectModel;
 use otaq_view::view_models::onboarding::OnboardingModel;
@@ -154,16 +155,11 @@ async fn form(
     };
     if let Some(folder) = params.folder.clone() {
         model.pick(folder.clone());
-        let result = match app
-            .service
-            .send(Request::ProjectProbe(PathParams { path: folder }))
-            .await
-        {
-            Ok(Reply::FolderProbe(probe)) => Ok(probe),
-            Ok(other) => Err((None, format!("unexpected answer: {other:?}"))),
-            Err(e) => Err((e.refusal, e.message)),
-        };
-        model.probed(result, &projects, &super::keymap::labels(app).await);
+        let keys = super::keymap::labels(app).await;
+        let left_out = params.left_out.clone().unwrap_or_default();
+        let result = probe(app, &folder).await;
+        let not_a_repo = matches!(&result, Err((Some(code), _)) if code == Refusal::NotAGitRepo.as_str());
+        model.probed(result, &projects, &keys);
         // A folder with git repos of its own can be the home (121).
         if let Some(probe) = &model.probe {
             let inside = Request::ProjectReposInside(PathParams {
@@ -172,11 +168,21 @@ async fn form(
             if let Ok(Reply::FoundRepos(found)) = app.service.send(inside).await {
                 model.found_inside(found);
             }
+        } else if not_a_repo {
+            // The repos' shared folder that isn't a git repo (134): its repos are the project's, added with the first
+            // ticked one.
+            let inside = Request::ProjectReposInside(PathParams {
+                path: folder.clone(),
+            });
+            if let Ok(Reply::FoundRepos(found)) = app.service.send(inside).await {
+                model.found_shared(found, left_out.clone());
+            }
+            if let Some(first) = model.first_shared().map(|f| f.path.clone()) {
+                let result = probe(app, &first).await;
+                model.probed(result, &projects, &keys);
+            }
         }
-        model.set_home(
-            params.home.unwrap_or(false),
-            params.left_out.clone().unwrap_or_default(),
-        );
+        model.set_home(params.home.unwrap_or(false), left_out);
     }
     if params.key_edited {
         model.set_key(&params.key);
@@ -199,6 +205,24 @@ async fn form(
         page.flow = Some(onboarding_page::flow_choice(other, name, &suggester(app).await));
     }
     Ok(((model, projects), page))
+}
+
+/// The service's check of a folder for Add project (`project.probe`), or its refusal (code and message).
+async fn probe(
+    app: &App,
+    folder: &str,
+) -> Result<otaq_core::board::projects::FolderProbe, (Option<String>, String)> {
+    match app
+        .service
+        .send(Request::ProjectProbe(PathParams {
+            path: folder.to_owned(),
+        }))
+        .await
+    {
+        Ok(Reply::FolderProbe(probe)) => Ok(probe),
+        Ok(other) => Err((None, format!("unexpected answer: {other:?}"))),
+        Err(e) => Err((e.refusal, e.message)),
+    }
 }
 
 /// The answer to `onboarding.add`: the new project's key, or the form with the reason under the key or the form.
@@ -239,6 +263,9 @@ async fn add(app: &App, params: FormParams) -> Result<AddOutcome, RequestError> 
         }))
         .await;
     if let Ok(Reply::ProjectAdded { project, .. }) = &added {
+        if model.shared {
+            name_after_folder(app, project, &probe.name).await;
+        }
         add_home_repos(app, project, &model).await;
     }
     if let Ok(Reply::ProjectAdded { project, .. }) = &added
@@ -273,9 +300,28 @@ async fn add(app: &App, params: FormParams) -> Result<AddOutcome, RequestError> 
     }
 }
 
-/// With a home (121): the repos ticked inside it join the project, and the picked folder is marked as its home. A repo
-/// that can't be added is left out and a toast says why; the project stays added, and Project settings → Repos adds
-/// it later.
+/// A project added from its repos' shared folder is named after that folder ("product"), not its first repo (134). When
+/// that fails a toast says why; Project settings renames it.
+async fn name_after_folder(app: &App, project: &ProjectInfo, name: &str) {
+    let renamed = app
+        .service
+        .send(Request::ProjectUpdate(ProjectUpdateParams {
+            project: project.key.clone(),
+            update: ProjectUpdate {
+                name: Some(name.to_owned()),
+                ..ProjectUpdate::default()
+            },
+        }))
+        .await;
+    if let Err(e) = renamed {
+        super::flow_editor::toast_error(app, &format!("The project wasn\u{2019}t named {name}"), &e);
+    }
+}
+
+/// With a home (121): the repos ticked inside it join the project, and the picked folder is marked as its home. With
+/// the repos' shared folder (134), the ticked repos after the first join it, and no home is marked: the guide offers
+/// making one. A repo that can't be added is left out and a toast says why; the project stays added, and Project
+/// settings → Repos adds it later.
 async fn add_home_repos(app: &App, project: &ProjectInfo, model: &AddProjectModel) {
     let more = model.more_repos();
     if more.is_empty() {
@@ -292,6 +338,9 @@ async fn add_home_repos(app: &App, project: &ProjectInfo, model: &AddProjectMode
         if let Err(e) = added {
             super::flow_editor::toast_error(app, &format!("{} wasn\u{2019}t added", found.name), &e);
         }
+    }
+    if !model.home {
+        return;
     }
     let Some(home) = project.repos.first() else {
         return;
@@ -418,6 +467,69 @@ mod tests {
             .map(|r| (r.name.as_str(), r.home))
             .collect();
         assert_eq!(repos, [("shop", true), ("backend", false)]);
+        h.service.stop_all().await;
+    }
+
+    /// 134 refined (0.4 regression issue 2): the repos' shared folder that isn't a git repo is taken. Its repos are
+    /// listed ticked, Add adds them all to a project named after the folder, with no home marked, and the guide then
+    /// offers Otaq making the folder the home.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_repos_shared_folder_adds_its_repos_and_offers_the_home() {
+        use otaq_core::protocol::ProjectParams;
+        use otaq_core::repos::home::HomeOffer;
+
+        let h = Harness::new(None);
+        h.wait_for("connected", connected).await;
+        let repos = TempRepos::new();
+        repos.repo("product/backend", 1);
+        repos.repo("product/frontend", 1);
+        let product = repos.root().join("product");
+        let form = json!({ "folder": product.display().to_string(), "key": "", "key_edited": false,
+                           "base_branch": "", "base_edited": false, "first_run": true });
+        let page = request(&h.app, "onboarding.form", form.clone()).await.unwrap();
+        assert_eq!(page["error"], Value::Null, "{page}");
+        assert_eq!(page["can_add"], true);
+        assert_eq!(page["name"]["value"], "product");
+        assert_eq!(page["key"]["value"], "PROD");
+        assert_eq!(page["home"]["toggle"], false);
+        let listed: Vec<&str> = page["home"]["found"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["backend", "frontend"]);
+
+        let added = request(&h.app, "onboarding.add", form).await.unwrap();
+        assert_eq!(added["kind"], "added");
+        let project = match h.app.service.send(Request::ProjectList).await.unwrap() {
+            Reply::Projects(p) => p.into_iter().next().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(project.name, "product");
+        let rows: Vec<(&str, bool)> = project
+            .repos
+            .iter()
+            .map(|r| (r.name.as_str(), r.home))
+            .collect();
+        assert_eq!(rows, [("backend", false), ("frontend", false)]);
+        let docs = match h
+            .app
+            .service
+            .send(Request::ProjectSharedDocs(ProjectParams {
+                project: project.key.clone(),
+            }))
+            .await
+            .unwrap()
+        {
+            Reply::SharedDocs(docs) => docs,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            matches!(docs.offer, HomeOffer::Offered { .. }),
+            "{:?}",
+            docs.offer
+        );
         h.service.stop_all().await;
     }
 
