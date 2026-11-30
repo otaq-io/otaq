@@ -3,8 +3,9 @@
 //!
 //! On macOS and Linux this takes two layers: the data folder holding the socket is `0700` and the socket file
 //! `0600` (both enforced at every start, also when they already exist with looser permissions), and every
-//! accepted connection's peer UID is compared with the service's own. On Windows the named pipe carries an
-//! owner-only ACL ([`crate::ipc`]), and every connection's account (SID) is compared the same way.
+//! accepted connection's peer UID is compared with the service's own. On Windows the named pipe's ACL grants only
+//! the user's SID and the logon SID of the service's sign-in session ([`crate::ipc`]), and every connection's
+//! account (SID) is compared the same way.
 
 use std::io;
 use std::path::Path;

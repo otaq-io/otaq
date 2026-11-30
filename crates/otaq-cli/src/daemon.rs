@@ -434,7 +434,9 @@ fn internal(message: impl Into<String>) -> ErrorBody {
 fn client_error(e: &ClientError) -> ErrorBody {
     match e {
         ClientError::Service(body) => body.clone(),
-        ClientError::NotRunning(_) => ErrorBody::new(ErrorKind::Disconnected, e.to_string()),
+        ClientError::NotRunning(_) | ClientError::Refused(_) => {
+            ErrorBody::new(ErrorKind::Disconnected, e.to_string())
+        }
         _ => internal(e.to_string()),
     }
 }

@@ -374,7 +374,7 @@ pub async fn request_once(socket: &Path, request: Request) -> Result<Reply, Clie
         encode_within_limit(&Message::request(ID, request)).map_err(ClientError::TooLarge)?;
     let stream = crate::ipc::connect(socket)
         .await
-        .map_err(ClientError::NotRunning)?;
+        .map_err(ClientError::connect_failed)?;
     let (read, mut write) = crate::ipc::split(stream);
     write_frame(&mut write, &frame)
         .await
@@ -408,6 +408,10 @@ pub async fn request_once(socket: &Path, request: Request) -> Result<Reply, Clie
 pub enum ClientError {
     /// No service is listening on the socket.
     NotRunning(io::Error),
+    /// Windows: a service's pipe is there but refused this process (access denied), as when the process's token
+    /// is restricted and the pipe doesn't grant it (0.4 issue 9). On Unix an access-denied socket stays
+    /// [`ClientError::NotRunning`], so a stale socket left with odd permissions is still replaced by a new start.
+    Refused(io::Error),
     /// The client is reconnecting; the request was not sent.
     Disconnected,
     /// The service speaks another protocol; only status and restart work ("Restart required").
@@ -432,6 +436,7 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRunning(_) => write!(f, "the background service isn't running"),
+            Self::Refused(e) => write!(f, "couldn't connect to the background service: {e}"),
             Self::Disconnected => write!(f, "not connected to the background service"),
             Self::Incompatible => write!(
                 f,
@@ -458,6 +463,16 @@ impl fmt::Display for ClientError {
 impl std::error::Error for ClientError {}
 
 impl ClientError {
+    /// A failed connect: on Windows access denied means a pipe is there and refused this process; anything
+    /// else, and every failure on Unix, that none is listening.
+    pub(crate) fn connect_failed(e: io::Error) -> Self {
+        if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied {
+            Self::Refused(e)
+        } else {
+            Self::NotRunning(e)
+        }
+    }
+
     /// The service didn't start because a newer build changed the database (UPD-08): the typed reason.
     pub fn newer_database(&self) -> Option<&crate::store::NewerDatabase> {
         match self {
