@@ -108,7 +108,10 @@ pub fn view_in_repos(input: &ProjectInputs, repos: &[RepoInputs]) -> View {
             .map(|s| NavItem {
                 id: s.id.clone(),
                 label: match &s.id {
-                    ProjectSection::Repo(_) => s.title.clone().unwrap_or_default(),
+                    // A repo's page by its repo's name; Repositories with several repos.
+                    ProjectSection::Repo(_) | ProjectSection::Repository => {
+                        s.title.clone().unwrap_or_default()
+                    }
                     other => nav_label(other).to_owned(),
                 },
             })
@@ -183,6 +186,10 @@ pub fn page_in_repos(input: &ProjectInputs, repo_inputs: &[RepoInputs]) -> Page 
         },
         repository_rows,
     );
+    // With several repos the card speaks of them all (0.4 regression issue 5); one repo's card is today's (121).
+    if several {
+        repository.title = Some(REPOSITORIES.to_owned());
+    }
     // A one-repo project whose repo another project has too says so under its name (138).
     if let Some(folder) = shared_folder_row(info) {
         repository.rows.insert(1, folder);
@@ -225,9 +232,11 @@ pub fn page_in_repos(input: &ProjectInputs, repo_inputs: &[RepoInputs]) -> Page 
             "",
             "Remove project",
             format!(
-                "Removes {} from {PRODUCT_NAME}: its tickets, copies and branches made by {PRODUCT_NAME}. Your \
-                 repository and your own branches aren\u{2019}t touched.",
-                info.name
+                "Removes {} from {PRODUCT_NAME}: its tickets, copies and branches made by {PRODUCT_NAME}. Your {} \
+                 and your own branches aren\u{2019}t touched.",
+                info.name,
+                // With several repos (0.4 regression issue 5).
+                if several { "repos" } else { "repository" }
             ),
             Control::Button {
                 label: format!("Remove {}\u{2026}", info.name),
@@ -257,6 +266,9 @@ pub fn page_in_repos(input: &ProjectInputs, repo_inputs: &[RepoInputs]) -> Page 
         sections,
     }
 }
+
+/// The Repository card's title with several repos (0.4 regression issue 5).
+pub const REPOSITORIES: &str = "Repositories";
 
 /// Add repo's words with several repos (the Repos card) and with one (the Repository card's quiet line).
 pub const ADD_REPO: &str = "Add repo\u{2026}";
@@ -865,8 +877,12 @@ pub const SET_UP: &str = "Set up\u{2026}";
 
 /// The provider line of a project with several repos (137): each repo's own, named, from its own `origin`:
 /// "backend: GitHub · acme/backend · frontend: GitHub · acme/frontend". The status is the one every repo shares
-/// ("gh: signed in"), else each repo's, named; the look and Set up… are the worst repo's.
+/// ("gh: signed in"), else each repo's, named; the look and Set up… are the worst repo's. A repo without an origin is
+/// named in its own words: "frontend has no origin remote", and "No repo has an origin remote" when none has one
+/// (0.4 regression issue 5).
 pub fn providers(each: &[(&str, Option<&PrProvider>)]) -> ProviderView {
+    let no_origin =
+        |p: &Option<&PrProvider>| p.is_some_and(|p| p.provider.is_none() && p.remote.is_none());
     let views: Vec<(&str, ProviderView)> =
         each.iter().map(|(name, p)| (*name, provider(*p))).collect();
     let Some((_, first)) = views.first() else {
@@ -877,13 +893,22 @@ pub fn providers(each: &[(&str, Option<&PrProvider>)]) -> ProviderView {
         .map(|(name, v)| format!("{name}: {}", v.line))
         .collect::<Vec<_>>()
         .join(" \u{b7} ");
-    let status = if views.iter().all(|(_, v)| v.status == first.status) {
+    let status = if each.iter().all(|(_, p)| no_origin(p)) {
+        "No repo has an origin remote".to_owned()
+    } else if views.iter().all(|(_, v)| v.status == first.status) {
         first.status.clone()
     } else {
         views
             .iter()
-            .filter(|(_, v)| !v.status.is_empty())
-            .map(|(name, v)| format!("{name}: {}", v.status))
+            .zip(each)
+            .filter(|((_, v), _)| !v.status.is_empty())
+            .map(|((name, v), (_, p))| {
+                if no_origin(p) {
+                    format!("{name} has no origin remote")
+                } else {
+                    format!("{name}: {}", v.status)
+                }
+            })
             .collect::<Vec<_>>()
             .join(" \u{b7} ")
     };
@@ -1188,7 +1213,8 @@ mod tests {
                 ("shop", true),
                 ("backend", true),
                 ("frontend", true),
-                ("Repository", false),
+                // With several repos the card speaks of them all (0.4 regression issue 5).
+                ("Repositories", false),
                 // The apps are on each repo's page (137): no Run card.
                 ("Workspace", false),
                 ("Notes for agents", false),
@@ -1824,6 +1850,7 @@ mod tests {
     /// Several repos (137): each repo's own origin, named; one status when they share it, else each repo's.
     #[test]
     fn the_provider_line_names_each_repos_origin() {
+        // (The no-origin wording: [`a_several_repo_project_speaks_of_its_repos`].)
         let github = |repo: &str, logged_in| PrProvider {
             remote: Some(format!("github.com/acme/{repo}")),
             provider: Some(Provider::GitHub),
@@ -1849,5 +1876,87 @@ mod tests {
              repository"
         );
         assert_eq!(v.look, ProviderLook::NotDetected);
+    }
+
+    /// 0.4 regression issue 5: with several repos the Repository card is Repositories, a repo without an origin is
+    /// named ("frontend has no origin remote", "No repo has an origin remote" when none has one), and Remove project
+    /// speaks of the repos. One repo keeps today's words (121).
+    #[test]
+    fn a_several_repo_project_speaks_of_its_repos() {
+        let remove_text = |v: &View| {
+            let remove = sections(v)
+                .iter()
+                .find(|s| s.id == ProjectSection::RemoveProject)
+                .unwrap();
+            remove.rows[0].description.clone()
+        };
+        let card_title = |v: &View| {
+            sections(v)
+                .iter()
+                .find(|s| s.id == ProjectSection::Repository)
+                .and_then(|s| s.title.clone())
+        };
+        let info = ProjectInfo {
+            repos: vec![
+                repo("r1", "/code/shop/backend", "main", false),
+                repo("r2", "/code/shop/frontend", "main", false),
+            ],
+            ..info()
+        };
+        let several = view_of(&info);
+        assert_eq!(card_title(&several).as_deref(), Some(REPOSITORIES));
+        assert!(
+            remove_text(&several)
+                .ends_with("Your repos and your own branches aren\u{2019}t touched."),
+            "{}",
+            remove_text(&several)
+        );
+        // One repo: today's card and words.
+        let one = page_of(None);
+        assert_eq!(card_title(&one).as_deref(), Some("Repository"));
+        assert_eq!(one.nav[1].label, "Repository");
+        assert!(
+            remove_text(&one)
+                .ends_with("Your repository and your own branches aren\u{2019}t touched.")
+        );
+
+        let none = |remote: Option<&str>| PrProvider {
+            remote: remote.map(str::to_owned),
+            provider: None,
+            logged_in: None,
+            cli_found: true,
+            open_pr_skill: otaq_core::own_skill!("open-pr").into(),
+        };
+        let github = PrProvider {
+            remote: Some("github.com/acme/backend".into()),
+            provider: Some(Provider::GitHub),
+            logged_in: Some(true),
+            cli_found: true,
+            open_pr_skill: otaq_core::own_skill!("open-pr").into(),
+        };
+        let (backend, frontend) = (none(None), none(None));
+        let v = providers(&[("backend", Some(&backend)), ("frontend", Some(&frontend))]);
+        assert_eq!(
+            v.line,
+            "backend: None detected \u{b7} frontend: None detected"
+        );
+        assert_eq!(v.status, "No repo has an origin remote");
+        let v = providers(&[("backend", Some(&github)), ("frontend", Some(&frontend))]);
+        assert_eq!(
+            v.status,
+            "backend: gh: signed in \u{b7} frontend has no origin remote"
+        );
+        let elsewhere = none(Some("git.acme.internal/backend"));
+        let v = providers(&[("backend", Some(&elsewhere)), ("frontend", Some(&frontend))]);
+        assert_eq!(
+            v.status,
+            "backend: origin is git.acme.internal/backend: no GitHub or Azure DevOps repository \u{b7} frontend \
+             has no origin remote"
+        );
+        // One repo: today's words.
+        assert_eq!(
+            provider(Some(&frontend)).status,
+            "This repository has no origin remote"
+        );
     }
 }
